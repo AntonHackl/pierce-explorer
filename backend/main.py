@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from typing import Literal
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
-from .runner import DemoError, PierceRunner
+from .runner import ROOT, DemoError, PierceRunner
 from .ifc_api import router as ifc_router
 
 runner = PierceRunner()
@@ -22,6 +24,20 @@ class WorkloadRequest(BaseModel):
 app = FastAPI(title='Pierce local demo', lifespan=lifespan)
 app.include_router(ifc_router)
 app.state.pierce_runner = runner
+frontend = ROOT / "frontend" / "dist"
+if (frontend / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="frontend-assets")
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/experiments/ifc", include_in_schema=False)
+@app.get("/experiments/shared-bvh", include_in_schema=False)
+@app.get("/experiments/memory", include_in_schema=False)
+def explorer_page():
+    index = frontend / "index.html"
+    if not index.is_file():
+        raise HTTPException(503, "Build the frontend with pnpm build or start the Vite dev server.")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 def invoke(action):

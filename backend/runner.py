@@ -305,7 +305,7 @@ class PierceRunner:
         self.resident, self.memory, self.checkpoints = resident, memory, checkpoints
         self.runtime_initialization_ms = initialization
 
-    def run_ifc(self, key, bundle_prefix, paths, counts):
+    def run_ifc(self, key, bundle_prefix, paths, counts, *, collect_all_hits=False):
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
         start = time.perf_counter()
@@ -325,7 +325,8 @@ class PierceRunner:
             expected = 0 if loaded is prior else 1 if structure_resident else 2
             if any(value != expected for value in deltas.values()):
                 raise DemoError("Native load counters did not confirm Sixty5 dataset reuse.")
-            query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True)
+            query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True,
+                                   collectAllHits=collect_all_hits)
             result = self.resident[key]["lastResult"]
             pairs = query.get("resultPairs")
             if not isinstance(pairs, list) or len(pairs) != result["resultCount"] or any(

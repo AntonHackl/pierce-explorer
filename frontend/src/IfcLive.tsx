@@ -11,7 +11,9 @@ export type LiveRun = {
   scene: { elements: Element[]; chunks: Chunk[] } | null
 }
 
-export function IfcLive({ bundleId, onResult }: { bundleId: string; onResult: (result?: LiveRun) => void }) {
+export function IfcLive({ bundleId, scope, onResult }: {
+  bundleId: string; scope: string; onResult: (result?: LiveRun) => void
+}) {
   const [history, setHistory] = useState<Omit<LiveRun, 'scene' | 'pairs'>[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -43,7 +45,7 @@ export function IfcLive({ bundleId, onResult }: { bundleId: string; onResult: (r
   }
 
   return <section className="ifc-live" aria-label="Live GPU joins">
-    <h2>Live GPU joins</h2>
+    <h2>Live GPU joins · {scope}</h2>
     <div className="ifc-controls">
       <button disabled={busy} onClick={() => void run('ventilation')}>
         {last?.discipline === 'ventilation' ? 'Repeat structure × ventilation' : 'Run structure × ventilation'}

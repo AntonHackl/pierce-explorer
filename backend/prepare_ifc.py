@@ -154,7 +154,7 @@ def choose_region(meshes):
     raise ValueError("No contiguous region fits the pilot triangle budget")
 
 
-def export_side(directory, discipline, meshes):
+def export_side(directory, discipline, meshes, *, by_storey=False):
     import numpy as np
 
     elements, chunks = [], []
@@ -166,7 +166,8 @@ def export_side(directory, discipline, meshes):
         offset = 1
         for index, ((info, vertices, faces), tile) in enumerate(zip(meshes, tiles)):
             elements.append({**info, "id": index})
-            groups.setdefault(tuple(tile[:2]), []).append((index, vertices, faces))
+            group = info["storey"] if by_storey else tuple(tile[:2])
+            groups.setdefault(group, []).append((index, vertices, faces))
             obj.write(f"o element_{index}\n")
             np.savetxt(obj, vertices, fmt="v %.9g %.9g %.9g")
             np.savetxt(obj, faces + offset, fmt="f %d %d %d")

@@ -49,6 +49,36 @@ class GeometryTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_building_query_uses_complete_prepared_layers(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as path, patch.object(ifc_api, "IFC_ROOT", Path(path)):
+            app = FastAPI()
+            app.include_router(ifc_api.router)
+            runner = Mock()
+            runner.run_ifc.return_value = {"pairs": [[0, 1]], "resultCount": 1}
+            app.state.pierce_runner = runner
+            client = TestClient(app)
+            self.assertIsNone(client.get("/api/ifc/building").json())
+            bundle_id = "b" * 32
+            directory = Path(path) / "runs" / bundle_id
+            directory.mkdir(parents=True)
+            elements = {"structure": [{}], "ventilation": [{}], "electrical": [{}, {}]}
+            (directory / "manifest.json").write_text(json.dumps({
+                "id": bundle_id, "scope": "building", "elements": elements,
+            }))
+            (Path(path) / "building.json").write_text(json.dumps({"id": bundle_id}))
+            for discipline in elements:
+                (directory / f"{discipline}.pre").touch()
+            self.assertEqual(client.get("/api/ifc/building").json()["id"], bundle_id)
+            result = client.post(f"/api/ifc/{bundle_id}/live/electrical")
+            self.assertEqual(result.json()["pairs"], [[0, 1]])
+            runner.run_ifc.assert_called_once_with(
+                f"ifc-{bundle_id}-electrical", f"ifc-{bundle_id}-",
+                (directory / "structure.pre", directory / "electrical.pre"), (1, 2), collect_all_hits=True)
+
     def test_bundle_pagination_and_private_file_exclusion(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

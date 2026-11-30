@@ -1,3 +1,4 @@
+import { ExplorerHeader } from './ExplorerHeader'
 import { useState } from 'react'
 import workloads from './memory-experiment.json'
 
@@ -59,10 +60,11 @@ export function MemoryExperiment() {
   }
   const a: Record<string, number | undefined> & typeof workload.allocations = workload.allocations
   const mesh = a.positions + a.indices
+  const geometry = mesh + a.triangleIds + a.edgeEndpoints + a.edgeIds
+  const residentGpu = geometry + a.bvhA + a.bvhB
+  const queryBuffers = a.hashTable + a.resultBuffer
   return <main>
-    <header><a className="brand" href="/">pierce<span> / explorer</span></a>
-      <nav className="experiment-links" aria-label="Experiments"><a href="/">Cube workloads</a><a href="/experiments/shared-bvh">Shared BVH experiment</a></nav>
-    </header>
+    <ExplorerHeader />
     <section className="workload" aria-labelledby="memory-experiment-title">
       <h1 id="memory-experiment-title">Memory experiment</h1>
       <p>Compare peak memory for Pierce and TDBase under WSL. Each run launches five fresh processes per engine and verifies every returned pair.</p>
@@ -77,7 +79,7 @@ export function MemoryExperiment() {
         <span><strong>{workload.pairs.toLocaleString()}</strong> verified pairs</span></div>
     </section>
     <section className="memory-panel" aria-labelledby="memory-peaks">
-      <h2 id="memory-peaks">Whole-run peaks</h2>
+      <h2 id="memory-peaks">Measured process and device peaks</h2>
       <p>Median of five runs. Host uses Linux peak RSS. GPU uses the sampled device-wide increase above idle.</p>
       <div className="memory-table-scroll">
         <table>
@@ -89,6 +91,22 @@ export function MemoryExperiment() {
           </tbody>
         </table>
       </div>
+    </section>
+    <section className="memory-panel" aria-labelledby="memory-component-totals">
+      <h2 id="memory-component-totals">Pierce component totals</h2>
+      <div className="memory-table-scroll">
+        <table>
+          <thead><tr><th scope="col">Accounted components</th><th scope="col">Size</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Host input payload at load</th><td className="memory-number">{bytes(geometry + a.grid)}</td></tr>
+            <tr><th scope="row">Resident GPU geometry and BVHs</th><td className="memory-number">{bytes(residentGpu)}</td></tr>
+            <tr><th scope="row">GPU hash table and result buffer</th><td className="memory-number">{bytes(queryBuffers)}</td></tr>
+            <tr><th scope="row">GPU total for these buffers during result compaction</th>
+              <td className="memory-number">{bytes(residentGpu + a.launcherGpu + queryBuffers)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The host total includes one copy of the prepared geometry and grid. The GPU compaction total includes the launcher buffers. Build and estimation scratch are reported separately below. Driver and runtime internals are reflected in the measured peaks above.</p>
     </section>
     <Components title="Pierce components" rows={[
       { name: 'Vertex positions', location: 'Host + GPU', size: a.positions, method: 'Packed payload per copy · 12 bytes per vertex' },

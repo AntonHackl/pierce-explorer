@@ -236,3 +236,22 @@ electrical. The page reports reads, uploads, BVH builds, and additional resident
 GPU bytes from the persistent worker. Unload Sixty5 to repeat from empty Sixty5
 residency. The worker may still hold its OptiX context and other workloads.
 Each live join switches the scene to the queried discipline and lists its returned surface crossings. Select a result to inspect the contact points. If updating an existing installation, rebuild pierce_worker and prepare the electrical viewer geometry again.
+
+### Whole-building Sixty5 preset
+
+Prepare the three IFC files together before starting the live demo:
+
+```powershell
+python -m backend.prepare_ifc_building --structure str.ifc --ventilation ventilation.ifc --electrical electrical.ifc
+```
+
+Choose **Whole-building preset** in the IFC view. The bundle loads the exact
+three-discipline meshes. The floor picker and opacity controls affect only the
+3D view. Both live joins use the full prepared datasets and report their
+resident load and BVH-build counts. The original one-floor preset is also
+available. View geometry is stored in immutable bundles, with source hashes,
+the geometry audit, and verification logs under `.demo/ifc/runs/`.
+
+Full-building electrical queries use OptiX any-hit collection so that a ray can
+report multiple target elements at the same distance. Rebuild the native query
+targets before preparing or running the whole-building bundle.

@@ -33,12 +33,12 @@ def digest(path):
         return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
-def run_step(command, directory, log_name):
+def run_step(command, directory, log_name, *, env=None):
     log = directory / log_name
     try:
         with log.open('w', encoding='utf-8') as output:
             subprocess.run([str(arg) for arg in command], cwd=directory, stdout=output,
-                           stderr=subprocess.STDOUT, check=True, timeout=1800)
+                           stderr=subprocess.STDOUT, check=True, timeout=1800, env=env)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(f'Preparation failed: {error}. See {log}') from error
 

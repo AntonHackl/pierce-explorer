@@ -1,3 +1,4 @@
+import { ExplorerHeader } from './ExplorerHeader'
 import { lazy, StrictMode, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
@@ -100,7 +101,7 @@ function App() {
   const memory = health?.memory
   return (
     <main>
-      <header><a className="brand" href="/">pierce<span> / explorer</span></a><nav className="experiment-links" aria-label="Experiments"><a href="/experiments/shared-bvh">Shared BVH experiment</a><a href="/experiments/memory">Memory experiment</a><a href="/experiments/ifc">IFC pilot</a></nav></header>
+      <ExplorerHeader />
       <nav className="workload-selector" aria-label="Cube workload">
         {(['small', 'large'] as WorkloadId[]).map(id => {
           const item = workloads.find(w => w.workloadId === id)
