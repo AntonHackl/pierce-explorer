@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { Chunk, Discipline, Element, Floor, Selection } from './IfcPilot'
+import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
+import { inSection, sectionBias } from './ifcModel'
 import { countDirections, directionColors, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
 
@@ -12,21 +14,28 @@ export type Presentation = 'plain' | 'combined' | Direction | 'candidates' | 're
 type Props = {
   bundleId: string
   chunks: Chunk[]
-  floorMin: number
-  floorMax: number
-  floors?: Floor[]
+  floors: Floor[]
   floor: number | null
   opacity: Record<Discipline, number>
-  onContactFloors: (floors: number[], active: number | null) => void
+  visible: Record<Discipline, boolean>
   selection: Selection
   presentation: Presentation
   directionPairs: [Element, Element][]
-  onDirectionCounts: (counts: Record<string, DirectionCounts>) => void
-  visible: Record<Discipline, boolean>
+  overview: OverviewItem[]
+  activeKey: string
   reset: number
-  onPick: (discipline: Discipline, id: number) => void
+  restore: number
+  card: ReactNode
+  showStats: boolean
+  onContactFloors: (floors: number[]) => void
+  onDirectionCounts: (counts: Record<string, DirectionCounts | null>) => void
+  onDirectionAvailability: (available: boolean) => void
+  onContacts: (count: number | null) => void
+  onBackgroundClick: () => void
+  onOverviewPick: (key: string) => void
 }
 
+const background = 0x111d27
 const palette = { structure: 0x889ab1, ventilation: 0x38b9ad, electrical: 0x8f93f5 }
 const selectedPalette = { structure: 0xffac4b, ventilation: 0xfff07e, electrical: 0xdac5ff }
 
@@ -90,6 +99,88 @@ function directionEdgeLines(contacts: Contact[], direction: Direction) {
   return lines
 }
 
+/** One dot per crossing, drawn through the building so the whole result set is visible at once. */
+function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
+  const geometry = new THREE.BufferGeometry()
+  const color = new THREE.Color()
+  const positions = new Float32Array(items.length * 3)
+  const tints = new Float32Array(items.length * 3)
+  const splits = new Float32Array(items.length * 3)
+  const alphas = new Float32Array(items.length)
+  items.forEach((item, index) => {
+    positions.set(item.position, index * 3)
+    color.set(item.color).toArray(tints, index * 3)
+    color.set(item.split ?? item.color).toArray(splits, index * 3)
+    alphas[index] = item.faded ? 0.4 : 1
+  })
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3))
+  geometry.setAttribute('split', new THREE.BufferAttribute(splits, 3))
+  geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1))
+  const dots = new THREE.Points(geometry, new THREE.ShaderMaterial({
+    uniforms: { size: { value: 10 * pixelRatio }, dim: { value: dim } },
+    vertexShader: `
+      attribute vec3 tint;
+      attribute vec3 split;
+      attribute float alpha;
+      uniform float size;
+      uniform float dim;
+      varying vec3 left;
+      varying vec3 right;
+      varying float opacity;
+      void main() {
+        left = tint;
+        right = split;
+        opacity = alpha * dim;
+        gl_PointSize = size;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec3 left;
+      varying vec3 right;
+      varying float opacity;
+      void main() {
+        float radius = length(gl_PointCoord - 0.5);
+        if (radius > 0.5) discard;
+        vec3 color = gl_PointCoord.x < 0.5 ? left : right;
+        color = mix(color, vec3(0.004, 0.012, 0.02), smoothstep(0.3, 0.36, radius) * 0.9);
+        gl_FragColor = vec4(color, (1.0 - smoothstep(0.44, 0.5, radius)) * opacity);
+        #include <colorspace_fragment>
+      }`,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+  }))
+  dots.renderOrder = 2
+  return dots
+}
+
+const boxEdges = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+function overviewBoxes(items: OverviewItem[], opacity: number) {
+  const points: THREE.Vector3[] = []
+  const colors: number[] = []
+  const color = new THREE.Color()
+  for (const item of items) {
+    if (!item.box) continue
+    const [low, high] = item.box
+    const corners = Array.from({ length: 8 }, (_, i) =>
+      new THREE.Vector3(i & 1 ? high[0] : low[0], i & 2 ? high[1] : low[1], i & 4 ? high[2] : low[2]))
+    color.set(item.color)
+    for (const [a, b] of boxEdges) {
+      points.push(corners[a], corners[b])
+      colors.push(color.r, color.g, color.b, color.r, color.g, color.b)
+    }
+  }
+  const geometry = new THREE.BufferGeometry().setFromPoints(points)
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false,
+  }))
+  lines.renderOrder = 1
+  return lines
+}
+
 function elementGeometry({ mesh, range }: ElementSource) {
   const indices = mesh.geometry.index!.array
   const positions = mesh.geometry.getAttribute('position').array
@@ -122,29 +213,8 @@ function setMaterialOpacity(material: THREE.Material, opacity: number) {
   material.depthWrite = !transparent
 }
 
-// Storey bounds coincide exactly with slab faces (up to float32 rounding of the mesh). Shifting every
-// section down by a few millimetres makes clipping, contact filtering and floor assignment agree: a slab top
-// face at the storey elevation belongs to that storey, faces on the next storey's elevation do not.
-const sectionBias = 0.005
-
-function inSection(z: number, bounds: [number, number]) {
-  return z >= bounds[0] - sectionBias && z < bounds[1] - sectionBias
-}
-
 function box(element: Element) {
   return new THREE.Box3(new THREE.Vector3(...element.bounds[0]), new THREE.Vector3(...element.bounds[1]))
-}
-
-function elementAt(ranges: Chunk['ranges'], face: number) {
-  let low = 0
-  let high = ranges.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    const range = ranges[middle]
-    if (face < range.first) high = middle
-    else if (face >= range.first + range.count) low = middle + 1
-    else return range.id
-  }
 }
 
 async function loadChunk(bundleId: string, descriptor: Chunk, material: THREE.MeshLambertMaterial, signal: AbortSignal): Promise<LoadedChunk> {
@@ -173,16 +243,17 @@ function clearOverlay(overlay: THREE.Group) {
 }
 
 export function IfcScene(props: Props) {
-  const { bundleId, chunks, visible, selection, reset, floor, opacity } = props
+  const { bundleId, chunks, visible, selection, reset, restore, floor, opacity, overview, activeKey, card, showStats } = props
   const target = useRef<HTMLDivElement>(null)
+  const anchor = useRef<HTMLDivElement>(null)
   const current = useRef(props)
   current.current = props
   const previousSelection = useRef(selection)
   const previousFloor = useRef(floor)
-  const sceneTools = useRef<{ update: (fit: boolean, findFloor?: boolean) => void; measureDirections: () => void }>(null)
+  const sceneTools = useRef<{ update: (fit: boolean, findFloor?: boolean) => void; measureDirections: () => void; restore: () => void }>(null)
   const [error, setError] = useState('')
-  const [status, setStatus] = useState('Loading geometry…')
-  const [crossingHint, setCrossingHint] = useState('')
+  const [loading, setLoading] = useState<[number, number] | null>([0, chunks.length])
+  const [stats, setStats] = useState('')
 
   useEffect(() => {
     const host = target.current
@@ -192,22 +263,27 @@ export function IfcScene(props: Props) {
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, reversedDepthBuffer: true })
     } catch {
-      setError('WebGL 2 is unavailable. The pair list is still available.')
+      setError('WebGL 2 is unavailable. Use the crossing list to browse results.')
+      setLoading(null)
+      current.current.onDirectionAvailability(false)
       return
     }
+    current.current.onDirectionAvailability(true)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    renderer.setClearColor(0x111d27)
+    renderer.setClearColor(background)
     host.appendChild(renderer.domElement)
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100)
     camera.up.set(0, 0, 1)
     const controls = new OrbitControls(camera, renderer.domElement)
+    controls.enableDamping = false
     scene.add(new THREE.AmbientLight(0xffffff, 1.2))
     const light = new THREE.DirectionalLight(0xffffff, 2)
     light.position.set(0.5, -1, 2)
     scene.add(light)
     const overlay = new THREE.Group()
-    scene.add(overlay)
+    const overviewGroup = new THREE.Group()
+    scene.add(overlay, overviewGroup)
     const loaded: LoadedChunk[] = []
     const materials = {
       structure: new THREE.MeshLambertMaterial({ color: palette.structure }),
@@ -225,9 +301,15 @@ export function IfcScene(props: Props) {
     const depthCenter = new THREE.Vector3()
     const depthHalfSize = new THREE.Vector3()
     const viewDirection = new THREE.Vector3()
+    const projected = new THREE.Vector3()
     const elementChunks = new Map<string, ElementSource>()
     const contactCache = new Map<string, Contact[]>()
     const reportedCounts = new Set<string>()
+    let pickable: { key: string; point: THREE.Vector3 }[] = []
+    let anchorPoint: THREE.Vector3 | null = null
+    // Points outlining the inspected crossing on screen; the card is placed beside them, never over them.
+    let focusOutline: THREE.Vector3[] = []
+    let activePoints: THREE.Vector3[] = []
     let directionTimer: number | undefined
     const started = performance.now()
     let loadMs = 0
@@ -240,12 +322,15 @@ export function IfcScene(props: Props) {
     let zMax = Infinity
     let frame = 0
     let disposed = false
+    let placed = false
+    let flight = 0
+    let savedView: { target: THREE.Vector3; position: THREE.Vector3 } | null = null
     const measureDirections = () => {
       window.clearTimeout(directionTimer)
       if (!loadMs) return
       const queue = current.current.directionPairs.filter(([a, b]) => !reportedCounts.has(a.id + ':' + b.id))
       const measure = () => {
-        const counts: Record<string, DirectionCounts> = {}
+        const counts: Record<string, DirectionCounts | null> = {}
         const started = performance.now()
         while (queue.length && performance.now() - started < 5) {
           const [a, b] = queue.shift()!
@@ -254,7 +339,11 @@ export function IfcScene(props: Props) {
           if (!contacts) {
             const left = elementChunks.get('structure:' + a.id)
             const right = elementChunks.get('ventilation:' + b.id)
-            if (!left || !right) continue
+            if (!left || !right) {
+              counts[key] = null
+              reportedCounts.add(key)
+              continue
+            }
             const first = elementGeometry(left)
             const second = elementGeometry(right)
             contacts = findDirectionalContacts(first, second, box(a).intersect(box(b)))
@@ -285,12 +374,47 @@ export function IfcScene(props: Props) {
         camera.updateProjectionMatrix()
       }
     }
+    const placeAnchor = () => {
+      const element = anchor.current
+      if (!element) return
+      if (!anchorPoint) {
+        element.style.visibility = 'hidden'
+        return
+      }
+      camera.getWorldDirection(viewDirection)
+      const width = host.clientWidth
+      const height = host.clientHeight
+      let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+      for (const point of focusOutline) {
+        if (projected.copy(point).sub(camera.position).dot(viewDirection) <= 0) continue
+        projected.copy(point).project(camera)
+        const x = (projected.x + 1) / 2 * width
+        const y = (1 - projected.y) / 2 * height
+        left = Math.min(left, x); right = Math.max(right, x)
+        top = Math.min(top, y); bottom = Math.max(bottom, y)
+      }
+      if (left > right) return
+      const card = element.firstElementChild as HTMLElement | null
+      const cardWidth = card?.offsetWidth ?? 280
+      const cardHeight = card?.offsetHeight ?? 120
+      const gap = 18
+      const margin = 12
+      // Prefer the side with room for the whole card; otherwise take the roomier side.
+      const roomRight = width - margin - (right + gap)
+      const roomLeft = left - gap - margin
+      const onRight = roomRight >= cardWidth || (roomLeft < cardWidth && roomRight >= roomLeft)
+      const x = onRight ? Math.min(right + gap, width - margin - cardWidth) : Math.max(left - gap - cardWidth, margin)
+      const y = Math.min(Math.max((top + bottom) / 2 - cardHeight / 2, margin), height - margin - cardHeight)
+      element.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
+      element.style.visibility = 'visible'
+    }
     const invalidate = () => {
       if (disposed || frame) return
       frame = requestAnimationFrame(timestamp => {
         frame = 0
         updateDepthRange()
         renderer.render(scene, camera)
+        placeAnchor()
         if (!loadMs) return
         if (inspectStart !== undefined) {
           highlightMs = performance.now() - inspectStart
@@ -303,10 +427,11 @@ export function IfcScene(props: Props) {
           }
           lastOrbitFrame = timestamp
         }
+        if (!current.current.showStats) return
         const ordered = [...orbitIntervals].sort((a, b) => a - b)
         const orbitInterval = ordered.length >= 4 ? ordered[Math.floor(ordered.length / 2)] : 0
         const info = renderer.info.render
-        setStatus(info.triangles.toLocaleString() + ' triangles · ' + info.calls + ' draw calls' +
+        setStats(info.triangles.toLocaleString() + ' triangles · ' + info.calls + ' draw calls' +
           ' · geometry ready in ' + (loadMs / 1000).toFixed(2) + ' s' +
           (highlightMs ? ' · highlight ' + Math.round(highlightMs) + ' ms' : '') +
           (orbitInterval ? ' · orbit ' + Math.round(1000 / orbitInterval) + ' fps' : ''))
@@ -322,9 +447,43 @@ export function IfcScene(props: Props) {
       ), 0.2)
       const vertical = THREE.MathUtils.degToRad(camera.fov) / 2
       const halfFov = Math.min(vertical, Math.atan(Math.tan(vertical) * camera.aspect))
-      controls.target.copy(center)
-      camera.position.copy(center).add(new THREE.Vector3(1, -1.3, 0.9).normalize().multiplyScalar(radius / Math.sin(halfFov) * 1.15))
-      controls.update()
+      const distance = radius / Math.sin(halfFov) * 1.15
+      if (!placed) {
+        // The first view uses a fixed overview angle; afterwards the camera keeps the direction the user chose.
+        placed = true
+        controls.target.copy(center)
+        camera.position.copy(center).add(new THREE.Vector3(1, -1.3, 0.9).normalize().multiplyScalar(distance))
+        controls.update()
+        return
+      }
+      const direction = camera.position.clone().sub(controls.target).normalize()
+      fly(center, direction, distance)
+    }
+    /** Glide the orbit target to `center`, ending `distance` away along `direction`. */
+    const fly = (center: THREE.Vector3, direction: THREE.Vector3, distance: number) => {
+      cancelAnimationFrame(flight)
+      flight = 0
+      const fromTarget = controls.target.clone()
+      const fromOffset = camera.position.clone().sub(fromTarget)
+      const fromDistance = Math.max(fromOffset.length(), 1e-6)
+      const fromDirection = fromOffset.divideScalar(fromDistance)
+      const along = new THREE.Vector3()
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const duration = reduced ? 0 : 550
+      const started = performance.now()
+      const step = (now: number) => {
+        const t = duration ? Math.min(1, (now - started) / duration) : 1
+        const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
+        controls.target.lerpVectors(fromTarget, center, eased)
+        // Interpolate the distance geometrically so large zooms feel even.
+        const current = fromDistance * (distance / fromDistance) ** eased
+        along.lerpVectors(fromDirection, direction, eased).normalize()
+        camera.position.copy(controls.target).addScaledVector(along, current)
+        controls.update()
+        flight = t < 1 && !disposed ? requestAnimationFrame(step) : 0
+      }
+      if (duration) flight = requestAnimationFrame(step)
+      else step(started)
     }
     const update = (fit: boolean, findFloor = false) => {
       const next = current.current
@@ -340,6 +499,7 @@ export function IfcScene(props: Props) {
         setMaterialOpacity(materials[discipline], next.opacity[discipline] * contextOpacity)
       }
       clearOverlay(overlay)
+      clearOverlay(overviewGroup)
       for (const [mesh, base] of highlightedChunks) {
         mesh.geometry.clearGroups()
         mesh.material = base
@@ -371,7 +531,7 @@ export function IfcScene(props: Props) {
         }
       }
       let contacts: Contact[] = []
-      let activeFloor = next.floor
+      const activeFloor = next.floor
       const showMarkers = next.selection.elements.every(([discipline]) => next.visible[discipline])
       if (crossingSelected && selectedSources.length === 2 && overlapBounds) {
         const [[, first], [discipline, second]] = next.selection.elements
@@ -387,27 +547,11 @@ export function IfcScene(props: Props) {
           secondMesh.dispose()
           contactCache.set(key, contacts)
         }
-        if (findFloor && next.floors) {
-          const affected = next.floors.flatMap((storey, index) =>
-            contacts.some(({ point }) => inSection(point.z, storey.bounds)) ? [index] : [])
-          if (affected.length) {
-            activeFloor = activeFloor !== null && affected.includes(activeFloor) ? activeFloor : affected[0]
-            next.onContactFloors(affected, activeFloor)
-          } else {
-            activeFloor = null
-            next.onContactFloors([], null)
-          }
-        }
+        if (findFloor) next.onContactFloors(next.floors.flatMap((storey, index) =>
+          contacts.some(({ point }) => inSection(point.z, storey.bounds)) ? [index] : []))
       }
-      if (boxesOnly && findFloor && next.floors && overlapBounds && !overlapBounds.isEmpty()) {
-        const z = overlapBounds.getCenter(new THREE.Vector3()).z
-        const sectionIndex = next.floors.findIndex(storey => inSection(z, storey.bounds))
-        activeFloor = sectionIndex < 0 ? null : sectionIndex
-        next.onContactFloors([], activeFloor)
-      }
-      const section = next.floors
-        ? activeFloor === null ? undefined : next.floors[activeFloor]?.bounds
-        : [next.floorMin, next.floorMax]
+      if (!next.selection.elements.length) savedView = null
+      const section = activeFloor === null ? undefined : next.floors[activeFloor]?.bounds
       zMin = section ? section[0] - sectionBias : -Infinity
       zMax = section ? section[1] - sectionBias : Infinity
       const wasClipped = renderer.clippingPlanes.length > 0
@@ -435,26 +579,58 @@ export function IfcScene(props: Props) {
         overlay.add(showDirections ? directionMarkers(markers, direction, renderer.getPixelRatio()) : crossingMarkers(visiblePoints))
         if (direction) overlay.add(directionEdgeLines(markers, direction))
       }
-      setCrossingHint(crossingSelected && showMarkers && selectedSources.length === 2
-        ? markers.length ? direction ? 'Lines show the source mesh edges that contributed to these contacts.'
-          : showDirections ? '' : 'Green markers show where the surfaces meet.'
-          : direction ? 'This direction has no contact in the current view.' : 'No crossing points could be located in this view.'
-        : '')
+      next.onContacts(crossingSelected && showMarkers && selectedSources.length === 2 ? markers.length : null)
+
+      const items = next.overview.filter(item => item.key !== next.activeKey &&
+        item.position[2] >= zMin - 0.05 && item.position[2] <= zMax + 0.05)
+      const dim = pairSelected || next.selection.elements.length ? 0.35 : 1
+      if (items.length) overviewGroup.add(overviewDots(items, renderer.getPixelRatio(), dim))
+      const boxed = items.filter(item => item.box)
+      if (boxed.length) {
+        const strong = boxed.filter(item => !item.faded)
+        const faded = boxed.filter(item => item.faded)
+        if (strong.length) overviewGroup.add(overviewBoxes(strong, 0.5 * dim))
+        if (faded.length) overviewGroup.add(overviewBoxes(faded, 0.18 * dim))
+      }
+      pickable = items.map(item => ({ key: item.key, point: new THREE.Vector3(...item.position) }))
+
+      const contactBox = new THREE.Box3().setFromPoints(visiblePoints)
+      const hasContacts = visiblePoints.length > 0
+      anchorPoint = null
+      focusOutline = []
+      if (next.selection.elements.length) {
+        const focus = hasContacts ? contactBox.clone() : overlapBounds && !overlapBounds.isEmpty() ? overlapBounds.clone() : selectionBounds.clone()
+        focus.min.z = Math.max(zMin, focus.min.z)
+        focus.max.z = Math.min(zMax, focus.max.z)
+        if (!focus.isEmpty()) {
+          anchorPoint = focus.getCenter(new THREE.Vector3())
+          focusOutline = Array.from({ length: 8 }, (_, i) => new THREE.Vector3(
+            i & 1 ? focus.max.x : focus.min.x, i & 2 ? focus.max.y : focus.min.y, i & 4 ? focus.max.z : focus.min.z))
+        }
+      }
+      activePoints = [...(markers.length && showMarkers ? markers.map(({ point }) => point) : []), ...(anchorPoint ? [anchorPoint] : [])]
       if (fit) {
-        const contacts = new THREE.Box3().setFromPoints(visiblePoints)
-        const middle = contacts.getCenter(new THREE.Vector3())
-        const anchor = visiblePoints.reduce<THREE.Vector3 | undefined>((nearest, point) =>
-          !nearest || point.distanceToSquared(middle) < nearest.distanceToSquared(middle) ? point : nearest, undefined)
-        const focused = anchor ? contacts.expandByScalar(0.18) : crossingSelected && !refinement ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
+        const focused = hasContacts ? contactBox.expandByScalar(0.18) : crossingSelected && !refinement ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
           ? overlapBounds.expandByScalar(0.5) : selectionBounds
         focused.min.z = Math.max(zMin, focused.min.z)
         focused.max.z = Math.min(zMax, focused.max.z)
-        if (next.selection.fit && !focused.isEmpty()) fitBox(focused, anchor)
+        if (next.selection.fit && !focused.isEmpty()) {
+          // Remember the view before the first zoom so "Zoom out" can return to it.
+          savedView ??= { target: controls.target.clone(), position: camera.position.clone() }
+          fitBox(focused)
+        }
         else fitBox(viewBounds.isEmpty() ? sceneBounds : viewBounds)
       }
       invalidate()
     }
-    sceneTools.current = { update, measureDirections }
+    const restore = () => {
+      if (!savedView) return
+      const offset = savedView.position.clone().sub(savedView.target)
+      const distance = offset.length()
+      fly(savedView.target, offset.divideScalar(distance), distance)
+      savedView = null
+    }
+    sceneTools.current = { update, measureDirections, restore }
     const resize = new ResizeObserver(() => {
       const { clientWidth, clientHeight } = host
       if (!clientWidth || !clientHeight) return
@@ -465,23 +641,35 @@ export function IfcScene(props: Props) {
     })
     resize.observe(host)
     controls.addEventListener('change', invalidate)
-    controls.addEventListener('start', () => { orbiting = true; lastOrbitFrame = 0; orbitIntervals.length = 0 })
+    controls.addEventListener('start', () => { cancelAnimationFrame(flight); flight = 0; orbiting = true; lastOrbitFrame = 0; orbitIntervals.length = 0 })
     controls.addEventListener('end', () => { orbiting = false })
-    const ray = new THREE.Raycaster()
     const pointerDown = new THREE.Vector2()
     const start = (event: PointerEvent) => { pointerDown.set(event.clientX, event.clientY) }
+    const screenDistance = (point: THREE.Vector3, rect: DOMRect, x: number, y: number) => {
+      if (projected.copy(point).sub(camera.position).dot(viewDirection) <= 0) return Infinity
+      projected.copy(point).project(camera)
+      return ((projected.x + 1) / 2 * rect.width - x) ** 2 + ((1 - projected.y) / 2 * rect.height - y) ** 2
+    }
+    // Clicks only act on crossings: near the inspected crossing keeps it, near another dot selects that one,
+    // and anywhere else (a slab, empty space) clears the selection. Clicking geometry never jumps to a crossing.
     const pick = (event: PointerEvent) => {
       if (event.button !== 0 || pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 5) return
       const rect = renderer.domElement.getBoundingClientRect()
-      ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
-        1 - (event.clientY - rect.top) / rect.height * 2), camera)
-      const candidates = loaded.filter(item => item.mesh.visible)
-      const hits = ray.intersectObjects(candidates.map(item => item.mesh), false)
-      const hit = hits.find(intersection => intersection.point.z >= zMin && intersection.point.z <= zMax)
-      const batch = candidates.find(item => item.mesh === hit?.object)
-      if (!batch || hit?.faceIndex == null || current.current.presentation === 'candidates') return
-      const id = elementAt(batch.descriptor.ranges, hit.faceIndex)
-      if (id !== undefined) current.current.onPick(batch.descriptor.discipline, id)
+      const x = event.clientX - rect.left
+      const y = event.clientY - rect.top
+      camera.getWorldDirection(viewDirection)
+      if (activePoints.some(point => screenDistance(point, rect, x, y) < 24 ** 2)) return
+      let closest: string | undefined
+      let closestDistance = 14 ** 2
+      for (const { key, point } of pickable) {
+        const distance = screenDistance(point, rect, x, y)
+        if (distance < closestDistance) {
+          closest = key
+          closestDistance = distance
+        }
+      }
+      if (closest !== undefined) current.current.onOverviewPick(closest)
+      else current.current.onBackgroundClick()
     }
     renderer.domElement.addEventListener('pointerdown', start)
     renderer.domElement.addEventListener('pointerup', pick)
@@ -491,7 +679,7 @@ export function IfcScene(props: Props) {
     let cursor = 0
     let completed = 0
     setError('')
-    setStatus('Loading geometry…')
+    setLoading([0, chunks.length])
     async function load() {
       while (!disposed && cursor < chunks.length) {
         const chunk = chunks[cursor++]
@@ -505,12 +693,13 @@ export function IfcScene(props: Props) {
         } catch (error) {
           if (!disposed) setError((error as Error).message)
         }
-        if (!disposed) setStatus('Loading geometry · ' + ++completed + ' / ' + chunks.length + ' chunks')
+        if (!disposed) setLoading([++completed, chunks.length])
       }
     }
     Promise.all(Array.from({ length: Math.min(6, chunks.length) }, load)).then(() => {
       if (!disposed) {
         loadMs = performance.now() - started
+        setLoading(null)
         update(true, true)
         measureDirections()
       }
@@ -521,11 +710,13 @@ export function IfcScene(props: Props) {
       window.clearTimeout(directionTimer)
       sceneTools.current = null
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(flight)
       resize.disconnect()
       controls.dispose()
       renderer.domElement.removeEventListener('pointerdown', start)
       renderer.domElement.removeEventListener('pointerup', pick)
       clearOverlay(overlay)
+      clearOverlay(overviewGroup)
       loaded.forEach(disposeChunk)
       Object.values(materials).forEach(material => material.dispose())
       Object.values(highlights).forEach(material => material.dispose())
@@ -539,13 +730,20 @@ export function IfcScene(props: Props) {
     sceneTools.current?.update((selection.fit && changed) || previousFloor.current !== floor, changed)
     previousSelection.current = selection
     previousFloor.current = floor
-  }, [visible, selection, floor, opacity, props.presentation])
+  }, [visible, selection, floor, opacity, props.presentation, overview, activeKey, showStats])
   useEffect(() => { sceneTools.current?.measureDirections() }, [props.directionPairs])
   useEffect(() => { sceneTools.current?.update(true) }, [reset])
+  useEffect(() => { if (restore) sceneTools.current?.restore() }, [restore])
 
-  return <>
-    <div ref={target} className="ifc-canvas" aria-label="Sixty5 3D floor view" />
-    <p className="ifc-render-status">{error || status}</p>
-    {crossingHint && <p aria-live="polite">{crossingHint}</p>}
-  </>
+  return <div className="ifc-scene">
+    <div ref={target} className="ifc-canvas" aria-label="Sixty5 3D building view" />
+    <div ref={anchor} className="ifc-anchor" style={{ visibility: 'hidden' }}>{card}</div>
+    {loading && <div className="ifc-loading" role="status">
+      <span>Loading the building</span>
+      <div className="ifc-loading-bar"><i style={{ width: (loading[1] ? 100 * loading[0] / loading[1] : 0) + '%' }} /></div>
+      <small>{loading[0]} / {loading[1]} geometry chunks</small>
+    </div>}
+    {error && <p className="ifc-scene-error" role="alert">{error}</p>}
+    {showStats && stats && <p className="ifc-stats">{stats}</p>}
+  </div>
 }

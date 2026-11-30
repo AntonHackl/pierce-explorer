@@ -87,20 +87,34 @@ class ApiTests(unittest.TestCase):
             app = FastAPI()
             app.include_router(ifc_api.router)
             client = TestClient(app)
-            self.assertEqual(client.get("/api/ifc/current").status_code, 404)
             bundle_id = "a" * 32
             directory = Path(path) / "runs" / bundle_id
             directory.mkdir(parents=True)
-            (Path(path) / "current.json").write_text(json.dumps({"id": bundle_id}))
+            (Path(path) / "building.json").write_text(json.dumps({"id": bundle_id}))
             (directory / "manifest.json").write_text(json.dumps({
-                "id": bundle_id, "chunks": [{"file": "structure-0.bin"}], "pairCount": 2,
+                "id": bundle_id, "scope": "building", "chunks": [{"file": "structure-0.bin"}], "pairCount": 2,
             }))
             (directory / "pairs.bin").write_bytes(struct.pack("<4I", 0, 3, 1, 4))
             (directory / "structure-0.bin").write_bytes(b"mesh")
             endpoint = f"/api/ifc/{bundle_id}"
-            self.assertEqual(client.get("/api/ifc/current").json()["id"], bundle_id)
+            self.assertEqual(client.get("/api/ifc/building").json()["id"], bundle_id)
             self.assertEqual(client.get(endpoint + "/pairs?offset=1&limit=1").json(),
                              {"total": 2, "pairs": [[1, 4]]})
             self.assertEqual(client.get(endpoint + "/pairs?offset=2").json()["pairs"], [])
             self.assertEqual(client.get(endpoint + "/mesh/structure-0.bin").content, b"mesh")
             self.assertEqual(client.get(endpoint + "/mesh/pairs.bin").status_code, 404)
+
+    def test_live_joins_require_the_whole_building_bundle(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as path, patch.object(ifc_api, "IFC_ROOT", Path(path)):
+            app = FastAPI()
+            app.include_router(ifc_api.router)
+            client = TestClient(app)
+            bundle_id = "c" * 32
+            directory = Path(path) / "runs" / bundle_id
+            directory.mkdir(parents=True)
+            (directory / "manifest.json").write_text(json.dumps({"id": bundle_id, "elements": {}}))
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/ventilation").status_code, 404)
+            self.assertEqual(client.get("/api/ifc/current").status_code, 404)

@@ -1,75 +1,63 @@
-import { useState } from 'react'
-import type { Chunk, Element } from './IfcPilot'
+import type { Pair, Target } from './ifcModel'
+import { labels } from './ifcModel'
 
-export type LiveDiscipline = 'ventilation' | 'electrical'
-export type LiveRun = {
-  discipline: LiveDiscipline; resultCount: number; queryExecutionMs: number; loadMs: number
+export type LiveMetrics = {
+  discipline: Target; resultCount: number; queryExecutionMs: number; loadMs: number
   runtimeInitializationMs: number; wallMs: number; structureReused: boolean; inputReused: boolean
   datasetReads: number; datasetUploads: number; indexBuilds: number; addedGpuBytes: number
   phaseTimingsMs: Record<string, number>
-  pairs: [number, number][]
-  scene: { elements: Element[]; chunks: Chunk[] } | null
+}
+export type LiveRun = LiveMetrics & { pairs: Pair[] }
+
+async function post<T>(path: string): Promise<T> {
+  const response = await fetch(path, { method: 'POST' })
+  const payload = await response.json()
+  if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'Live request failed.')
+  return payload as T
 }
 
-export function IfcLive({ bundleId, scope, onResult }: {
-  bundleId: string; scope: string; onResult: (result?: LiveRun) => void
-}) {
-  const [history, setHistory] = useState<Omit<LiveRun, 'scene' | 'pairs'>[]>([])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+export async function runLive(bundleId: string, discipline: Target): Promise<LiveRun> {
+  const start = performance.now()
+  const payload = await post<Omit<LiveRun, 'discipline' | 'wallMs'>>('/api/ifc/' + bundleId + '/live/' + discipline)
+  return { ...payload, discipline, wallMs: performance.now() - start }
+}
+
+export function unloadLive() {
+  return post<{ ok: boolean }>('/api/ifc/live/reset')
+}
+
+export const ms = (value: number) => value < 10 ? value.toFixed(2) + ' ms' : value < 1000 ? value.toFixed(1) + ' ms' : (value / 1000).toFixed(2) + ' s'
+
+function loaded(row: LiveMetrics) {
+  if (row.inputReused && row.structureReused) return 'Reused'
+  if (row.structureReused) return labels[row.discipline] + ' loaded'
+  if (row.inputReused) return 'Structure loaded'
+  return 'Both loaded'
+}
+
+export function RunLog({ history, busy, onUnload }: { history: LiveMetrics[]; busy: boolean; onUnload: () => void }) {
   const last = history.at(-1)
-
-  async function run(discipline?: LiveDiscipline) {
-    setBusy(true)
-    setError('')
-    const start = performance.now()
-    try {
-      const path = discipline ? '/api/ifc/' + bundleId + '/live/' + discipline : '/api/ifc/live/reset'
-      const response = await fetch(path, { method: 'POST' })
-      const payload = await response.json()
-      if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'Live request failed.')
-      if (discipline) {
-        const result: LiveRun = { ...payload, discipline, wallMs: performance.now() - start }
-        const { scene, pairs, ...metrics } = result
-        setHistory(previous => [...previous, metrics])
-        onResult(result)
-      } else {
-        setHistory([])
-        onResult()
-      }
-    } catch (error) {
-      setError((error as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return <section className="ifc-live" aria-label="Live GPU joins">
-    <h2>Live GPU joins · {scope}</h2>
-    <div className="ifc-controls">
-      <button disabled={busy} onClick={() => void run('ventilation')}>
-        {last?.discipline === 'ventilation' ? 'Repeat structure × ventilation' : 'Run structure × ventilation'}
-      </button>
-      <button disabled={busy} onClick={() => void run('electrical')}>Run structure × electrical</button>
-      <button disabled={busy} onClick={() => void run()}>Unload Sixty5</button>
-    </div>
-    {busy && <p role="status">Waiting for Pierce…</p>}
-    {error && <p role="alert">{error}</p>}
-    {last && <p role="status">
-      Structure {last.structureReused ? 'BVH reused from GPU' : 'read, uploaded and indexed'}.
-      {' '}{last.discipline === 'ventilation' ? 'Ventilation' : 'Electrical'} {last.inputReused ? 'BVH reused from GPU' : 'read, uploaded and indexed'}.
-      {' '}{last.datasetReads} reads · {last.datasetUploads} uploads · {last.indexBuilds} BVH builds · {(last.addedGpuBytes / 2 ** 20).toFixed(2)} MiB added to GPU.
-    </p>}
-    {history.length > 0 && <div className="ifc-live-history"><table>
-      <thead><tr><th>Join</th><th>Loaded</th><th>Crossings</th><th>Setup</th><th>Native query</th><th>Request</th></tr></thead>
+  return <>
+    <p className="ifc-drawer-lead">Each live join runs on the GPU worker against the full building. Datasets and BVHs stay resident
+      between runs, so repeats skip loading.</p>
+    {last ? <dl className="ifc-facts">
+      <div><dt>Native query</dt><dd>{ms(last.queryExecutionMs)}</dd></div>
+      <div><dt>Setup</dt><dd>{ms(last.loadMs + last.runtimeInitializationMs)}</dd></div>
+      <div><dt>Request</dt><dd>{ms(last.wallMs)}</dd></div>
+      <div><dt>Added to GPU</dt><dd>{(last.addedGpuBytes / 2 ** 20).toFixed(1)} MiB</dd></div>
+      <div><dt>Reads · uploads</dt><dd>{last.datasetReads} · {last.datasetUploads}</dd></div>
+      <div><dt>BVH builds</dt><dd>{last.indexBuilds}</dd></div>
+    </dl> : <p className="ifc-muted">No live run yet. The view shows the recorded run.</p>}
+    {history.length > 0 && <div className="ifc-table"><table>
+      <thead><tr><th>Join</th><th>Data</th><th>Crossings</th><th>Query</th><th>Request</th></tr></thead>
       <tbody>{history.map((row, index) => <tr key={index}>
-        <td>Structure × {row.discipline}</td>
-        <td>{row.inputReused ? '—' : row.structureReused ? row.discipline : 'structure + ' + row.discipline}</td>
-        <td>{row.resultCount}</td>
-        <td>{(row.loadMs + row.runtimeInitializationMs).toFixed(2)} ms</td>
-        <td title={Object.entries(row.phaseTimingsMs).map(([key, ms]) => key + ' ' + ms.toFixed(2) + ' ms').join(' · ')}>{row.queryExecutionMs.toFixed(2)} ms</td>
-        <td>{row.wallMs.toFixed(2)} ms</td>
-      </tr>)}</tbody>
+        <td>× {labels[row.discipline].toLowerCase()}</td>
+        <td>{loaded(row)}</td>
+        <td>{row.resultCount.toLocaleString()}</td>
+        <td title={Object.entries(row.phaseTimingsMs).map(([key, value]) => key + ' ' + ms(value)).join(' · ')}>{ms(row.queryExecutionMs)}</td>
+        <td>{ms(row.wallMs)}</td>
+      </tr>).reverse()}</tbody>
     </table></div>}
-  </section>
+    <button className="ifc-ghost" disabled={busy} onClick={onUnload}>Unload Sixty5 from the GPU</button>
+  </>
 }

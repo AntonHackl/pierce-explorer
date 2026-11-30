@@ -199,58 +199,36 @@ launcher allocation, so the component table should not be summed.
 ## Sixty5 IFC pilot
 
 The [Sixty5 discipline files](https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5)
-are attributed to Stam + De Koning under CC BY 4.0. Save the structural and
-ventilation files locally as `str.ifc` and `ventilation.ifc`. From the project
-root, in the environment used for the native Pierce binaries, run:
+are attributed to Stam + De Koning under CC BY 4.0. Save the structural,
+ventilation and electrical files locally as `str.ifc`, `ventilation.ifc` and
+`electrical.ifc`. Build `pierce_preprocess`, `pierce_overlap`,
+`pierce_bvh_compare` and `pierce_worker` with their PTX assets available. From
+the project root, in the environment used for the native Pierce binaries, run:
 
 ```powershell
 python -m pip install -r backend/requirements-ifc.txt
-python -m backend.prepare_ifc --structure str.ifc --ventilation ventilation.ifc --list-storeys
-python -m backend.prepare_ifc --structure str.ifc --ventilation ventilation.ifc --structure-storey 02GkOQJZz4x9WAhoZkM67Z --ventilation-storey 0924Col190dhvidxahEzDz
-```
-
-The example selects the first floor at 4.50 m. Build
-`pierce_preprocess`, `pierce_overlap`, and `pierce_bvh_compare` with their PTX
-assets available. The command writes the audit, native output and logs,
-source fingerprints, and viewer data under ignored `.demo/ifc/runs/`.
-Successful experiments update `.demo/ifc/current.json`. A failed experiment
-leaves the current bundle available.
-
-Start the usual backend and frontend, then open
-[the IFC pilot](http://127.0.0.1:5173/experiments/ifc). The page displays a
-recorded GPU run. Choose a surface crossing or rejected bounding-box candidate
-to highlight its two elements. The geometry audit lists exclusions for both
-disciplines. This predicate reports mesh surface crossings for review.
-
-### Live Sixty5 joins
-
-Download the electrical IFC file from the same Sixty5 collection and prepare it
-against the current floor bundle:
-
-```powershell
-python -m backend.prepare_ifc_electrical electrical.ifc
-```
-
-In the IFC pilot, run structure × ventilation, repeat it, then run structure ×
-electrical. The page reports reads, uploads, BVH builds, and additional resident
-GPU bytes from the persistent worker. Unload Sixty5 to repeat from empty Sixty5
-residency. The worker may still hold its OptiX context and other workloads.
-Each live join switches the scene to the queried discipline and lists its returned surface crossings. Select a result to inspect the contact points. If updating an existing installation, rebuild pierce_worker and prepare the electrical viewer geometry again.
-
-### Whole-building Sixty5 preset
-
-Prepare the three IFC files together before starting the live demo:
-
-```powershell
 python -m backend.prepare_ifc_building --structure str.ifc --ventilation ventilation.ifc --electrical electrical.ifc
 ```
 
-Choose **Whole-building preset** in the IFC view. The bundle loads the exact
-three-discipline meshes. The floor picker and opacity controls affect only the
-3D view. Both live joins use the full prepared datasets and report their
-resident load and BVH-build counts. The original one-floor preset is also
-available. View geometry is stored in immutable bundles, with source hashes,
-the geometry audit, and verification logs under `.demo/ifc/runs/`.
+The command writes the three-discipline meshes, source hashes, the geometry
+audit, native output and verification logs to an immutable bundle under ignored
+`.demo/ifc/runs/` and publishes it as `.demo/ifc/building.json`. A failed
+preparation leaves the previous bundle available.
+
+Start the usual backend and frontend, then open
+[the IFC pilot](http://127.0.0.1:5173/experiments/ifc). The 3D view fills the
+page and shows every recorded structure × ventilation surface crossing as a
+dot. Run a live structure × ventilation or structure × electrical join from the
+query bar; its chip reports the native query time, and the run log lists reads,
+uploads, BVH builds and resident GPU bytes from the persistent worker. Unload
+Sixty5 in the run log to repeat from empty Sixty5 residency.
+
+Use the floor rail to clip the view to one storey, the layer chips to hide or
+fade disciplines, and the arrows (or ←/→) to step through crossings. The
+Directions lens colours contacts by which mesh's edges pierce the other; the
+Filter & refine lens shows the bounding-box candidates that the surface test
+confirmed or rejected. Floor and layer controls affect only the view; live
+queries always cover the whole building.
 
 Full-building electrical queries use OptiX any-hit collection so that a ray can
 report multiple target elements at the same distance. Rebuild the native query

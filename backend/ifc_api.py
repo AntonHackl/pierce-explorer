@@ -31,15 +31,6 @@ def bundle(bundle_id):
     return directory, manifest
 
 
-@router.get("/current")
-def current():
-    try:
-        pointer = json.loads((IFC_ROOT / "current.json").read_text(encoding="utf-8"))
-    except FileNotFoundError as error:
-        raise HTTPException(404, "Prepare an IFC pilot bundle with python -m backend.prepare_ifc.") from error
-    return bundle(pointer["id"])[1]
-
-
 @router.get("/building")
 def building():
     try:
@@ -59,7 +50,7 @@ def mesh(bundle_id: str, name: str):
 
 
 @router.get("/{bundle_id}/pairs")
-def pairs(bundle_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+def pairs(bundle_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=10000)):
     directory, manifest = bundle(bundle_id)
     total = manifest["pairCount"]
     if offset >= total:
@@ -88,7 +79,7 @@ def ventilation_candidates(manifest_path):
 
 
 @router.get("/{bundle_id}/ventilation/candidates")
-def candidates(bundle_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+def candidates(bundle_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=10000)):
     directory, manifest = bundle(bundle_id)
     if manifest.get("scope") != "building":
         raise HTTPException(404, "The filter-and-refine walkthrough uses the whole-building bundle.")
@@ -99,74 +90,21 @@ def candidates(bundle_id: str, offset: int = Query(0, ge=0), limit: int = Query(
     ]}
 
 
-def electrical_view(directory, generation):
-    if not re.fullmatch(r"[a-f0-9]{32}", generation):
-        raise HTTPException(404, "Electrical generation not found.")
-    try:
-        return json.loads((directory / generation / "viewer.json").read_text(encoding="utf-8"))
-    except FileNotFoundError as error:
-        raise HTTPException(404, "Prepare the electrical viewer geometry again.") from error
-
-
-def electrical_scene(directory, generation):
-    view = electrical_view(directory, generation)
-    view["chunks"] = [{**chunk, "file": f"{generation}/{chunk['file']}"} for chunk in view["chunks"]]
-    return view
-
-
-@router.get("/{bundle_id}/electrical")
-def electrical_layer(bundle_id: str):
-    directory, manifest = bundle(bundle_id)
-    if manifest.get("scope") == "building":
-        return None  # Building manifests already include the electrical layer.
-    try:
-        electrical = json.loads((directory / "electrical.json").read_text())
-    except FileNotFoundError:
-        return None
-    return electrical_scene(directory, electrical["generation"])
-
-
-@router.get("/{bundle_id}/mesh/{generation}/{name}")
-def electrical_mesh(bundle_id: str, generation: str, name: str):
-    directory, _ = bundle(bundle_id)
-    view = electrical_view(directory, generation)
-    if name not in {chunk["file"] for chunk in view["chunks"]}:
-        raise HTTPException(404, "Electrical mesh chunk not found.")
-    return FileResponse(directory / generation / name, media_type="application/octet-stream",
-                        headers={"Cache-Control": "public, max-age=86400, immutable"})
-
-
 @router.post("/{bundle_id}/live/{discipline}")
 def live(bundle_id: str, discipline: Literal["ventilation", "electrical"], request: Request):
     directory, manifest = bundle(bundle_id)
-    vent = f"ifc-{bundle_id}-ventilation"
-    view = None
-    if manifest.get("scope") == "building":
-        key = f"ifc-{bundle_id}-{discipline}"
-        target = directory / f"{discipline}.pre"
-        count = len(manifest["elements"][discipline])
-    elif discipline == "electrical":
-        try:
-            electrical = json.loads((directory / "electrical.json").read_text())
-        except FileNotFoundError as error:
-            raise HTTPException(503, "Prepare the electrical model with backend.prepare_ifc_electrical.") from error
-        generation = electrical["generation"]
-        view = electrical_scene(directory, generation)
-        key = f"ifc-{bundle_id}-electrical-{generation}"
-        target = directory / generation / "electrical.pre"
-        count = electrical["count"]
-    else:
-        key = vent
-        target = directory / "ventilation.pre"
-        count = len(manifest["elements"]["ventilation"])
+    if manifest.get("scope") != "building":
+        raise HTTPException(404, "Live joins use the whole-building bundle.")
     structure = directory / "structure.pre"
+    target = directory / f"{discipline}.pre"
     if not structure.is_file() or not target.is_file():
         raise HTTPException(503, "Prepared Sixty5 files are missing.")
     try:
         result = request.app.state.pierce_runner.run_ifc(
-            key, f"ifc-{bundle_id}-", (structure, target), (len(manifest["elements"]["structure"]), count),
-            collect_all_hits=discipline == "electrical" and manifest.get("scope") == "building")
-        return {**result, "scene": view}
+            f"ifc-{bundle_id}-{discipline}", f"ifc-{bundle_id}-", (structure, target),
+            (len(manifest["elements"]["structure"]), len(manifest["elements"][discipline])),
+            collect_all_hits=discipline == "electrical")
+        return result
     except DemoError as error:
         raise HTTPException(error.status_code, str(error)) from error
 
