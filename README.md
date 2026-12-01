@@ -234,6 +234,27 @@ every cell that uses them, so a repeat run only queries. The run log lists
 per-cell query times, reads, uploads, BVH builds and resident GPU bytes. Unload
 Sixty5 there to repeat from empty residency.
 
+Under the matrix, one line shows the GPU memory the matrix keeps resident, with
+one segment per discipline; hovering a cell highlights the datasets that join
+uses. Click it for the breakdown into mesh, edges and BVH per discipline, the
+same matrix measured with and without dataset sharing, and the short-lived query
+buffers. These numbers come from a separate measurement, not from the live run:
+`python -m backend.ifc_memory_profile` starts five fresh
+`pierce_worker --profile-memory` processes per mode (shared, and `--no-share`,
+which gives every join its own copy of both datasets), loads and queries every
+cell as the page does, and fails unless every run reproduces the recorded pairs
+and reports identical allocation sizes. Allocation sizes are the exact bytes
+passed to `cudaMalloc`. Device numbers (free memory right after each allocation,
+a 10 ms nvidia-smi sampler, process peak working set) are medians with their
+range; they include allocator rounding. `prepare_ifc_building` runs the
+measurement at the end unless `--skip-memory` is given, and **Measure again** in
+the drawer reruns it in the background (about half a minute; live runs wait).
+The result is stored as `memory.json` in the bundle, with per-run raw data under
+its `memory/` folder. The page opens with the recorded measurement in
+`frontend/src/ifc-memory.json`, so the breakdown is visible right after loading
+and without a GPU; a newer measurement of the bundle replaces it. Refresh the
+recorded file with `python -m backend.ifc_memory_profile --record`.
+
 Many crossings between the building fabric and MEP are part of the design:
 Dutch housing casts ventilation ducts and conduit into wide-slab floors and
 chases conduit into walls. A crossing is shown as embedded by design when the

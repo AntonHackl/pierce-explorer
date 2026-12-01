@@ -1,0 +1,1094 @@
+{
+ "version": 1,
+ "bundleId": "b7921609620d48e489265ea6724686a3",
+ "measuredAt": "2026-12-01T13:37:08+00:00",
+ "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+ "deviceTotalBytes": 8546484224,
+ "engine": "pierce_worker (Windows)",
+ "runs": 5,
+ "verified": true,
+ "shared": {
+  "runs": 5,
+  "residentBytes": 783962900,
+  "datasetLoads": 5,
+  "launcherBytes": 272,
+  "runtimeDeviceBytes": {
+   "median": 154140672,
+   "min": 154140672,
+   "max": 154140672
+  },
+  "deviceResidentBytes": {
+   "median": 819986432,
+   "min": 819986432,
+   "max": 819986432
+  },
+  "devicePeakBytes": {
+   "median": 824180736,
+   "min": 824180736,
+   "max": 824180736
+  },
+  "peakStage": "the architecture × plumbing query",
+  "sampledPeakAboveIdleBytes": {
+   "median": 974127104,
+   "min": 974127104,
+   "max": 978321408
+  },
+  "hostPeakBytes": {
+   "median": 460279808,
+   "min": 460115968,
+   "max": 460369920
+  },
+  "datasets": [
+   {
+    "discipline": "structure",
+    "vertexBytes": 1063848,
+    "indexBytes": 2100336,
+    "triangleObjectBytes": 700112,
+    "edgeEndpointBytes": 6301008,
+    "edgeObjectBytes": 1050168,
+    "bvhBytes": 9403776,
+    "bvhBuildScratchBytes": 1467264,
+    "allocatedBytes": 20619248,
+    "deviceBytes": {
+     "median": 25165824,
+     "min": 25165824,
+     "max": 25165824
+    },
+    "devicePeakBytes": {
+     "median": 25165824,
+     "min": 25165824,
+     "max": 25165824
+    },
+    "loadMs": {
+     "median": 21.021,
+     "min": 18.142,
+     "max": 23.762
+    }
+   },
+   {
+    "discipline": "ventilation",
+    "vertexBytes": 10113420,
+    "indexBytes": 19908168,
+    "triangleObjectBytes": 6636056,
+    "edgeEndpointBytes": 59724504,
+    "edgeObjectBytes": 9954084,
+    "bvhBytes": 89099776,
+    "bvhBuildScratchBytes": 13895808,
+    "allocatedBytes": 195436008,
+    "deviceBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "devicePeakBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "loadMs": {
+     "median": 136.25,
+     "min": 135.362,
+     "max": 139.352
+    }
+   },
+   {
+    "discipline": "plumbing",
+    "vertexBytes": 16614072,
+    "indexBytes": 32447712,
+    "triangleObjectBytes": 10815904,
+    "edgeEndpointBytes": 97342488,
+    "edgeObjectBytes": 16223748,
+    "bvhBytes": 145218688,
+    "bvhBuildScratchBytes": 22647296,
+    "allocatedBytes": 318662612,
+    "deviceBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "devicePeakBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "loadMs": {
+     "median": 213.656,
+     "min": 211.387,
+     "max": 218.805
+    }
+   },
+   {
+    "discipline": "electrical",
+    "vertexBytes": 10854096,
+    "indexBytes": 21264960,
+    "triangleObjectBytes": 7088320,
+    "edgeEndpointBytes": 63794880,
+    "edgeObjectBytes": 10632480,
+    "bvhBytes": 95169152,
+    "bvhBuildScratchBytes": 14842624,
+    "allocatedBytes": 208803888,
+    "deviceBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "devicePeakBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "loadMs": {
+     "median": 141.922,
+     "min": 140.061,
+     "max": 143.774
+    }
+   },
+   {
+    "discipline": "architecture",
+    "vertexBytes": 2304624,
+    "indexBytes": 4096368,
+    "triangleObjectBytes": 1365456,
+    "edgeEndpointBytes": 12289104,
+    "edgeObjectBytes": 2048184,
+    "bvhBytes": 18337408,
+    "bvhBuildScratchBytes": 2860416,
+    "allocatedBytes": 40441144,
+    "deviceBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "devicePeakBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "loadMs": {
+     "median": 31.485,
+     "min": 31.308,
+     "max": 35.652
+    }
+   }
+  ],
+  "cells": [
+   {
+    "a": "structure",
+    "b": "ventilation",
+    "pairCount": 732,
+    "newDatasets": [
+     1,
+     2
+    ],
+    "estimationScratchBytes": 55620,
+    "hashTableBytes": 8200,
+    "statsBytes": 65540,
+    "resultBufferBytes": 8200,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 9.469,
+     "min": 6.302,
+     "max": 9.6
+    }
+   },
+   {
+    "a": "structure",
+    "b": "plumbing",
+    "pairCount": 2282,
+    "newDatasets": [
+     3
+    ],
+    "estimationScratchBytes": 64368,
+    "hashTableBytes": 32824,
+    "statsBytes": 65540,
+    "resultBufferBytes": 32824,
+    "hashAttempts": 3,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 38.665,
+     "min": 37.759,
+     "max": 39.927
+    }
+   },
+   {
+    "a": "structure",
+    "b": "electrical",
+    "pairCount": 6285,
+    "newDatasets": [
+     4
+    ],
+    "estimationScratchBytes": 106272,
+    "hashTableBytes": 65656,
+    "statsBytes": 65540,
+    "resultBufferBytes": 65656,
+    "hashAttempts": 4,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 240.871,
+     "min": 239.316,
+     "max": 242.315
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "ventilation",
+    "pairCount": 143,
+    "newDatasets": [
+     5
+    ],
+    "estimationScratchBytes": 52164,
+    "hashTableBytes": 411720,
+    "statsBytes": 65540,
+    "resultBufferBytes": 411720,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 1.44,
+     "min": 1.409,
+     "max": 1.881
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "plumbing",
+    "pairCount": 1624,
+    "newDatasets": [],
+    "estimationScratchBytes": 61308,
+    "hashTableBytes": 1253704,
+    "statsBytes": 65540,
+    "resultBufferBytes": 1253704,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 4194304,
+     "min": 4194304,
+     "max": 4194304
+    },
+    "queryMs": {
+     "median": 2.595,
+     "min": 2.539,
+     "max": 3.166
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "electrical",
+    "pairCount": 2805,
+    "newDatasets": [],
+    "estimationScratchBytes": 108432,
+    "hashTableBytes": 905720,
+    "statsBytes": 65540,
+    "resultBufferBytes": 905720,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 2097152,
+     "min": 2097152,
+     "max": 2097152
+    },
+    "queryMs": {
+     "median": 2.195,
+     "min": 1.96,
+     "max": 2.87
+    }
+   },
+   {
+    "a": "ventilation",
+    "b": "plumbing",
+    "pairCount": 18,
+    "newDatasets": [],
+    "estimationScratchBytes": 36972,
+    "hashTableBytes": 386632,
+    "statsBytes": 65540,
+    "resultBufferBytes": 386632,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 1.915,
+     "min": 1.781,
+     "max": 2.453
+    }
+   },
+   {
+    "a": "ventilation",
+    "b": "electrical",
+    "pairCount": 99,
+    "newDatasets": [],
+    "estimationScratchBytes": 45180,
+    "hashTableBytes": 198952,
+    "statsBytes": 65540,
+    "resultBufferBytes": 198952,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 1.529,
+     "min": 1.462,
+     "max": 2.032
+    }
+   },
+   {
+    "a": "plumbing",
+    "b": "electrical",
+    "pairCount": 148,
+    "newDatasets": [],
+    "estimationScratchBytes": 51480,
+    "hashTableBytes": 226040,
+    "statsBytes": 65540,
+    "resultBufferBytes": 226040,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.656,
+     "min": 2.23,
+     "max": 2.798
+    }
+   }
+  ]
+ },
+ "separate": {
+  "runs": 5,
+  "residentBytes": 3074791208,
+  "datasetLoads": 18,
+  "launcherBytes": 272,
+  "runtimeDeviceBytes": {
+   "median": 154140672,
+   "min": 154140672,
+   "max": 154140672
+  },
+  "deviceResidentBytes": {
+   "median": 3214934016,
+   "min": 3214934016,
+   "max": 3214934016
+  },
+  "devicePeakBytes": {
+   "median": 3214934016,
+   "min": 3214934016,
+   "max": 3214934016
+  },
+  "peakStage": "the electrical edge upload",
+  "sampledPeakAboveIdleBytes": {
+   "median": 3369074688,
+   "min": 3369074688,
+   "max": 3369074688
+  },
+  "hostPeakBytes": {
+   "median": 464551936,
+   "min": 464420864,
+   "max": 464654336
+  },
+  "datasets": [
+   {
+    "discipline": "structure",
+    "vertexBytes": 1063848,
+    "indexBytes": 2100336,
+    "triangleObjectBytes": 700112,
+    "edgeEndpointBytes": 6301008,
+    "edgeObjectBytes": 1050168,
+    "bvhBytes": 9403776,
+    "bvhBuildScratchBytes": 1467264,
+    "allocatedBytes": 20619248,
+    "deviceBytes": {
+     "median": 25165824,
+     "min": 25165824,
+     "max": 25165824
+    },
+    "devicePeakBytes": {
+     "median": 25165824,
+     "min": 25165824,
+     "max": 25165824
+    },
+    "loadMs": {
+     "median": 20.045,
+     "min": 18.601,
+     "max": 25.56
+    }
+   },
+   {
+    "discipline": "ventilation",
+    "vertexBytes": 10113420,
+    "indexBytes": 19908168,
+    "triangleObjectBytes": 6636056,
+    "edgeEndpointBytes": 59724504,
+    "edgeObjectBytes": 9954084,
+    "bvhBytes": 89099776,
+    "bvhBuildScratchBytes": 13895808,
+    "allocatedBytes": 195436008,
+    "deviceBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "devicePeakBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "loadMs": {
+     "median": 135.571,
+     "min": 132.047,
+     "max": 139.093
+    }
+   },
+   {
+    "discipline": "structure",
+    "vertexBytes": 1063848,
+    "indexBytes": 2100336,
+    "triangleObjectBytes": 700112,
+    "edgeEndpointBytes": 6301008,
+    "edgeObjectBytes": 1050168,
+    "bvhBytes": 9403776,
+    "bvhBuildScratchBytes": 1467264,
+    "allocatedBytes": 20619248,
+    "deviceBytes": {
+     "median": 27262976,
+     "min": 27262976,
+     "max": 27262976
+    },
+    "devicePeakBytes": {
+     "median": 27262976,
+     "min": 27262976,
+     "max": 27262976
+    },
+    "loadMs": {
+     "median": 18.67,
+     "min": 17.675,
+     "max": 19.034
+    }
+   },
+   {
+    "discipline": "plumbing",
+    "vertexBytes": 16614072,
+    "indexBytes": 32447712,
+    "triangleObjectBytes": 10815904,
+    "edgeEndpointBytes": 97342488,
+    "edgeObjectBytes": 16223748,
+    "bvhBytes": 145218688,
+    "bvhBuildScratchBytes": 22647296,
+    "allocatedBytes": 318662612,
+    "deviceBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "devicePeakBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "loadMs": {
+     "median": 216.431,
+     "min": 213.412,
+     "max": 223.621
+    }
+   },
+   {
+    "discipline": "structure",
+    "vertexBytes": 1063848,
+    "indexBytes": 2100336,
+    "triangleObjectBytes": 700112,
+    "edgeEndpointBytes": 6301008,
+    "edgeObjectBytes": 1050168,
+    "bvhBytes": 9403776,
+    "bvhBuildScratchBytes": 1467264,
+    "allocatedBytes": 20619248,
+    "deviceBytes": {
+     "median": 27262976,
+     "min": 27262976,
+     "max": 27262976
+    },
+    "devicePeakBytes": {
+     "median": 27262976,
+     "min": 27262976,
+     "max": 27262976
+    },
+    "loadMs": {
+     "median": 18.41,
+     "min": 17.547,
+     "max": 27.049
+    }
+   },
+   {
+    "discipline": "electrical",
+    "vertexBytes": 10854096,
+    "indexBytes": 21264960,
+    "triangleObjectBytes": 7088320,
+    "edgeEndpointBytes": 63794880,
+    "edgeObjectBytes": 10632480,
+    "bvhBytes": 95169152,
+    "bvhBuildScratchBytes": 14842624,
+    "allocatedBytes": 208803888,
+    "deviceBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "devicePeakBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "loadMs": {
+     "median": 141.732,
+     "min": 139.323,
+     "max": 145.47
+    }
+   },
+   {
+    "discipline": "architecture",
+    "vertexBytes": 2304624,
+    "indexBytes": 4096368,
+    "triangleObjectBytes": 1365456,
+    "edgeEndpointBytes": 12289104,
+    "edgeObjectBytes": 2048184,
+    "bvhBytes": 18337408,
+    "bvhBuildScratchBytes": 2860416,
+    "allocatedBytes": 40441144,
+    "deviceBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "devicePeakBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "loadMs": {
+     "median": 31.025,
+     "min": 30.552,
+     "max": 33.277
+    }
+   },
+   {
+    "discipline": "ventilation",
+    "vertexBytes": 10113420,
+    "indexBytes": 19908168,
+    "triangleObjectBytes": 6636056,
+    "edgeEndpointBytes": 59724504,
+    "edgeObjectBytes": 9954084,
+    "bvhBytes": 89099776,
+    "bvhBuildScratchBytes": 13895808,
+    "allocatedBytes": 195436008,
+    "deviceBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "devicePeakBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "loadMs": {
+     "median": 132.453,
+     "min": 130.644,
+     "max": 141.059
+    }
+   },
+   {
+    "discipline": "architecture",
+    "vertexBytes": 2304624,
+    "indexBytes": 4096368,
+    "triangleObjectBytes": 1365456,
+    "edgeEndpointBytes": 12289104,
+    "edgeObjectBytes": 2048184,
+    "bvhBytes": 18337408,
+    "bvhBuildScratchBytes": 2860416,
+    "allocatedBytes": 40441144,
+    "deviceBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "devicePeakBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "loadMs": {
+     "median": 30.521,
+     "min": 29.815,
+     "max": 30.983
+    }
+   },
+   {
+    "discipline": "plumbing",
+    "vertexBytes": 16614072,
+    "indexBytes": 32447712,
+    "triangleObjectBytes": 10815904,
+    "edgeEndpointBytes": 97342488,
+    "edgeObjectBytes": 16223748,
+    "bvhBytes": 145218688,
+    "bvhBuildScratchBytes": 22647296,
+    "allocatedBytes": 318662612,
+    "deviceBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "devicePeakBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "loadMs": {
+     "median": 212.417,
+     "min": 210.621,
+     "max": 215.113
+    }
+   },
+   {
+    "discipline": "architecture",
+    "vertexBytes": 2304624,
+    "indexBytes": 4096368,
+    "triangleObjectBytes": 1365456,
+    "edgeEndpointBytes": 12289104,
+    "edgeObjectBytes": 2048184,
+    "bvhBytes": 18337408,
+    "bvhBuildScratchBytes": 2860416,
+    "allocatedBytes": 40441144,
+    "deviceBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "devicePeakBytes": {
+     "median": 44040192,
+     "min": 44040192,
+     "max": 44040192
+    },
+    "loadMs": {
+     "median": 31.134,
+     "min": 30.733,
+     "max": 31.631
+    }
+   },
+   {
+    "discipline": "electrical",
+    "vertexBytes": 10854096,
+    "indexBytes": 21264960,
+    "triangleObjectBytes": 7088320,
+    "edgeEndpointBytes": 63794880,
+    "edgeObjectBytes": 10632480,
+    "bvhBytes": 95169152,
+    "bvhBuildScratchBytes": 14842624,
+    "allocatedBytes": 208803888,
+    "deviceBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "devicePeakBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "loadMs": {
+     "median": 146.097,
+     "min": 143.453,
+     "max": 146.417
+    }
+   },
+   {
+    "discipline": "ventilation",
+    "vertexBytes": 10113420,
+    "indexBytes": 19908168,
+    "triangleObjectBytes": 6636056,
+    "edgeEndpointBytes": 59724504,
+    "edgeObjectBytes": 9954084,
+    "bvhBytes": 89099776,
+    "bvhBuildScratchBytes": 13895808,
+    "allocatedBytes": 195436008,
+    "deviceBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "devicePeakBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "loadMs": {
+     "median": 135.624,
+     "min": 133.502,
+     "max": 136.992
+    }
+   },
+   {
+    "discipline": "plumbing",
+    "vertexBytes": 16614072,
+    "indexBytes": 32447712,
+    "triangleObjectBytes": 10815904,
+    "edgeEndpointBytes": 97342488,
+    "edgeObjectBytes": 16223748,
+    "bvhBytes": 145218688,
+    "bvhBuildScratchBytes": 22647296,
+    "allocatedBytes": 318662612,
+    "deviceBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "devicePeakBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "loadMs": {
+     "median": 214.128,
+     "min": 212.202,
+     "max": 219.853
+    }
+   },
+   {
+    "discipline": "ventilation",
+    "vertexBytes": 10113420,
+    "indexBytes": 19908168,
+    "triangleObjectBytes": 6636056,
+    "edgeEndpointBytes": 59724504,
+    "edgeObjectBytes": 9954084,
+    "bvhBytes": 89099776,
+    "bvhBuildScratchBytes": 13895808,
+    "allocatedBytes": 195436008,
+    "deviceBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "devicePeakBytes": {
+     "median": 203423744,
+     "min": 203423744,
+     "max": 203423744
+    },
+    "loadMs": {
+     "median": 133.945,
+     "min": 132.414,
+     "max": 137.432
+    }
+   },
+   {
+    "discipline": "electrical",
+    "vertexBytes": 10854096,
+    "indexBytes": 21264960,
+    "triangleObjectBytes": 7088320,
+    "edgeEndpointBytes": 63794880,
+    "edgeObjectBytes": 10632480,
+    "bvhBytes": 95169152,
+    "bvhBuildScratchBytes": 14842624,
+    "allocatedBytes": 208803888,
+    "deviceBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "devicePeakBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "loadMs": {
+     "median": 142.576,
+     "min": 139.914,
+     "max": 145.639
+    }
+   },
+   {
+    "discipline": "plumbing",
+    "vertexBytes": 16614072,
+    "indexBytes": 32447712,
+    "triangleObjectBytes": 10815904,
+    "edgeEndpointBytes": 97342488,
+    "edgeObjectBytes": 16223748,
+    "bvhBytes": 145218688,
+    "bvhBuildScratchBytes": 22647296,
+    "allocatedBytes": 318662612,
+    "deviceBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "devicePeakBytes": {
+     "median": 327155712,
+     "min": 327155712,
+     "max": 327155712
+    },
+    "loadMs": {
+     "median": 216.342,
+     "min": 211.204,
+     "max": 217.795
+    }
+   },
+   {
+    "discipline": "electrical",
+    "vertexBytes": 10854096,
+    "indexBytes": 21264960,
+    "triangleObjectBytes": 7088320,
+    "edgeEndpointBytes": 63794880,
+    "edgeObjectBytes": 10632480,
+    "bvhBytes": 95169152,
+    "bvhBuildScratchBytes": 14842624,
+    "allocatedBytes": 208803888,
+    "deviceBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "devicePeakBytes": {
+     "median": 220200960,
+     "min": 220200960,
+     "max": 220200960
+    },
+    "loadMs": {
+     "median": 145.76,
+     "min": 139.062,
+     "max": 152.38
+    }
+   }
+  ],
+  "cells": [
+   {
+    "a": "structure",
+    "b": "ventilation",
+    "pairCount": 732,
+    "newDatasets": [
+     1,
+     2
+    ],
+    "estimationScratchBytes": 55620,
+    "hashTableBytes": 8200,
+    "statsBytes": 65540,
+    "resultBufferBytes": 8200,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 6.968,
+     "min": 6.23,
+     "max": 8.473
+    }
+   },
+   {
+    "a": "structure",
+    "b": "plumbing",
+    "pairCount": 2282,
+    "newDatasets": [
+     3,
+     4
+    ],
+    "estimationScratchBytes": 64368,
+    "hashTableBytes": 32824,
+    "statsBytes": 65540,
+    "resultBufferBytes": 32824,
+    "hashAttempts": 3,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 38.591,
+     "min": 38.144,
+     "max": 51.043
+    }
+   },
+   {
+    "a": "structure",
+    "b": "electrical",
+    "pairCount": 6285,
+    "newDatasets": [
+     5,
+     6
+    ],
+    "estimationScratchBytes": 106272,
+    "hashTableBytes": 65656,
+    "statsBytes": 65540,
+    "resultBufferBytes": 65656,
+    "hashAttempts": 4,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 242.533,
+     "min": 241.452,
+     "max": 330.139
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "ventilation",
+    "pairCount": 143,
+    "newDatasets": [
+     7,
+     8
+    ],
+    "estimationScratchBytes": 52164,
+    "hashTableBytes": 411720,
+    "statsBytes": 65540,
+    "resultBufferBytes": 411720,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.018,
+     "min": 1.555,
+     "max": 2.341
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "plumbing",
+    "pairCount": 1624,
+    "newDatasets": [
+     9,
+     10
+    ],
+    "estimationScratchBytes": 61308,
+    "hashTableBytes": 1253704,
+    "statsBytes": 65540,
+    "resultBufferBytes": 1253704,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 4194304,
+     "min": 4194304,
+     "max": 4194304
+    },
+    "queryMs": {
+     "median": 3.336,
+     "min": 3.11,
+     "max": 4.064
+    }
+   },
+   {
+    "a": "architecture",
+    "b": "electrical",
+    "pairCount": 2805,
+    "newDatasets": [
+     11,
+     12
+    ],
+    "estimationScratchBytes": 108432,
+    "hashTableBytes": 905720,
+    "statsBytes": 65540,
+    "resultBufferBytes": 905720,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.105,
+     "min": 1.866,
+     "max": 2.723
+    }
+   },
+   {
+    "a": "ventilation",
+    "b": "plumbing",
+    "pairCount": 18,
+    "newDatasets": [
+     13,
+     14
+    ],
+    "estimationScratchBytes": 36972,
+    "hashTableBytes": 386632,
+    "statsBytes": 65540,
+    "resultBufferBytes": 386632,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.322,
+     "min": 1.845,
+     "max": 3.153
+    }
+   },
+   {
+    "a": "ventilation",
+    "b": "electrical",
+    "pairCount": 99,
+    "newDatasets": [
+     15,
+     16
+    ],
+    "estimationScratchBytes": 45180,
+    "hashTableBytes": 198952,
+    "statsBytes": 65540,
+    "resultBufferBytes": 198952,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.14,
+     "min": 1.646,
+     "max": 2.467
+    }
+   },
+   {
+    "a": "plumbing",
+    "b": "electrical",
+    "pairCount": 148,
+    "newDatasets": [
+     17,
+     18
+    ],
+    "estimationScratchBytes": 51480,
+    "hashTableBytes": 226040,
+    "statsBytes": 65540,
+    "resultBufferBytes": 226040,
+    "hashAttempts": 1,
+    "deviceTransientBytes": {
+     "median": 0,
+     "min": 0,
+     "max": 0
+    },
+    "queryMs": {
+     "median": 2.801,
+     "min": 2.275,
+     "max": 2.817
+    }
+   }
+  ]
+ }
+}

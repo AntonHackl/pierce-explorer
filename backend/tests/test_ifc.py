@@ -162,6 +162,43 @@ class ApiTests(unittest.TestCase):
                 ("structure", "ventilation"), ("structure", "electrical"), ("ventilation", "electrical")])
             self.assertEqual(len(runner.run_ifc_matrix.call_args.args[0]), 3)
 
+    def test_memory_measurement_runs_in_the_background_under_the_runner_lock(self):
+        import threading
+        from backend import ifc_memory_profile
+
+        runner = Mock()
+        runner.lock = threading.Lock()
+        started, release = threading.Event(), threading.Event()
+
+        def fake_measure(bundle_id, progress):
+            progress(1, 2, "Shared · run 1 of 1")
+            started.set()
+            release.wait(5)
+            (Path(path) / "runs" / bundle_id / "memory.json").write_text(json.dumps({"bundleId": bundle_id}))
+
+        with tempfile.TemporaryDirectory() as path, patch.object(ifc_memory_profile, "measure", fake_measure):
+            client = self.client(path, runner)
+            bundle_id = "d" * 32
+            self.bundle(path, bundle_id, {"structure": [{}], "ventilation": [{}]}, [("structure", "ventilation", [])])
+            endpoint = f"/api/ifc/{bundle_id}/memory"
+            self.assertEqual(client.get(endpoint).json()["measurement"], None)
+            self.assertEqual(client.post(endpoint + "/measure").status_code, 202)
+            self.assertTrue(started.wait(5))
+            self.assertTrue(runner.lock.locked(), "live runs must wait for the measurement")
+            self.assertEqual(client.get(endpoint).json()["job"]["step"], 1)
+            self.assertEqual(client.post(endpoint + "/measure").status_code, 409)
+            release.set()
+            for _ in range(100):
+                if not client.get(endpoint).json()["job"]["running"]:
+                    break
+                threading.Event().wait(.05)
+            body = client.get(endpoint).json()
+            self.assertEqual(body["measurement"], {"bundleId": bundle_id})
+            self.assertIsNone(body["job"]["error"])
+            self.assertFalse(runner.lock.locked())
+            with runner.lock:
+                self.assertEqual(client.post(endpoint + "/measure").status_code, 409)
+
     def test_live_joins_require_the_matrix_bundle(self):
         with tempfile.TemporaryDirectory() as path:
             client = self.client(path, Mock())
@@ -175,3 +212,26 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/structure/ventilation").status_code, 404)
             self.assertEqual(client.get(f"/api/ifc/{bundle_id}/pairs/structure/ventilation").status_code, 404)
             self.assertEqual(client.get("/api/ifc/current").status_code, 404)
+
+
+class MemorySummaryTests(unittest.TestCase):
+    def run_record(self, bvh, device):
+        dataset = {"discipline": "structure", "vertexBytes": 12, "indexBytes": 12, "triangleObjectBytes": 4,
+                   "edgeEndpointBytes": 24, "edgeObjectBytes": 4, "bvhBytes": bvh, "bvhBuildScratchBytes": 8,
+                   "allocatedBytes": 56 + bvh, "deviceBytes": device, "devicePeakBytes": device, "loadMs": 1.0}
+        cell = {"a": "structure", "b": "ventilation", "pairCount": 3, "newDatasets": [1, 2],
+                "estimationScratchBytes": 20, "hashTableBytes": 8200, "statsBytes": 4, "resultBufferBytes": 8200,
+                "hashAttempts": 1, "deviceTransientBytes": 0, "queryMs": 1.0}
+        return {"device": "GPU", "totalBytes": 8 * 2 ** 30, "datasets": [dataset], "cells": [cell],
+                "residentBytes": 56 + bvh, "datasetReads": 2, "launcherBytes": 272, "runtimeDeviceBytes": 2 ** 20,
+                "deviceResidentBytes": device, "devicePeakBytes": device, "peakStage": "BVH build · structure",
+                "sampledPeakAboveIdleBytes": device, "hostPeakBytes": 100}
+
+    def test_exact_sizes_must_repeat_and_device_numbers_are_summarized(self):
+        from backend.ifc_memory_profile import MeasurementError, summarize
+
+        _, _, summary = summarize([self.run_record(64, device) for device in (2 ** 21, 2 ** 22, 2 ** 21)])
+        self.assertEqual(summary["residentBytes"], 120)
+        self.assertEqual(summary["datasets"][0]["deviceBytes"], {"median": 2 ** 21, "min": 2 ** 21, "max": 2 ** 22})
+        with self.assertRaises(MeasurementError):
+            summarize([self.run_record(64, 2 ** 21), self.run_record(128, 2 ** 21)])

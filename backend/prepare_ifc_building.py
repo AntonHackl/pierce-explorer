@@ -160,11 +160,19 @@ def prepare(paths):
     except Exception as error:
         write_json(directory / "failure.json", {"error": str(error)})
         raise
+    return directory.name
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for discipline in CLASSES:
         parser.add_argument(f"--{discipline}", required=True, type=Path)
+    parser.add_argument("--skip-memory", action="store_true",
+                        help="Skip the GPU memory measurement that the demo shows next to the matrix")
     args = parser.parse_args()
-    prepare([getattr(args, discipline).resolve() for discipline in CLASSES])
+    bundle_id = prepare([getattr(args, discipline).resolve() for discipline in CLASSES])
+    if not args.skip_memory:
+        from .ifc_memory_profile import measure
+        result = measure(bundle_id, progress=lambda step, total, label: print(
+            f"Measuring memory {step}/{total}", flush=True))
+        print(f"Measured memory: {result['shared']['residentBytes'] / 2 ** 20:.1f} MiB resident", flush=True)

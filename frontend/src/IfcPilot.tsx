@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IfcScene } from './IfcScene'
 import type { Presentation } from './IfcScene'
 import { RunLog, runMatrix, unloadLive } from './IfcLive'
+import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { directionColors } from './ifcCrossing'
 import type { DirectionCounts } from './ifcCrossing'
@@ -13,7 +14,7 @@ import { assess, cellId, disciplines, makeCrossing, matchesDirection } from './i
 import './ifc.css'
 
 type Candidate = { pair: Pair; confirmed: boolean }
-type DrawerKind = 'log' | 'info' | 'list'
+type DrawerKind = 'log' | 'info' | 'list' | 'memory'
 
 const emptySelection: Selection = { elements: [], rejected: false, fit: false }
 // The demo opens on a clash between two MEP systems: no crossing there is ever intended.
@@ -109,6 +110,7 @@ export function IfcPilot() {
   const [zoomed, setZoomed] = useState(false)
   const [drawer, setDrawer] = useState<DrawerKind | null>(null)
   const [showStats, setShowStats] = useState(false)
+  const memory = useMemory(bundle?.id)
 
   useEffect(() => {
     const abort = new AbortController()
@@ -356,7 +358,9 @@ export function IfcPilot() {
         onOverviewPick={key => { const crossing = shown.find(item => item.key === key); if (crossing) select(crossing) }} />
       <div className="ifc-hud-column">
         <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} active={active} busy={busy} error={liveError} lastRun={lastRun}
-          onSelect={changeCell} onRun={() => void run()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')} />
+          memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
+          onSelect={changeCell} onRun={() => void run()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
+          onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
           scope={scope} onScope={next => { clear(); setKind(null); setScope(next) }} clashes={clashCount} crossings={crossings.length}
           direction={direction} onDirection={next => { clear(); setDirection(next) }}
@@ -367,8 +371,12 @@ export function IfcPilot() {
       </div>
       {!drawer && <FloorRail floors={bundle.floors} counts={floorCounts} filter={floorFilter}
         contacts={contactFloors} onChoose={chooseFloor} />}
-      {drawer && <Drawer title={drawer === 'log' ? 'Run log' : drawer === 'info' ? 'About this data' : 'Results'} onClose={() => setDrawer(null)}>
+      {drawer && <Drawer title={drawer === 'log' ? 'Run log' : drawer === 'info' ? 'About this data' : drawer === 'memory' ? 'GPU memory' : 'Results'}
+        onClose={() => setDrawer(null)}>
         {drawer === 'log' && <RunLog history={history} busy={busy} onUnload={() => void unload()} />}
+        {drawer === 'memory' && <MemoryPanel measurement={memory.measurement} source={memory.source} bundleId={bundle.id}
+          job={memory.job} error={memory.error} busy={busy}
+          onMeasure={() => void memory.measure()} />}
         {drawer === 'info' && <InfoPanel bundle={bundle} showStats={showStats} onStats={setShowStats} />}
         {drawer === 'list' && <CrossingList crossings={shown} kinds={kinds} kind={kind} activeKey={activeKey} floors={bundle.floors}
           lens={lens} counts={directionCounts} onKind={next => { clear(); setKind(next) }} onSelect={crossing => select(crossing, zoomed)} />}

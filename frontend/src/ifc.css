@@ -275,6 +275,44 @@
 .ifc-matrix td button small { font-size: 10px; color: var(--hud-muted); white-space: nowrap; }
 .ifc-matrix-skip { display: grid; place-items: center; min-height: 3rem; border-radius: 8px; color: var(--hud-muted); background: rgba(0, 0, 0, .18); cursor: help; }
 .ifc-matrix-legend { font-size: 12px; }
+
+/* GPU memory: one quiet line under the matrix, details in the drawer */
+.ifc-memory-strip {
+  display: flex !important; flex-direction: column; align-items: stretch; gap: .35rem; width: 100%; min-width: 0; margin-top: .7rem;
+  /* The one-line summary truncates; it must never widen the HUD column. */
+  contain: inline-size;
+  padding: .5rem .1rem .1rem !important; border-top: 1px solid var(--hud-line) !important; border-radius: 0 !important; text-align: left;
+  font-size: 12px; color: var(--hud-muted) !important;
+}
+.ifc-memory-strip span { margin-left: 0; }
+.ifc-memory-strip:hover:enabled { background: transparent !important; color: var(--hud-text) !important; }
+.ifc-memory-strip[aria-pressed="true"] .ifc-memory-more { color: var(--hud-accent); }
+.ifc-memory-line { display: flex; align-items: baseline; gap: .5rem; min-width: 0; font-variant-numeric: tabular-nums; }
+.ifc-memory-line > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ifc-memory-line strong { color: var(--hud-text); font-weight: 600; }
+.ifc-memory-label { font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+.ifc-memory-more { font-size: 15px; line-height: 1; }
+.ifc-memory-bar { display: flex; gap: 2px; height: 5px; border-radius: 3px; overflow: hidden; }
+.ifc-memory-bar > span { min-width: 2px; transition: opacity .15s; }
+.ifc-memory-action { margin-bottom: 1rem; }
+.ifc-memory-action .ifc-ghost { margin-top: 0; }
+.ifc-memory-action .ifc-error { margin: 0 0 .5rem; }
+.ifc-memory-legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; font-size: 12px; color: var(--hud-muted); font-variant-numeric: tabular-nums; }
+.ifc-memory-legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.ifc-memory-legend i { border-radius: 2px !important; }
+.ifc-memory-rows { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .55rem; }
+.ifc-memory-rows li { display: grid; grid-template-columns: 1fr auto; gap: .25rem .5rem; font-size: 13px; }
+.ifc-memory-name { display: inline-flex; align-items: center; gap: .4rem; }
+.ifc-memory-value { font-variant-numeric: tabular-nums; color: var(--hud-muted); cursor: help; }
+.ifc-memory-stack { grid-column: 1 / -1; display: flex; gap: 1px; height: 8px; min-width: 6px; border-radius: 2px; overflow: hidden; }
+.ifc-memory-stack > span { min-width: 1px; cursor: help; }
+.ifc-memory-compare { display: grid; gap: .55rem; font-size: 13px; }
+.ifc-memory-compare > div { display: grid; grid-template-columns: 1fr auto; gap: .25rem .5rem; }
+.ifc-memory-compare > div > span:first-child { color: var(--hud-muted); }
+.ifc-memory-compare strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.ifc-memory-track { grid-column: 1 / -1; height: 8px; border-radius: 2px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+.ifc-memory-track i { display: block; height: 100%; width: 0; border-radius: 0 !important; background: var(--hud-accent); }
+.ifc-memory-track i[data-kind="separate"] { background: #93a7b0; }
 .ifc-verdict[data-kind="clash"] { background: rgba(73, 246, 188, .14); color: var(--hud-accent); }
 .ifc-verdict[data-kind="embedded"], .ifc-verdict[data-kind="connected"] { background: rgba(147, 167, 176, .16); color: #c3d0d6; }
 .ifc-lens > p + .ifc-segmented { margin-top: .7rem; }

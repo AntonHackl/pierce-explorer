@@ -2,6 +2,7 @@
 import json
 import re
 import struct
+import threading
 from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -149,3 +150,66 @@ def reset_live(request: Request):
     except DemoError as error:
         raise HTTPException(error.status_code, str(error)) from error
     return {"ok": True}
+
+
+class MemoryJob:
+    """At most one background memory measurement; it holds the runner lock so no live run disturbs it."""
+
+    def __init__(self):
+        self.guard = threading.Lock()
+        self.state = {"running": False, "bundleId": None, "step": 0, "total": 0, "label": "", "error": None}
+
+    def snapshot(self, bundle_id):
+        with self.guard:
+            return dict(self.state) if self.state["bundleId"] == bundle_id else {
+                "running": False, "bundleId": bundle_id, "step": 0, "total": 0, "label": "", "error": None}
+
+    def update(self, **fields):
+        with self.guard:
+            self.state.update(fields)
+
+
+memory_job = MemoryJob()
+
+
+def read_measurement(directory):
+    try:
+        return json.loads((directory / "memory.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+@router.get("/{bundle_id}/memory")
+def memory(bundle_id: str):
+    directory, _ = matrix_bundle(bundle_id)
+    return {"measurement": read_measurement(directory), "job": memory_job.snapshot(bundle_id)}
+
+
+@router.post("/{bundle_id}/memory/measure", status_code=202)
+def measure_memory(bundle_id: str, request: Request):
+    matrix_bundle(bundle_id)
+    from .ifc_memory_profile import MeasurementError, measure
+
+    runner = request.app.state.pierce_runner
+    with memory_job.guard:
+        if memory_job.state["running"]:
+            raise HTTPException(409, "A memory measurement is already running.")
+        if not runner.lock.acquire(blocking=False):
+            raise HTTPException(409, "Pierce is busy. Wait for the current operation to finish.")
+        memory_job.state = {"running": True, "bundleId": bundle_id, "step": 0, "total": 0,
+                            "label": "Starting", "error": None}
+
+    def work():
+        error = None
+        try:
+            measure(bundle_id, progress=lambda step, total, label: memory_job.update(step=step, total=total, label=label))
+        except (MeasurementError, OSError, ValueError, KeyError) as failure:
+            error = str(failure)
+        except Exception as failure:  # noqa: BLE001 - the job must always release the runner lock
+            error = f"Unexpected failure: {failure}"
+        finally:
+            runner.lock.release()
+            memory_job.update(running=False, error=error, label="")
+
+    threading.Thread(target=work, daemon=True, name="ifc-memory").start()
+    return memory_job.snapshot(bundle_id)

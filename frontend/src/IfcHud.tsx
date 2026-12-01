@@ -7,6 +7,8 @@ import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens
 import { cellId, floorLabel, floorShort, labels, layerColors, verdictLabels } from './ifcModel'
 import { ms, totals } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
+import { MemoryStrip } from './IfcMemory'
+import type { Measurement, MemoryJob } from './IfcMemory'
 
 export const lensColors = { crossing: '#49f6bc', designed: '#7d8b96', candidate: '#ffb24c', confirmed: '#2fd39a', pending: '#5d707c' }
 
@@ -47,11 +49,15 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
 export type CellStats = { crossings: number; clashes: number }
 
 /** The clash matrix: one cell per discipline pair, showing clashes and all crossings; clicking a cell inspects it. */
-export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun, onSelect, onRun, onLog }: {
+export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun, memory, memoryJob, memoryOpen,
+  onSelect, onRun, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; active: CellId
   busy: boolean; error: string; lastRun?: MatrixRun
-  onSelect: (cell: CellId) => void; onRun: () => void; onLog: () => void
+  memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
+  onSelect: (cell: CellId) => void; onRun: () => void; onLog: () => void; onMemory: () => void
 }) {
+  const [hovered, setHovered] = useState<[Discipline, Discipline]>()
+  const measuring = Boolean(memoryJob?.running)
   const order = bundle.disciplines
   const cells = new Map(bundle.cells.map(cell => [cellId(cell.a, cell.b), cell]))
   const peak = Math.max(1, ...Object.values(stats).map(value => value?.clashes ?? 0))
@@ -72,6 +78,8 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
           const run = live[id]
           return <td key={column}>
             <button aria-pressed={active === id} onClick={() => onSelect(id)}
+              onMouseEnter={() => setHovered([row, column])} onMouseLeave={() => setHovered(undefined)}
+              onFocus={() => setHovered([row, column])} onBlur={() => setHovered(undefined)}
               title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.clashes.toLocaleString() + ' clashes of '
                 + value.crossings.toLocaleString() + ' crossings' : '') + (run ? ' · ' + ms(run.queryExecutionMs) : '')}
               style={{ '--heat': value ? Math.sqrt(value.clashes / peak).toFixed(3) : 0 } as React.CSSProperties}>
@@ -89,11 +97,13 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
           ? <><strong>{bundle.cells.length}</strong> joins<span className="ifc-chip-meta">live · {ms(totals(lastRun).query)}</span></>
           : <span>Recorded run</span>}
       </button>
-      <button className="ifc-run" disabled={busy} onClick={onRun}>
+      <button className="ifc-run" disabled={busy || measuring} onClick={onRun}
+        title={measuring ? 'Wait for the memory measurement to finish' : undefined}>
         <Icon path={icons.play} />{lastRun ? 'Run again' : 'Run matrix on GPU'}
       </button>
     </div>
     {error && <p className="ifc-error" role="alert">{error}</p>}
+    <MemoryStrip measurement={memory} job={memoryJob} highlight={hovered} onOpen={onMemory} open={memoryOpen} />
   </section>
 }
 
