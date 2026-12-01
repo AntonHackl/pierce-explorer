@@ -138,6 +138,28 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(error.exception.status_code, 503)
             self.assertEqual(self.runner.run('small')['resultCount'], 5000)
 
+    def test_ifc_matrix_shares_datasets_between_cells(self):
+        self.prepare()
+        files = {name: self.runner.data_dir / f"{name}.pre" for name in ("structure", "ventilation", "electrical")}
+        for path in files.values():
+            path.touch()
+        cell = lambda a, b: (f"ifc-x-{a}-{b}", (files[a], files[b]), (2, 2))
+        jobs = [cell("structure", "ventilation"), cell("structure", "electrical"), cell("ventilation", "electrical")]
+        with self.worker():
+            first = self.runner.run_ifc_matrix(jobs)
+            # Three files, three cells: the first cell reads two, the second one new file, the third none.
+            self.assertEqual([result["datasetReads"] for result in first], [2, 1, 0])
+            self.assertEqual([result["indexBuilds"] for result in first], [2, 1, 0])
+            self.assertEqual([result["inputReused"] for result in first], [False, False, False])
+            self.assertEqual(first[0]["pairs"], [[0, 1], [1, 0]])
+            again = self.runner.run_ifc_matrix(jobs)
+            self.assertTrue(all(result["inputReused"] and result["datasetReads"] == 0 for result in again))
+            self.assertEqual(again[2]["completedQueries"], 2)
+            self.runner.reset_ifc()
+            self.assertEqual(self.runner.resident, {})
+            self.assertEqual(self.runner.run_ifc_matrix(jobs[2:])[0]["datasetReads"], 2)
+        self.assertFalse(self.runner.lock.locked())
+
     def test_missing_ptx(self):
         self.prepare()
         self.runner.ptx_path().unlink()

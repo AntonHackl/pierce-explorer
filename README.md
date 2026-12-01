@@ -200,36 +200,57 @@ launcher allocation, so the component table should not be summed.
 
 The [Sixty5 discipline files](https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5)
 are attributed to Stam + De Koning under CC BY 4.0. Save the structural,
-ventilation and electrical files locally as `str.ifc`, `ventilation.ifc` and
-`electrical.ifc`. Build `pierce_preprocess`, `pierce_overlap`,
-`pierce_bvh_compare` and `pierce_worker` with their PTX assets available. From
-the project root, in the environment used for the native Pierce binaries, run:
+architectural, ventilation, plumbing and electrical files locally as `str.ifc`,
+`arc.ifc`, `ventilation.ifc`, `plumbing.ifc` and `electrical.ifc`. The kitchen
+and facade files are not used: they are almost entirely proxies and open shells.
+Build `pierce_preprocess`, `pierce_overlap`, `pierce_bvh_compare` and
+`pierce_worker` with their PTX assets available. From the project root, in the
+environment used for the native Pierce binaries, run:
 
 ```powershell
 python -m pip install -r backend/requirements-ifc.txt
-python -m backend.prepare_ifc_building --structure str.ifc --ventilation ventilation.ifc --electrical electrical.ifc
+python -m backend.prepare_ifc_building --structure str.ifc --architecture arc.ifc --ventilation ventilation.ifc --plumbing plumbing.ifc --electrical electrical.ifc
 ```
 
-The command writes the three-discipline meshes, source hashes, the geometry
-audit, native output and verification logs to an immutable bundle under ignored
-`.demo/ifc/runs/` and publishes it as `.demo/ifc/building.json`. A failed
-preparation leaves the previous bundle available.
+The command tessellates the five disciplines into one frame, checks that their
+storey levels and extents align with the structural model, and drops
+architectural elements that duplicate a structural one (nearly the same box and
+volume). Structure stays the source of load-bearing elements and their openings.
+It then joins and verifies every cell of the clash matrix: each pair of
+disciplines except architecture × structure, which after deduplication only
+touch face to face. Meshes, source hashes, the geometry audit, native output and
+verification logs go to an immutable bundle under ignored `.demo/ifc/runs/`,
+published as `.demo/ifc/building.json`. A failed preparation leaves the previous
+bundle available. Bundles from before the clash matrix are not readable by the
+page; prepare again.
 
 Start the usual backend and frontend, then open
-[the IFC pilot](http://127.0.0.1:5173/experiments/ifc). The 3D view fills the
-page and shows every recorded structure × ventilation surface crossing as a
-dot. Run a live structure × ventilation or structure × electrical join from the
-query bar; its chip reports the native query time, and the run log lists reads,
-uploads, BVH builds and resident GPU bytes from the persistent worker. Unload
-Sixty5 in the run log to repeat from empty Sixty5 residency.
+[the IFC pilot](http://127.0.0.1:5173/experiments/ifc). The clash matrix shows,
+for each discipline pair, the clashes and (smaller) all surface crossings from
+the recorded run. Click a cell to inspect its crossings in the 3D view; the
+page opens on ventilation × electrical. **Run matrix on GPU** joins all cells on
+the persistent worker. The five datasets and BVHs are loaded once and shared by
+every cell that uses them, so a repeat run only queries. The run log lists
+per-cell query times, reads, uploads, BVH builds and resident GPU bytes. Unload
+Sixty5 there to repeat from empty residency.
+
+Many crossings between the building fabric and MEP are part of the design:
+Dutch housing casts ventilation ducts and conduit into wide-slab floors and
+chases conduit into walls. A crossing is shown as embedded by design when the
+MEP element is a cast-in family or lies within the host's thickness, when a
+terminal sits in a wall or ceiling, or when a pipe meets a sanitary fixture.
+Everything else, including every crossing between two MEP systems, is a clash.
+The Crossings lens shows clashes by default; switch to All to see the designed
+crossings faded. The rule lives in `assess` in `frontend/src/ifcModel.ts`.
 
 Use the floor rail to clip the view to one storey, the layer chips to hide or
-fade disciplines, and the arrows (or ←/→) to step through crossings. The
-Directions lens colours contacts by which mesh's edges pierce the other; the
-Filter & refine lens shows the bounding-box candidates that the surface test
-confirmed or rejected. Floor and layer controls affect only the view; live
-queries always cover the whole building.
+fade disciplines, and the arrows (or ←/→) to step through crossings.
+Architecture geometry loads only when its layer is first shown. The Directions
+lens colours contacts by which mesh's edges pierce the other; the Filter &
+refine lens shows the bounding-box candidates that the surface test confirmed or
+rejected. Floor and layer controls affect only the view; live queries always
+cover the whole building.
 
-Full-building electrical queries use OptiX any-hit collection so that a ray can
-report multiple target elements at the same distance. Rebuild the native query
-targets before preparing or running the whole-building bundle.
+All IFC queries use OptiX any-hit collection so that a ray can report multiple
+target elements at the same distance. Rebuild the native query targets before
+preparing or running the whole-building bundle.

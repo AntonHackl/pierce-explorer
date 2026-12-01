@@ -75,6 +75,7 @@ class PierceRunner:
         self.operation_workload = None
         self.resident = {}
         self.ifc_counts = {}
+        self.ifc_paths = {}
         self.memory = None
         self.checkpoints = []
         self.workload_errors = {}
@@ -305,49 +306,57 @@ class PierceRunner:
         self.resident, self.memory, self.checkpoints = resident, memory, checkpoints
         self.runtime_initialization_ms = initialization
 
-    def run_ifc(self, key, bundle_prefix, paths, counts, *, collect_all_hits=False):
+    def run_ifc_matrix(self, jobs):
+        """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB))` job under one lock.
+
+        The worker shares a dataset between pairs that name the same file, so a cell only reads, uploads
+        and indexes the files that no resident IFC pair holds yet. The native counters must confirm that.
+        """
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
-        start = time.perf_counter()
         try:
             self.health()
             self._start()
-            prior = self._exchange("status")
-            self.ifc_counts[key] = counts
-            pair = self.resident.get(key)
-            structure_resident = any(resident.startswith(bundle_prefix) for resident in self.resident)
-            loaded = prior
-            if pair is None:
-                loaded = self._exchange("load", key=key, mesh1=str(paths[0]), mesh2=str(paths[1]))
-                pair = self.resident[key]
-            deltas = {field: loaded[field] - prior[field]
-                      for field in ("datasetReads", "datasetUploads", "indexBuilds")}
-            expected = 0 if loaded is prior else 1 if structure_resident else 2
-            if any(value != expected for value in deltas.values()):
-                raise DemoError("Native load counters did not confirm Sixty5 dataset reuse.")
-            query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True,
-                                   collectAllHits=collect_all_hits)
-            result = self.resident[key]["lastResult"]
-            pairs = query.get("resultPairs")
-            if not isinstance(pairs, list) or len(pairs) != result["resultCount"] or any(
-                not isinstance(pair, list) or len(pair) != 2 or any(
-                    type(index) is not int or not 0 <= index < limit
-                    for index, limit in zip(pair, counts))
-                for pair in pairs
-            ):
-                raise DemoError("Worker returned invalid live pair IDs. Rebuild pierce_worker if needed.")
-            return {
-                **result, **deltas, "pairs": sorted(pairs),
-                "loadMs": pair["datasetLoadMs"] if loaded is not prior else 0,
-                "runtimeInitializationMs": (loaded["runtimeInitializationUs"] - prior["runtimeInitializationUs"]) / 1000,
-                "structureReused": structure_resident,
-                "inputReused": loaded is prior,
-                "addedGpuBytes": loaded["datasetGpuBytes"] - prior["datasetGpuBytes"],
-                "residentGpuBytes": loaded["datasetGpuBytes"],
-                "backendMs": (time.perf_counter() - start) * 1000,
-            }
+            return [self._run_ifc_cell(key, paths, counts) for key, paths, counts in jobs]
         finally:
             self.lock.release()
+
+    def _run_ifc_cell(self, key, paths, counts):
+        start = time.perf_counter()
+        prior = self._exchange("status")
+        self.ifc_counts[key] = counts
+        resident_files = {path for other, files in self.ifc_paths.items() if other in self.resident for path in files}
+        new_files = {path.resolve() for path in paths} - resident_files
+        pair = self.resident.get(key)
+        loaded = prior
+        if pair is None:
+            loaded = self._exchange("load", key=key, mesh1=str(paths[0]), mesh2=str(paths[1]))
+            pair = self.resident[key]
+            self.ifc_paths[key] = {path.resolve() for path in paths}
+        deltas = {field: loaded[field] - prior[field] for field in ("datasetReads", "datasetUploads", "indexBuilds")}
+        expected = 0 if loaded is prior else len(new_files)
+        if any(value != expected for value in deltas.values()):
+            raise DemoError("Native load counters did not confirm Sixty5 dataset reuse.")
+        # Any-hit collection reports every target along an edge, so coincident faces cannot hide a pair.
+        query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True, collectAllHits=True)
+        result = self.resident[key]["lastResult"]
+        pairs = query.get("resultPairs")
+        if not isinstance(pairs, list) or len(pairs) != result["resultCount"] or any(
+            not isinstance(pair, list) or len(pair) != 2 or any(
+                type(index) is not int or not 0 <= index < limit
+                for index, limit in zip(pair, counts))
+            for pair in pairs
+        ):
+            raise DemoError("Worker returned invalid live pair IDs. Rebuild pierce_worker if needed.")
+        return {
+            **result, **deltas, "pairs": sorted(pairs),
+            "loadMs": pair["datasetLoadMs"] if loaded is not prior else 0,
+            "runtimeInitializationMs": (loaded["runtimeInitializationUs"] - prior["runtimeInitializationUs"]) / 1000,
+            "inputReused": loaded is prior,
+            "addedGpuBytes": loaded["datasetGpuBytes"] - prior["datasetGpuBytes"],
+            "residentGpuBytes": loaded["datasetGpuBytes"],
+            "backendMs": (time.perf_counter() - start) * 1000,
+        }
 
     def reset_ifc(self):
         if not self.lock.acquire(blocking=False):
@@ -357,6 +366,7 @@ class PierceRunner:
             for key in set(self.resident).intersection(self.ifc_counts):
                 self._exchange("unload", pairHandle=self.resident[key]["pairHandle"])
             self.ifc_counts.clear()
+            self.ifc_paths.clear()
         finally:
             self.lock.release()
 

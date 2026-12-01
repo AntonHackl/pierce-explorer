@@ -1,17 +1,33 @@
-"""Prepare exact three-discipline geometry and verified joins for the Sixty5 building."""
+"""Prepare exact five-discipline Sixty5 geometry and the verified clash matrix between them."""
 import argparse
 import csv
 import os
+import re
 import struct
 import uuid
 from pathlib import Path
-import re
 
-from .prepare_ifc import (DISCIPLINES, IFC_ROOT, ROOT, SOURCE, digest, export_side, intersects,
-                          normalize, pierce_executable, preprocess, rejected_examples,
-                          run_step, storeys, tessellate, verify_object_mapping, write_json)
+from .prepare_ifc import (IFC_ROOT, ROOT, SOURCE, digest, drop_duplicates, export_side, intersects,
+                          normalize, pierce_executable, preprocess, run_step, storeys, tessellate,
+                          verify_object_mapping, write_json)
 
-CLASSES = {**DISCIPLINES, "electrical": ("IfcDistributionElement",)}
+# Order matters: it fixes the matrix layout and which discipline is side A of each cell.
+CLASSES = {
+    "structure": ("IfcBeam", "IfcColumn", "IfcSlab", "IfcWall", "IfcFooting", "IfcPile"),
+    "architecture": ("IfcWall", "IfcSlab", "IfcBeam", "IfcCovering", "IfcDoor", "IfcWindow", "IfcStair",
+                     "IfcRailing", "IfcFurnishingElement"),
+    "ventilation": ("IfcFlowSegment", "IfcFlowFitting", "IfcFlowController"),
+    "plumbing": ("IfcFlowSegment", "IfcFlowFitting", "IfcFlowController", "IfcFlowMovingDevice"),
+    "electrical": ("IfcDistributionElement",),
+}
+ORDER = tuple(CLASSES)
+# Architecture repeats the building fabric that structure owns; their contacts are duplicates, not clashes.
+SKIPPED = {frozenset(("structure", "architecture"))}
+CELLS = tuple((a, b) for i, a in enumerate(ORDER) for b in ORDER[i + 1:] if frozenset((a, b)) not in SKIPPED)
+
+
+def cell_file(a, b):
+    return f"pairs-{a}-{b}.bin"
 
 
 def section_metadata(storey_groups, origin_z, zmin, zmax):
@@ -34,52 +50,58 @@ def section_metadata(storey_groups, origin_z, zmin, zmax):
     return floors
 
 
-def complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin):
-    run_id = directory.name
-    engine = ROOT / "Pierce/pierce"
-    compare = pierce_executable(engine, "query", "pierce_bvh_compare")
-    counts, ventilation = {}, []
-    for discipline in ("ventilation", "electrical"):
+def check_alignment(storey_groups, side_bounds):
+    """Every discipline must share the structural frame: same storey levels and overlapping extents."""
+    reference = sorted(floor["elevation"] for floor in storey_groups["structure"].values())
+    for discipline, groups in storey_groups.items():
+        levels = [floor["elevation"] for floor in groups.values()]
+        matched = sum(any(abs(level - other) <= 0.05 for other in reference) for level in levels)
+        if levels and matched < 0.75 * len(levels):
+            raise ValueError(f"{discipline} storey levels do not match the structural model.")
         if not intersects(side_bounds["structure"], side_bounds[discipline]):
             raise ValueError(f"{discipline} does not align with the structural model.")
-        check = directory / discipline
-        check.mkdir(exist_ok=True)
-        paths_pre = [directory / "structure.pre", directory / f"{discipline}.pre"]
-        env = {**os.environ, "PIERCE_COMPARE_PAIRS_OUTPUT": str(check / "pairs.csv")}
-        env.pop("PIERCE_COMPARE_ALL_HITS", None)
-        if discipline == "electrical":
-            env["PIERCE_COMPARE_ALL_HITS"] = "1"
-        run_step([compare, *paths_pre, compare.parent, "3", "16", "--parallel-only"],
-                 check, "compare.log", env=env)
-        with (check / "pairs.csv").open(newline="") as stream:
-            pairs = [(int(row["object_id_mesh1"]), int(row["object_id_mesh2"])) for row in csv.DictReader(stream)]
-        if pairs != sorted(set(pairs)) or any(
-            not (0 <= a < len(elements["structure"]) and 0 <= b < len(elements[discipline]))
-            for a, b in pairs
-        ):
-            raise ValueError(f"Invalid verified pairs for {discipline}.")
-        verified = re.findall(r"^verified,\d+,(\d+)\s*$", (check / "compare.log").read_text(), re.M)
-        if verified != [str(len(pairs))] * 3:
-            raise ValueError(f"Object-pair verification failed for {discipline}.")
-        counts[discipline] = len(pairs)
-        if discipline == "ventilation":
-            ventilation = pairs
-        print(f"Verified {discipline}: {len(pairs)} crossings", flush=True)
+
+
+def join_cell(directory, compare, elements, a, b):
+    """Run the verifier on one cell: the shared and per-object strategies must agree three times."""
+    check = directory / f"{a}-{b}"
+    check.mkdir(exist_ok=True)
+    env = {**os.environ, "PIERCE_COMPARE_PAIRS_OUTPUT": str(check / "pairs.csv"),
+           # Any-hit collection reports every target along an edge, including coincident faces.
+           "PIERCE_COMPARE_ALL_HITS": "1"}
+    run_step([compare, directory / f"{a}.pre", directory / f"{b}.pre", compare.parent, "3", "16", "--parallel-only"],
+             check, "compare.log", env=env)
+    with (check / "pairs.csv").open(newline="") as stream:
+        pairs = [(int(row["object_id_mesh1"]), int(row["object_id_mesh2"])) for row in csv.DictReader(stream)]
+    if pairs != sorted(set(pairs)) or any(
+        not (0 <= x < len(elements[a]) and 0 <= y < len(elements[b])) for x, y in pairs
+    ):
+        raise ValueError(f"Invalid verified pairs for {a} x {b}.")
+    verified = re.findall(r"^verified,\d+,(\d+)\s*$", (check / "compare.log").read_text(), re.M)
+    if verified != [str(len(pairs))] * 3:
+        raise ValueError(f"Object-pair verification failed for {a} x {b}.")
+    with (directory / cell_file(a, b)).open("wb") as output:
+        for pair in pairs:
+            output.write(struct.pack("<II", *pair))
+    print(f"Verified {a} x {b}: {len(pairs)} crossings", flush=True)
+    return {"a": a, "b": b, "pairCount": len(pairs), "file": cell_file(a, b)}
+
+
+def complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin):
+    compare = pierce_executable(ROOT / "Pierce/pierce", "query", "pierce_bvh_compare")
+    cells = [join_cell(directory, compare, elements, a, b) for a, b in CELLS]
     zmin = min(bounds[0][2] for bounds in side_bounds.values())
     zmax = max(bounds[1][2] for bounds in side_bounds.values())
-    floors = section_metadata(storey_groups, origin[2], zmin, zmax)
-    with (directory / "pairs.bin").open("wb") as output:
-        for pair in ventilation:
-            output.write(struct.pack("<II", *pair))
+    floors = section_metadata(storey_groups.values(), origin[2], zmin, zmax)
     write_json(directory / "manifest.json", {
-        "id": run_id, "scope": "building", "source": SOURCE, "attribution": "Sixty5 S1 · Stam + De Koning · CC BY 4.0",
-        "predicate": "Surface crossings", "origin": origin.tolist(), "region": None, "inputs": inputs,
-        "elements": elements, "exclusions": exclusions, "chunks": chunks, "floors": floors,
-        "pairCount": len(ventilation), "pairCounts": counts, "verified": True, "demoReady": True,
-        "rejected": rejected_examples([elements["structure"], elements["ventilation"]], ventilation),
+        "id": directory.name, "scope": "building", "version": 2, "source": SOURCE,
+        "attribution": "Sixty5 S1 · Stam + De Koning · CC BY 4.0",
+        "predicate": "Surface crossings", "origin": origin.tolist(), "inputs": inputs,
+        "disciplines": list(ORDER), "elements": elements, "exclusions": exclusions, "chunks": chunks,
+        "floors": floors, "cells": cells, "verified": True, "demoReady": True,
     })
-    pending = IFC_ROOT / f"{run_id}.json"
-    write_json(pending, {"id": run_id})
+    pending = IFC_ROOT / f"{directory.name}.json"
+    write_json(pending, {"id": directory.name})
     pending.replace(IFC_ROOT / "building.json")
 
 
@@ -87,41 +109,36 @@ def prepare(paths):
     import ifcopenshell
     import numpy as np
 
-    run_id = uuid.uuid4().hex
-    directory = IFC_ROOT / "runs" / run_id
+    directory = IFC_ROOT / "runs" / uuid.uuid4().hex
     directory.mkdir(parents=True)
     try:
-        raw_sides, exclusions, inputs, storey_groups = {}, {}, [], []
+        raw_sides, exclusions, inputs, storey_groups = {}, {}, [], {}
         for (discipline, classes), path in zip(CLASSES.items(), paths):
             model = ifcopenshell.open(str(path))
             floors = storeys(model, classes)
-            storey_groups.append({key: {"elevation": value["elevation"], "name": value["name"]}
-                                  for key, value in floors.items()})
+            storey_groups[discipline] = {key: {"elevation": value["elevation"], "name": value["name"]}
+                                         for key, value in floors.items()}
             ownership = {e.GlobalId: f["elevation"] for f in floors.values() for e in f["elements"]}
-            eligible = sorted({e for cls in classes for e in model.by_type(cls)},
-                              key=lambda e: (e.GlobalId, e.id()))
-            eligible_count = len(eligible)
-            print(f"Tessellating {discipline}: {eligible_count} elements", flush=True)
+            eligible = sorted({e for cls in classes for e in model.by_type(cls)}, key=lambda e: (e.GlobalId, e.id()))
+            print(f"Tessellating {discipline}: {len(eligible)} elements", flush=True)
             raw, rejected = tessellate(model, {"elements": eligible})
-            raw_sides[discipline] = [
-                ({**info, "storey": ownership.get(info["globalId"])}, vertices, faces)
-                for info, vertices, faces in raw
-            ]
+            raw_sides[discipline] = [({**info, "storey": ownership.get(info["globalId"])}, vertices, faces)
+                                     for info, vertices, faces in raw]
             exclusions[discipline] = rejected
             inputs.append({"file": path.name, "sha256": digest(path), "discipline": discipline})
             if discipline == "structure":
-                structural_floors = sorted(
-                    {f["elevation"]: f["name"] for f in floors.values() if f["elements"]}.items())
+                structural_floors = sorted({f["elevation"]: f["name"] for f in floors.values() if f["elements"]}.items())
         if not all(raw_sides.values()):
             raise ValueError("A discipline produced no tessellated elements.")
         lo = np.min([v.min(axis=0) for raw in raw_sides.values() for _, v, _ in raw], axis=0)
         hi = np.max([v.max(axis=0) for raw in raw_sides.values() for _, v, _ in raw], axis=0)
         origin = (lo + hi) / 2
-        engine = ROOT / "Pierce/pierce"
-        pre = pierce_executable(engine, "preprocess", "pierce_preprocess")
+        pre = pierce_executable(ROOT / "Pierce/pierce", "preprocess", "pierce_preprocess")
+        accepted = {discipline: normalize(raw, origin, exclusions[discipline]) for discipline, raw in raw_sides.items()}
+        accepted["architecture"] = drop_duplicates(accepted["architecture"], accepted["structure"],
+                                                   exclusions["architecture"])
         elements, chunks, side_bounds = {}, [], {}
-        for discipline, raw in raw_sides.items():
-            meshes = normalize(raw, origin, exclusions[discipline])
+        for discipline, meshes in accepted.items():
             if not meshes:
                 raise ValueError(f"{discipline} produced no valid closed meshes.")
             for info, vertices, _ in meshes:
@@ -131,14 +148,13 @@ def prepare(paths):
             items, batches = export_side(directory, discipline, meshes, by_storey=True)
             elements[discipline] = items
             chunks.extend(batches)
-            side_bounds[discipline] = [
-                np.min([item["bounds"][0] for item in items], axis=0),
-                np.max([item["bounds"][1] for item in items], axis=0),
-            ]
+            side_bounds[discipline] = [np.min([item["bounds"][0] for item in items], axis=0),
+                                       np.max([item["bounds"][1] for item in items], axis=0)]
             output = directory / f"{discipline}.pre"
             preprocess(pre, directory / f"{discipline}.obj", output, directory, discipline)
             verify_object_mapping(output, meshes)
             print(f"Prepared {discipline}: {len(items)} elements, {len(exclusions[discipline])} excluded", flush=True)
+        check_alignment(storey_groups, side_bounds)
         write_json(directory / "audit.json", exclusions)
         complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin)
     except Exception as error:

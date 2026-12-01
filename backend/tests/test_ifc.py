@@ -1,10 +1,10 @@
-"""Geometry and object identity checks for the IFC pilot."""
+"""Geometry, object identity and clash-matrix API checks for the IFC pilot."""
 import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from backend import ifc_api, prepare_ifc
 
@@ -47,74 +47,131 @@ class GeometryTests(unittest.TestCase):
         faces[0] = [0, 0, 2]
         self.assertEqual(prepare_ifc.audit(vertices, faces), "degenerate triangle")
 
+    def test_architectural_copies_of_structure_are_dropped(self):
+        def cube(low, high):
+            corners = np.array([[x, y, z] for z in (low[2], high[2]) for y in (low[1], high[1]) for x in (low[0], high[0])],
+                               dtype=np.float32)
+            faces = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                              [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]])
+            return corners, faces
+        wall = cube((0, 0, 0), (4, 0.2, 3))
+        self.assertAlmostEqual(prepare_ifc.mesh_volume(*wall), 2.4, places=5)
+        structure = [({"globalId": "S"}, *wall)]
+        architecture = [
+            ({"globalId": "copy"}, *cube((0, 0, 0), (4, 0.2, 3.02))),
+            ({"globalId": "finish"}, *cube((0, 0.2, 0), (4, 0.215, 3))),
+            ({"globalId": "door"}, *cube((1, -0.05, 0), (2, 0.25, 2.1))),
+        ]
+        excluded = []
+        kept = prepare_ifc.drop_duplicates(architecture, structure, excluded)
+        self.assertEqual([info["globalId"] for info, _, _ in kept], ["finish", "door"])
+        self.assertEqual(excluded, [{"globalId": "copy", "reason": "duplicates structural element S"}])
+
+
+def element(id, low, high):
+    return {"id": id, "bounds": [list(low), list(high)]}
+
 
 class ApiTests(unittest.TestCase):
-    def test_building_query_uses_complete_prepared_layers(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from unittest.mock import Mock
-
-        with tempfile.TemporaryDirectory() as path, patch.object(ifc_api, "IFC_ROOT", Path(path)):
-            app = FastAPI()
-            app.include_router(ifc_api.router)
-            runner = Mock()
-            runner.run_ifc.return_value = {"pairs": [[0, 1]], "resultCount": 1}
-            app.state.pierce_runner = runner
-            client = TestClient(app)
-            self.assertIsNone(client.get("/api/ifc/building").json())
-            bundle_id = "b" * 32
-            directory = Path(path) / "runs" / bundle_id
-            directory.mkdir(parents=True)
-            elements = {"structure": [{}], "ventilation": [{}], "electrical": [{}, {}]}
-            (directory / "manifest.json").write_text(json.dumps({
-                "id": bundle_id, "scope": "building", "elements": elements,
-            }))
-            (Path(path) / "building.json").write_text(json.dumps({"id": bundle_id}))
-            for discipline in elements:
-                (directory / f"{discipline}.pre").touch()
-            self.assertEqual(client.get("/api/ifc/building").json()["id"], bundle_id)
-            result = client.post(f"/api/ifc/{bundle_id}/live/electrical")
-            self.assertEqual(result.json()["pairs"], [[0, 1]])
-            runner.run_ifc.assert_called_once_with(
-                f"ifc-{bundle_id}-electrical", f"ifc-{bundle_id}-",
-                (directory / "structure.pre", directory / "electrical.pre"), (1, 2), collect_all_hits=True)
-
-    def test_bundle_pagination_and_private_file_exclusion(self):
+    def client(self, path, runner=None):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        with tempfile.TemporaryDirectory() as path, patch.object(ifc_api, "IFC_ROOT", Path(path)):
-            app = FastAPI()
-            app.include_router(ifc_api.router)
-            client = TestClient(app)
+        patcher = patch.object(ifc_api, "IFC_ROOT", Path(path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        ifc_api.read_manifest.cache_clear()
+        ifc_api.box_candidates.cache_clear()
+        app = FastAPI()
+        app.include_router(ifc_api.router)
+        app.state.pierce_runner = runner
+        return TestClient(app)
+
+    def bundle(self, path, bundle_id, elements, cells):
+        directory = Path(path) / "runs" / bundle_id
+        directory.mkdir(parents=True)
+        manifest = {"id": bundle_id, "scope": "building", "elements": elements, "chunks": [{"file": "structure-0.bin"}],
+                    "cells": [{"a": a, "b": b, "pairCount": len(pairs), "file": f"pairs-{a}-{b}.bin"} for a, b, pairs in cells]}
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        (Path(path) / "building.json").write_text(json.dumps({"id": bundle_id}))
+        for a, b, pairs in cells:
+            (directory / f"pairs-{a}-{b}.bin").write_bytes(b"".join(struct.pack("<II", *pair) for pair in pairs))
+        for discipline in elements:
+            (directory / f"{discipline}.pre").touch()
+        return directory
+
+    def test_cell_pagination_candidates_and_private_files(self):
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path)
             bundle_id = "a" * 32
-            directory = Path(path) / "runs" / bundle_id
-            directory.mkdir(parents=True)
-            (Path(path) / "building.json").write_text(json.dumps({"id": bundle_id}))
-            (directory / "manifest.json").write_text(json.dumps({
-                "id": bundle_id, "scope": "building", "chunks": [{"file": "structure-0.bin"}], "pairCount": 2,
-            }))
-            (directory / "pairs.bin").write_bytes(struct.pack("<4I", 0, 3, 1, 4))
+            elements = {
+                "structure": [element(0, (0, 0, 0), (2, 2, 1)), element(1, (5, 0, 0), (6, 1, 1))],
+                "ventilation": [element(0, (1, 1, 0.5), (3, 1.5, 0.8)), element(1, (1.5, 3, 0), (5.5, 4, 1)),
+                                element(2, (5.5, 0.5, 0.2), (7, 0.6, 0.3))],
+            }
+            directory = self.bundle(path, bundle_id, elements, [("structure", "ventilation", [(0, 0), (1, 2)])])
             (directory / "structure-0.bin").write_bytes(b"mesh")
             endpoint = f"/api/ifc/{bundle_id}"
             self.assertEqual(client.get("/api/ifc/building").json()["id"], bundle_id)
-            self.assertEqual(client.get(endpoint + "/pairs?offset=1&limit=1").json(),
-                             {"total": 2, "pairs": [[1, 4]]})
-            self.assertEqual(client.get(endpoint + "/pairs?offset=2").json()["pairs"], [])
+            self.assertEqual(client.get(endpoint + "/pairs/structure/ventilation?offset=1&limit=1").json(),
+                             {"total": 2, "pairs": [[1, 2]]})
+            self.assertEqual(client.get(endpoint + "/pairs/structure/ventilation?offset=2").json()["pairs"], [])
+            self.assertEqual(client.get(endpoint + "/pairs/ventilation/structure").status_code, 404)
+            # Ventilation 1 overlaps neither structural box in y; the other two candidates are confirmed.
+            self.assertEqual(client.get(endpoint + "/candidates/structure/ventilation?limit=10").json(), {"total": 2, "pairs": [
+                {"pair": [0, 0], "confirmed": True}, {"pair": [1, 2], "confirmed": True}]})
             self.assertEqual(client.get(endpoint + "/mesh/structure-0.bin").content, b"mesh")
-            self.assertEqual(client.get(endpoint + "/mesh/pairs.bin").status_code, 404)
+            self.assertEqual(client.get(endpoint + "/mesh/pairs-structure-ventilation.bin").status_code, 404)
 
-    def test_live_joins_require_the_whole_building_bundle(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
+    def test_box_candidates_match_brute_force(self):
+        import random
 
-        with tempfile.TemporaryDirectory() as path, patch.object(ifc_api, "IFC_ROOT", Path(path)):
-            app = FastAPI()
-            app.include_router(ifc_api.router)
-            client = TestClient(app)
+        generator = random.Random(7)
+        def boxes(count):
+            result = []
+            for id in range(count):
+                low = [generator.uniform(0, 10) for _ in range(3)]
+                result.append(element(id, low, [value + generator.uniform(0, 2) for value in low]))
+            return result
+        with tempfile.TemporaryDirectory() as path:
+            elements = {"structure": boxes(60), "plumbing": boxes(80)}
+            directory = self.bundle(path, "d" * 32, elements, [("structure", "plumbing", [])])
+            expected = sorted((a["id"], b["id"]) for a in elements["structure"] for b in elements["plumbing"]
+                              if all(a["bounds"][0][i] <= b["bounds"][1][i] and b["bounds"][0][i] <= a["bounds"][1][i]
+                                     for i in range(3)))
+            self.assertTrue(expected)
+            self.assertEqual(ifc_api.box_candidates(directory / "manifest.json", "structure", "plumbing"), expected)
+
+    def test_live_cell_and_matrix_use_the_runner(self):
+        runner = Mock()
+        runner.run_ifc_matrix.side_effect = lambda jobs: [{"pairs": [[0, 1]], "resultCount": 1} for _ in jobs]
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path, runner)
+            bundle_id = "b" * 32
+            elements = {"structure": [{}], "ventilation": [{}], "electrical": [{}, {}]}
+            directory = self.bundle(path, bundle_id, elements, [
+                ("structure", "ventilation", []), ("structure", "electrical", []), ("ventilation", "electrical", [])])
+            result = client.post(f"/api/ifc/{bundle_id}/live/ventilation/electrical").json()
+            self.assertEqual(result, {"a": "ventilation", "b": "electrical", "pairs": [[0, 1]], "resultCount": 1})
+            runner.run_ifc_matrix.assert_called_once_with([(
+                f"ifc-{bundle_id}-ventilation-electrical",
+                (directory / "ventilation.pre", directory / "electrical.pre"), (1, 2))])
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/electrical/ventilation").status_code, 404)
+            matrix = client.post(f"/api/ifc/{bundle_id}/live/matrix").json()["cells"]
+            self.assertEqual([(cell["a"], cell["b"]) for cell in matrix], [
+                ("structure", "ventilation"), ("structure", "electrical"), ("ventilation", "electrical")])
+            self.assertEqual(len(runner.run_ifc_matrix.call_args.args[0]), 3)
+
+    def test_live_joins_require_the_matrix_bundle(self):
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path, Mock())
+            self.assertIsNone(client.get("/api/ifc/building").json())
             bundle_id = "c" * 32
             directory = Path(path) / "runs" / bundle_id
             directory.mkdir(parents=True)
-            (directory / "manifest.json").write_text(json.dumps({"id": bundle_id, "elements": {}}))
-            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/ventilation").status_code, 404)
+            # A version 1 bundle has no cells.
+            (directory / "manifest.json").write_text(json.dumps({"id": bundle_id, "scope": "building", "elements": {}}))
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/matrix").status_code, 404)
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/structure/ventilation").status_code, 404)
+            self.assertEqual(client.get(f"/api/ifc/{bundle_id}/pairs/structure/ventilation").status_code, 404)
             self.assertEqual(client.get("/api/ifc/current").status_code, 404)

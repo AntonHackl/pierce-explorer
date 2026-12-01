@@ -1,13 +1,15 @@
-import type { Pair, Target } from './ifcModel'
-import { labels } from './ifcModel'
+import type { CellId, Discipline, Pair } from './ifcModel'
+import { cellId, labels } from './ifcModel'
 
 export type LiveMetrics = {
-  discipline: Target; resultCount: number; queryExecutionMs: number; loadMs: number
-  runtimeInitializationMs: number; wallMs: number; structureReused: boolean; inputReused: boolean
-  datasetReads: number; datasetUploads: number; indexBuilds: number; addedGpuBytes: number
+  a: Discipline; b: Discipline; resultCount: number; queryExecutionMs: number; loadMs: number
+  runtimeInitializationMs: number; inputReused: boolean
+  datasetReads: number; datasetUploads: number; indexBuilds: number; addedGpuBytes: number; residentGpuBytes: number
   phaseTimingsMs: Record<string, number>
 }
 export type LiveRun = LiveMetrics & { pairs: Pair[] }
+/** One click of "Run matrix": every cell, in matrix order, plus the browser-measured request time. */
+export type MatrixRun = { cells: LiveMetrics[]; wallMs: number }
 
 async function post<T>(path: string): Promise<T> {
   const response = await fetch(path, { method: 'POST' })
@@ -16,10 +18,13 @@ async function post<T>(path: string): Promise<T> {
   return payload as T
 }
 
-export async function runLive(bundleId: string, discipline: Target): Promise<LiveRun> {
+export async function runMatrix(bundleId: string): Promise<{ runs: Partial<Record<CellId, LiveRun>>; summary: MatrixRun }> {
   const start = performance.now()
-  const payload = await post<Omit<LiveRun, 'discipline' | 'wallMs'>>('/api/ifc/' + bundleId + '/live/' + discipline)
-  return { ...payload, discipline, wallMs: performance.now() - start }
+  const payload = await post<{ cells: LiveRun[] }>('/api/ifc/' + bundleId + '/live/matrix')
+  const wallMs = performance.now() - start
+  const runs: Partial<Record<CellId, LiveRun>> = {}
+  for (const run of payload.cells) runs[cellId(run.a, run.b)] = run
+  return { runs, summary: { cells: payload.cells.map(({ pairs: _, ...metrics }) => metrics), wallMs } }
 }
 
 export function unloadLive() {
@@ -28,36 +33,45 @@ export function unloadLive() {
 
 export const ms = (value: number) => value < 10 ? value.toFixed(2) + ' ms' : value < 1000 ? value.toFixed(1) + ' ms' : (value / 1000).toFixed(2) + ' s'
 
-function loaded(row: LiveMetrics) {
-  if (row.inputReused && row.structureReused) return 'Reused'
-  if (row.structureReused) return labels[row.discipline] + ' loaded'
-  if (row.inputReused) return 'Structure loaded'
-  return 'Both loaded'
+export const cellName = (a: Discipline, b: Discipline) => labels[a] + ' × ' + labels[b].toLowerCase()
+
+export function totals(run: MatrixRun) {
+  const sum = (pick: (cell: LiveMetrics) => number) => run.cells.reduce((total, cell) => total + pick(cell), 0)
+  return {
+    query: sum(cell => cell.queryExecutionMs),
+    setup: sum(cell => cell.loadMs + cell.runtimeInitializationMs),
+    reads: sum(cell => cell.datasetReads),
+    uploads: sum(cell => cell.datasetUploads),
+    builds: sum(cell => cell.indexBuilds),
+    addedGpuBytes: sum(cell => cell.addedGpuBytes),
+    residentGpuBytes: run.cells.at(-1)?.residentGpuBytes ?? 0,
+  }
 }
 
-export function RunLog({ history, busy, onUnload }: { history: LiveMetrics[]; busy: boolean; onUnload: () => void }) {
+export function RunLog({ history, busy, onUnload }: { history: MatrixRun[]; busy: boolean; onUnload: () => void }) {
   const last = history.at(-1)
+  const sums = last && totals(last)
   return <>
-    <p className="ifc-drawer-lead">Each live join runs on the GPU worker against the full building. Datasets and BVHs stay resident
-      between runs, so repeats skip loading.</p>
-    {last ? <dl className="ifc-facts">
-      <div><dt>Native query</dt><dd>{ms(last.queryExecutionMs)}</dd></div>
-      <div><dt>Setup</dt><dd>{ms(last.loadMs + last.runtimeInitializationMs)}</dd></div>
+    <p className="ifc-drawer-lead">Each run joins every cell of the matrix on the GPU worker against the full building. The five
+      datasets and their BVHs stay resident and are shared between cells, so repeats skip loading.</p>
+    {last && sums ? <dl className="ifc-facts">
+      <div><dt>Native query, all cells</dt><dd>{ms(sums.query)}</dd></div>
+      <div><dt>Setup</dt><dd>{ms(sums.setup)}</dd></div>
       <div><dt>Request</dt><dd>{ms(last.wallMs)}</dd></div>
-      <div><dt>Added to GPU</dt><dd>{(last.addedGpuBytes / 2 ** 20).toFixed(1)} MiB</dd></div>
-      <div><dt>Reads · uploads</dt><dd>{last.datasetReads} · {last.datasetUploads}</dd></div>
-      <div><dt>BVH builds</dt><dd>{last.indexBuilds}</dd></div>
-    </dl> : <p className="ifc-muted">No live run yet. The view shows the recorded run.</p>}
-    {history.length > 0 && <div className="ifc-table"><table>
-      <thead><tr><th>Join</th><th>Data</th><th>Crossings</th><th>Query</th><th>Request</th></tr></thead>
-      <tbody>{history.map((row, index) => <tr key={index}>
-        <td>× {labels[row.discipline].toLowerCase()}</td>
-        <td>{loaded(row)}</td>
-        <td>{row.resultCount.toLocaleString()}</td>
-        <td title={Object.entries(row.phaseTimingsMs).map(([key, value]) => key + ' ' + ms(value)).join(' · ')}>{ms(row.queryExecutionMs)}</td>
-        <td>{ms(row.wallMs)}</td>
-      </tr>).reverse()}</tbody>
+      <div><dt>Resident on GPU</dt><dd>{(sums.residentGpuBytes / 2 ** 20).toFixed(1)} MiB</dd></div>
+      <div><dt>Reads · uploads</dt><dd>{sums.reads} · {sums.uploads}</dd></div>
+      <div><dt>BVH builds</dt><dd>{sums.builds}</dd></div>
+    </dl> : <p className="ifc-muted">No live run yet. The matrix shows the recorded run.</p>}
+    {last && <div className="ifc-table"><table>
+      <thead><tr><th>Join</th><th>Data</th><th>Crossings</th><th>Query</th></tr></thead>
+      <tbody>{last.cells.map(cell => <tr key={cell.a + cell.b}>
+        <td>{cellName(cell.a, cell.b)}</td>
+        <td>{cell.inputReused ? 'Reused' : cell.datasetReads ? cell.datasetReads + ' loaded' : 'Shared'}</td>
+        <td>{cell.resultCount.toLocaleString()}</td>
+        <td title={Object.entries(cell.phaseTimingsMs).map(([key, value]) => key + ' ' + ms(value)).join(' · ')}>{ms(cell.queryExecutionMs)}</td>
+      </tr>)}</tbody>
     </table></div>}
+    {history.length > 1 && <p className="ifc-muted">{history.length} runs this session · matrix query times {history.map(run => ms(totals(run).query)).join(', ')}</p>}
     <button className="ifc-ghost" disabled={busy} onClick={onUnload}>Unload Sixty5 from the GPU</button>
   </>
 }

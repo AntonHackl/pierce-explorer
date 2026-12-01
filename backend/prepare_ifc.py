@@ -113,6 +113,43 @@ def normalize(meshes, origin, excluded):
     return accepted
 
 
+def mesh_volume(vertices, faces):
+    """Enclosed volume of a closed, consistently wound triangle mesh."""
+    import numpy as np
+
+    v = vertices.astype(np.float64)
+    a, b, c = v[faces[:, 0]], v[faces[:, 1]], v[faces[:, 2]]
+    return abs(float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6)
+
+
+def drop_duplicates(meshes, reference, excluded, *, overlap=0.9, tolerance=0.1):
+    """Drop meshes that repeat a reference element: nearly the same box and nearly the same volume.
+
+    Architectural models often re-model load-bearing walls and floors that the structural model owns.
+    Those copies coincide face for face with the structural element and carry no extra information.
+    """
+    import numpy as np
+
+    if not meshes or not reference:
+        return meshes
+    low = np.asarray([v.min(axis=0) for _, v, _ in reference], dtype=np.float64)
+    high = np.asarray([v.max(axis=0) for _, v, _ in reference], dtype=np.float64)
+    volumes = np.asarray([mesh_volume(v, f) for _, v, f in reference])
+    kept = []
+    for info, vertices, faces in meshes:
+        a0, a1 = vertices.min(axis=0).astype(np.float64), vertices.max(axis=0).astype(np.float64)
+        shared = np.clip(np.minimum(high, a1) - np.maximum(low, a0), 0, None).prod(axis=1)
+        union = (high - low).prod(axis=1) + (a1 - a0).prod() - shared
+        ratio = np.divide(shared, union, out=np.zeros_like(shared), where=union > 0)
+        best = int(np.argmax(ratio))
+        volume = mesh_volume(vertices, faces)
+        if ratio[best] > overlap and abs(volume - volumes[best]) <= tolerance * max(volumes[best], 1e-12):
+            excluded.append({**info, "reason": f"duplicates structural element {reference[best][0]['globalId']}"})
+        else:
+            kept.append((info, vertices, faces))
+    return kept
+
+
 def intersects(a, b):
     return all(a[0][axis] <= b[1][axis] and b[0][axis] <= a[1][axis] for axis in range(3))
 

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
-import { inSection, sectionBias } from './ifcModel'
+import { disciplines, inSection, sectionBias } from './ifcModel'
 import { countDirections, directionColors, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
 
@@ -20,7 +20,11 @@ type Props = {
   visible: Record<Discipline, boolean>
   selection: Selection
   presentation: Presentation
+  /** The matrix cell whose pairs the Directions lens measures, and those pairs. */
+  directionCell: [Discipline, Discipline]
   directionPairs: [Element, Element][]
+  /** Disciplines whose geometry should be loaded; others stay unloaded until requested. */
+  loadDisciplines: Discipline[]
   overview: OverviewItem[]
   activeKey: string
   reset: number
@@ -36,8 +40,12 @@ type Props = {
 }
 
 const background = 0x111d27
-const palette = { structure: 0x889ab1, ventilation: 0x38b9ad, electrical: 0x8f93f5 }
-const selectedPalette = { structure: 0xffac4b, ventilation: 0xfff07e, electrical: 0xdac5ff }
+const palette: Record<Discipline, number> = {
+  structure: 0x889ab1, architecture: 0xc9a77c, ventilation: 0x38b9ad, plumbing: 0x5aa6f2, electrical: 0x8f93f5,
+}
+const selectedPalette: Record<Discipline, number> = {
+  structure: 0xffac4b, architecture: 0xffd59a, ventilation: 0xfff07e, plumbing: 0xa8f0ff, electrical: 0xdac5ff,
+}
 
 function crossingMarkers(points: THREE.Vector3[]) {
   const geometry = new THREE.BufferGeometry().setFromPoints(points)
@@ -99,7 +107,7 @@ function directionEdgeLines(contacts: Contact[], direction: Direction) {
   return lines
 }
 
-/** One dot per crossing, drawn through the building so the whole result set is visible at once. */
+/** One dot per crossing, drawn through the building so the whole result set is visible at once. Split dots show two colours. */
 function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
   const geometry = new THREE.BufferGeometry()
   const color = new THREE.Color()
@@ -107,22 +115,28 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
   const tints = new Float32Array(items.length * 3)
   const splits = new Float32Array(items.length * 3)
   const alphas = new Float32Array(items.length)
+  const scales = new Float32Array(items.length)
   items.forEach((item, index) => {
     positions.set(item.position, index * 3)
     color.set(item.color).toArray(tints, index * 3)
     color.set(item.split ?? item.color).toArray(splits, index * 3)
     alphas[index] = item.faded ? 0.4 : 1
+    scales[index] = item.scale ?? 1
   })
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3))
   geometry.setAttribute('split', new THREE.BufferAttribute(splits, 3))
   geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1))
+  geometry.setAttribute('scale', new THREE.BufferAttribute(scales, 1))
   const dots = new THREE.Points(geometry, new THREE.ShaderMaterial({
-    uniforms: { size: { value: 10 * pixelRatio }, dim: { value: dim } },
+    uniforms: {
+      size: { value: 10 * pixelRatio }, dim: { value: dim },
+    },
     vertexShader: `
       attribute vec3 tint;
       attribute vec3 split;
       attribute float alpha;
+      attribute float scale;
       uniform float size;
       uniform float dim;
       varying vec3 left;
@@ -132,7 +146,7 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
         left = tint;
         right = split;
         opacity = alpha * dim;
-        gl_PointSize = size;
+        gl_PointSize = size * scale;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
@@ -250,9 +264,12 @@ export function IfcScene(props: Props) {
   current.current = props
   const previousSelection = useRef(selection)
   const previousFloor = useRef(floor)
-  const sceneTools = useRef<{ update: (fit: boolean, findFloor?: boolean) => void; measureDirections: () => void; restore: () => void }>(null)
+  const sceneTools = useRef<{
+    update: (fit: boolean, findFloor?: boolean) => void; measureDirections: () => void; restore: () => void
+    request: (wanted: Discipline[]) => void
+  }>(null)
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState<[number, number] | null>([0, chunks.length])
+  const [loading, setLoading] = useState<[number, number] | null>([0, 0])
   const [stats, setStats] = useState('')
 
   useEffect(() => {
@@ -285,16 +302,13 @@ export function IfcScene(props: Props) {
     const overviewGroup = new THREE.Group()
     scene.add(overlay, overviewGroup)
     const loaded: LoadedChunk[] = []
-    const materials = {
-      structure: new THREE.MeshLambertMaterial({ color: palette.structure }),
-      ventilation: new THREE.MeshLambertMaterial({ color: palette.ventilation }),
-      electrical: new THREE.MeshLambertMaterial({ color: palette.electrical }),
-    }
-    const highlights = {
-      structure: new THREE.MeshBasicMaterial(),
-      ventilation: new THREE.MeshBasicMaterial(),
-      electrical: new THREE.MeshBasicMaterial(),
-    }
+    const materials = Object.fromEntries(disciplines.map(discipline =>
+      [discipline, new THREE.MeshLambertMaterial({ color: palette[discipline] })])) as Record<Discipline, THREE.MeshLambertMaterial>
+    const highlights = Object.fromEntries(disciplines.map(discipline =>
+      [discipline, new THREE.MeshBasicMaterial()])) as Record<Discipline, THREE.MeshBasicMaterial>
+    // Disciplines whose chunks have all been loaded; requested ones are queued or loading.
+    const ready = new Set<Discipline>()
+    const requested = new Set<Discipline>()
     const highlightedChunks = new Map<ChunkMesh, THREE.Material>()
     const sceneBounds = new THREE.Box3()
     const viewBounds = new THREE.Box3()
@@ -328,17 +342,21 @@ export function IfcScene(props: Props) {
     const measureDirections = () => {
       window.clearTimeout(directionTimer)
       if (!loadMs) return
-      const queue = current.current.directionPairs.filter(([a, b]) => !reportedCounts.has(a.id + ':' + b.id))
+      const [da, db] = current.current.directionCell
+      // Wait until both sides' geometry is loaded; each finished batch measures again.
+      if (!ready.has(da) || !ready.has(db)) return
+      const prefix = da + '-' + db + ':'
+      const queue = current.current.directionPairs.filter(([a, b]) => !reportedCounts.has(prefix + a.id + ':' + b.id))
       const measure = () => {
         const counts: Record<string, DirectionCounts | null> = {}
         const started = performance.now()
         while (queue.length && performance.now() - started < 5) {
           const [a, b] = queue.shift()!
-          const key = a.id + ':' + b.id
-          let contacts = contactCache.get('ventilation:' + key)
+          const key = prefix + a.id + ':' + b.id
+          let contacts = contactCache.get(key)
           if (!contacts) {
-            const left = elementChunks.get('structure:' + a.id)
-            const right = elementChunks.get('ventilation:' + b.id)
+            const left = elementChunks.get(da + ':' + a.id)
+            const right = elementChunks.get(db + ':' + b.id)
             if (!left || !right) {
               counts[key] = null
               reportedCounts.add(key)
@@ -349,7 +367,7 @@ export function IfcScene(props: Props) {
             contacts = findDirectionalContacts(first, second, box(a).intersect(box(b)))
             first.dispose()
             second.dispose()
-            contactCache.set('ventilation:' + key, contacts)
+            contactCache.set(key, contacts)
           }
           counts[key] = countDirections(contacts)
           reportedCounts.add(key)
@@ -534,8 +552,8 @@ export function IfcScene(props: Props) {
       const activeFloor = next.floor
       const showMarkers = next.selection.elements.every(([discipline]) => next.visible[discipline])
       if (crossingSelected && selectedSources.length === 2 && overlapBounds) {
-        const [[, first], [discipline, second]] = next.selection.elements
-        const key = discipline + ':' + first.id + ':' + second.id
+        const [[firstDiscipline, first], [secondDiscipline, second]] = next.selection.elements
+        const key = firstDiscipline + '-' + secondDiscipline + ':' + first.id + ':' + second.id
         const cached = contactCache.get(key)
         if (cached) {
           contacts = cached
@@ -630,7 +648,6 @@ export function IfcScene(props: Props) {
       fly(savedView.target, offset.divideScalar(distance), distance)
       savedView = null
     }
-    sceneTools.current = { update, measureDirections, restore }
     const resize = new ResizeObserver(() => {
       const { clientWidth, clientHeight } = host
       if (!clientWidth || !clientHeight) return
@@ -676,13 +693,16 @@ export function IfcScene(props: Props) {
     const disposeChunk = (item: LoadedChunk) => {
       item.mesh.geometry.dispose()
     }
-    let cursor = 0
+    // Chunks load in batches: the first covers the disciplines shown at start, later ones follow on request.
+    const queue: Chunk[] = []
     let completed = 0
+    let total = 0
+    let workers = 0
     setError('')
-    setLoading([0, chunks.length])
     async function load() {
-      while (!disposed && cursor < chunks.length) {
-        const chunk = chunks[cursor++]
+      workers++
+      while (!disposed && queue.length) {
+        const chunk = queue.shift()!
         try {
           const item = await loadChunk(bundleId, chunk, materials[chunk.discipline], abort.signal)
           if (disposed) { disposeChunk(item); return }
@@ -693,17 +713,35 @@ export function IfcScene(props: Props) {
         } catch (error) {
           if (!disposed) setError((error as Error).message)
         }
-        if (!disposed) setLoading([++completed, chunks.length])
+        if (!disposed) setLoading([++completed, total])
+      }
+      if (--workers || disposed) return
+      // The last worker of a batch marks its disciplines ready and refreshes the view.
+      for (const discipline of requested) ready.add(discipline)
+      setLoading(null)
+      const first = !loadMs
+      if (first) loadMs = performance.now() - started
+      update(first, first)
+      measureDirections()
+    }
+    const request = (wanted: Discipline[]) => {
+      const fresh = wanted.filter(discipline => !requested.has(discipline))
+      if (!fresh.length) return
+      for (const discipline of fresh) requested.add(discipline)
+      const batch = chunks.filter(chunk => fresh.includes(chunk.discipline))
+      if (!workers) { completed = 0; total = 0 }
+      queue.push(...batch)
+      total += batch.length
+      setLoading([completed, total])
+      const spawn = Math.min(6, queue.length) - workers
+      for (let i = 0; i < spawn; i++) void load()
+      if (!workers) {
+        for (const discipline of fresh) ready.add(discipline)
+        setLoading(null)
       }
     }
-    Promise.all(Array.from({ length: Math.min(6, chunks.length) }, load)).then(() => {
-      if (!disposed) {
-        loadMs = performance.now() - started
-        setLoading(null)
-        update(true, true)
-        measureDirections()
-      }
-    })
+    sceneTools.current = { update, measureDirections, restore, request }
+    request(current.current.loadDisciplines)
     return () => {
       disposed = true
       abort.abort()
@@ -732,6 +770,7 @@ export function IfcScene(props: Props) {
     previousFloor.current = floor
   }, [visible, selection, floor, opacity, props.presentation, overview, activeKey, showStats])
   useEffect(() => { sceneTools.current?.measureDirections() }, [props.directionPairs])
+  useEffect(() => { sceneTools.current?.request(props.loadDisciplines) }, [props.loadDisciplines])
   useEffect(() => { sceneTools.current?.update(true) }, [reset])
   useEffect(() => { if (restore) sceneTools.current?.restore() }, [restore])
 
