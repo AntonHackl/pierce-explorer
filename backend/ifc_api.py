@@ -8,10 +8,11 @@ from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from .paths import demo_dir
 from .runner import ROOT, DemoError
 
 router = APIRouter(prefix="/api/ifc")
-IFC_ROOT = ROOT / ".demo" / "ifc"
+IFC_ROOT = demo_dir() / "ifc"
 
 
 @lru_cache(maxsize=8)

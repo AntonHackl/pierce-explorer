@@ -28,9 +28,10 @@ import struct
 import subprocess
 import tempfile
 
+from .paths import demo_dir
 from .runner import ROOT, PierceRunner
 
-IFC_ROOT = ROOT / ".demo" / "ifc"
+IFC_ROOT = demo_dir() / "ifc"
 GPU = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
 MIB = 2 ** 20
 COMPONENTS = ("vertexBytes", "indexBytes", "triangleObjectBytes", "edgeEndpointBytes", "edgeObjectBytes",

@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import struct
 
+from .paths import demo_dir
+
 ROOT = Path(__file__).resolve().parents[1]
 LARGE_CONFIG = {
     'countA': 200000, 'countB': 200000, 'minSize': 1, 'maxSize': 2,
@@ -45,7 +47,7 @@ def validate_prepared(path, count):
 def workload_paths(root, workload_id):
     if workload_id not in CATALOG:
         raise ValueError('Unknown workload')
-    directory = Path(root) / '.demo' / 'data'
+    directory = demo_dir(root) / 'data'
     if workload_id == 'small':
         return directory / 'a.pre', directory / 'b.pre'
     base = (directory / 'large').resolve()

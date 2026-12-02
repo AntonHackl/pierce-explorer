@@ -8,8 +8,10 @@ from statistics import median
 import struct
 import subprocess
 
+from .paths import demo_dir
+
 ROOT = Path(__file__).resolve().parents[1]
-SCENE = ROOT / ".demo/nuclei-vessel-profile"
+SCENE = demo_dir() / "nuclei-vessel-profile"
 GPU = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
 
 

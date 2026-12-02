@@ -8,10 +8,11 @@ import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
+from .paths import demo_dir
 from .runner import DemoError, ROOT, pierce_executable
 
 PIERCE = ROOT / "Pierce/pierce"
-DATA = ROOT / ".demo"
+DATA = demo_dir()
 PRESETS = {"live": 64, "large": 192}
 RUNS = 12
 
@@ -50,7 +51,7 @@ def run_experiment(preset):
     tiles = PRESETS[preset]
     scene = DATA / "nuclei-vessel-profile" / f"tiles-{tiles}"
     inputs = [a, *sweep, scene / "n.pre", scene / "v.pre"]
-    missing = [str(p.relative_to(ROOT)) for p in inputs if not p.is_file()]
+    missing = [str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p) for p in inputs if not p.is_file()]
     if missing:
         raise DemoError("Prepared experiment inputs are missing: " + ", ".join(missing), 503)
 

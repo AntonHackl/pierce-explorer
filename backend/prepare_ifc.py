@@ -4,10 +4,11 @@ import json
 import os
 import struct
 
+from .paths import demo_dir
 from .prepare import digest, preprocess, run_step
 from .runner import ROOT, pierce_executable
 
-IFC_ROOT = ROOT / ".demo" / "ifc"
+IFC_ROOT = demo_dir() / "ifc"
 SOURCE = "https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5"
 DISCIPLINES = {"structure": ("IfcBeam", "IfcColumn", "IfcSlab", "IfcWall"),
                "ventilation": ("IfcFlowSegment", "IfcFlowFitting")}

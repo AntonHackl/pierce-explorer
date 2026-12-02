@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "Pierce"))
 from benchmarks.common.executables import pierce_executable
 from .catalog import CATALOG, prepared_workload, workload_paths
+from .paths import demo_dir
 
 
 class DemoError(Exception):
@@ -63,7 +64,7 @@ class PierceRunner:
     def __init__(self, root: Path = ROOT, timeout: float = 120):
         self.root = root.resolve()
         self.executable = pierce_executable(self.root / "Pierce" / "pierce", "query", "pierce_worker")
-        self.data_dir = self.root / ".demo" / "data"
+        self.data_dir = demo_dir(self.root) / "data"
         self.runs_dir = self.root / ".demo" / "runs"
         self.timeout = timeout
         self.lock = threading.Lock()

@@ -8,6 +8,7 @@ import sys
 import uuid
 from pathlib import Path
 from .catalog import LARGE_CONFIG, validate_prepared
+from .paths import demo_dir
 
 from .runner import ROOT, pierce_executable
 from pierce.scripts.generate_test_cubes import generate_cube_faces, generate_cube_vertices, write_obj_file
@@ -50,7 +51,7 @@ def preprocess(executable, source, target, directory, name):
 
 
 def prepare_small(root, executable):
-    directory = root / '.demo/data'
+    directory = demo_dir(root) / 'data'
     directory.mkdir(parents=True, exist_ok=True)
     for name, cubes in generate_demo_cubes().items():
         source = directory / f'{name}.obj'
@@ -63,7 +64,7 @@ def prepare_small(root, executable):
 
 
 def prepare_large(root, executable):
-    base = root / '.demo/data/large'
+    base = demo_dir(root) / 'data/large'
     base.mkdir(parents=True, exist_ok=True)
     generator = root / 'Pierce/pierce/scripts/generate_cubes_by_selectivity.py'
     provenance = {'generatorSha256': digest(generator), 'preprocessorSha256': digest(executable)}

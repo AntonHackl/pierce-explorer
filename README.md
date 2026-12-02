@@ -77,10 +77,10 @@ python3 -m venv .venv
 env LD_LIBRARY_PATH="$runtime:/usr/lib/wsl/lib" \
     .venv/bin/python -m backend.verify_gpu
 env LD_LIBRARY_PATH="$runtime:/usr/lib/wsl/lib" \
-    .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+    .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8742
 ```
 
-In a second Ubuntu terminal with Linux Node.js 24 and pnpm 11.25.0 on `PATH`, run `pnpm install --frozen-lockfile` and `pnpm dev` from `frontend`. Open [the local demo](http://127.0.0.1:5173) in your Windows browser. To roll back the workaround, stop the Pierce processes and remove the private runtime directory you created. The loader path applies only to the commands that receive it.
+In a second Ubuntu terminal with Linux Node.js 24 and pnpm 11.25.0 on `PATH`, run `pnpm install --frozen-lockfile` and `pnpm dev` from `frontend`. Open [the local demo](http://127.0.0.1:5742) in your Windows browser. To roll back the workaround, stop the Pierce processes and remove the private runtime directory you created. The loader path applies only to the commands that receive it.
 
 ## Start the demo
 
@@ -88,10 +88,10 @@ In a second Ubuntu terminal with Linux Node.js 24 and pnpm 11.25.0 on `PATH`, ru
 
 ```powershell
 conda activate pierce_windows_build
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8742
 ```
 
-Use one backend worker so the process-local lock enforces one GPU query at a time. Activating Conda makes the native DLLs available to Pierce. Avoid launching with a different Python environment.
+The demo uses fixed ports, backend 8742 and frontend 5742, away from the common defaults that other local projects use; Vite fails rather than picking another port if 5742 is taken. Use one backend worker so the process-local lock enforces one GPU query at a time. Activating Conda makes the native DLLs available to Pierce. Avoid launching with a different Python environment.
 
 **Terminal 2**, from the repository root:
 
@@ -100,7 +100,7 @@ Set-Location frontend
 pnpm dev
 ```
 
-Open [the local demo](http://127.0.0.1:5173). Select Small or Large, load it, and run queries. Load the other workload too, then switch freely: selection changes only the page's view and never loads, uploads, or rebuilds native resources. Each view retains its last successful result and query counter, including after refresh. Unload affects only the selected pair. The worker starts on the first Load; the context and pipeline are shared until shutdown.
+Open [the local demo](http://127.0.0.1:5742). Select Small or Large, load it, and run queries. Load the other workload too, then switch freely: selection changes only the page's view and never loads, uploads, or rebuilds native resources. Each view retains its last successful result and query counter, including after refresh. Unload affects only the selected pair. The worker starts on the first Load; the context and pipeline are shared until shutdown.
 
 A fatal worker failure clears both resident pairs; explicitly load them again to recover. Both servers bind only to loopback. Stop each terminal with Ctrl+C; backend shutdown stops its worker.
 
@@ -135,6 +135,10 @@ On this RTX 5070 Laptop GPU, the seeded large workload produced **1,029,162 pair
 Each worker has an ignored `.demo/runs/worker-*` directory with continuously drained `stderr.log`, protocol request/response records in `requests.jsonl`, and complete backend operation durations in `operations.jsonl`. Backend durations include startup/communication where applicable. These logs are excluded from native timings. Files remain for diagnosis and can be removed when no worker is running.
 
 The C++ runtime and protocol are documented in [Pierce runtime notes](Pierce/pierce/query/RUNTIME.md).
+
+## Git worktrees
+
+`scripts/t3-worktree-setup.ps1` prepares an additional git worktree without repeating the setup above: it initialises the submodules from the main checkout's objects, reuses `pierce_windows_build` (or clones it into `.conda` when the worktree changes the environment spec or requirements), copies the Pierce binaries when the submodule commit matches, and installs the frontend from the pnpm store. The worktree reads prepared data from the main checkout through `PIERCE_DEMO_DIR`, and gets its own ports: the backend and Vite read `PIERCE_API_PORT` (default 8742, worktrees 8742+N) and `PIERCE_WEB_PORT` (default 5742, worktrees 5742+N). Load `.worktree-env.ps1` before running anything, or use `scripts/t3-dev.ps1 backend|frontend|test`. See [AGENTS.md](AGENTS.md).
 
 ## Checks
 
@@ -225,7 +229,7 @@ bundle available. Bundles from before the clash matrix are not readable by the
 page; prepare again.
 
 Start the usual backend and frontend, then open
-[the IFC pilot](http://127.0.0.1:5173/experiments/ifc). The clash matrix shows,
+[the IFC pilot](http://127.0.0.1:5742/experiments/ifc). The clash matrix shows,
 for each discipline pair, the clashes and (smaller) all surface crossings from
 the recorded run. Click a cell to inspect its crossings in the 3D view; the
 page opens on ventilation × electrical. **Run matrix on GPU** joins all cells on
