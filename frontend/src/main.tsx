@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 import { Experiments } from './Experiments'
 import { MemoryExperiment } from './MemoryExperiment'
+import { ScaleExperiment } from './ScaleExperiment'
 
 const IfcPilot = lazy(() => import('./IfcPilot').then(module => ({ default: module.IfcPilot })))
 
@@ -29,7 +30,7 @@ type Health = { ready: boolean; running: boolean; issues: string[]; workerAvaila
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try { response = await fetch(path, init) }
-  catch { throw new Error('Cannot reach the backend. Start FastAPI on port 8000, then retry.') }
+  catch { throw new Error('Cannot reach the backend. Start FastAPI on port 8742, then retry.') }
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : data?.detail?.message ?? 'The request could not be completed.')
   if (!data) throw new Error('The backend returned an invalid response.')
@@ -163,4 +164,4 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode>{window.location.pathname === "/experiments/shared-bvh" ? <Experiments /> : window.location.pathname === "/experiments/memory" ? <MemoryExperiment /> : window.location.pathname === "/experiments/ifc" ? <Suspense fallback={<p>Loading IFC pilot…</p>}><IfcPilot /></Suspense> : <App />}</StrictMode>)
+createRoot(document.getElementById('root')!).render(<StrictMode>{window.location.pathname === "/experiments/shared-bvh" ? <Experiments /> : window.location.pathname === "/experiments/memory" ? <MemoryExperiment /> : window.location.pathname === "/experiments/scale" ? <ScaleExperiment /> : window.location.pathname === "/experiments/ifc" ? <Suspense fallback={<p>Loading IFC pilot…</p>}><IfcPilot /></Suspense> : <App />}</StrictMode>)

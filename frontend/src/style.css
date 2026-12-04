@@ -71,3 +71,48 @@ footer span:last-child { max-width: 480px; }
 .memory-table-scroll tbody th { font-weight: 600; }
 .memory-table-scroll tbody tr:last-child > * { border-bottom: 0; }
 .memory-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Scale experiment. Series colours: validated categorical slots 1-4 on #fbfcf7 (adjacent pairs);
+   three sit below 3:1 contrast, so lines carry direct labels and a table view exists. */
+.scale-root { --series-pierce: #257de0; --series-face: #f47230; --series-touch: #00b894; --series-tdbase: #f2a600; }
+.series-pierce { --series: var(--series-pierce); } .series-face { --series: var(--series-face); }
+.series-touch { --series: var(--series-touch); } .series-tdbase { --series: var(--series-tdbase); }
+.scale-root h1 { font-family: 'Space Grotesk', sans-serif; font-weight: 500; font-size: 32px; margin: 0; letter-spacing: -.8px; }
+.axis-toggle { display: flex; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
+.axis-toggle button { background: transparent; border: 1px solid #8da899; color: #edf2e6; padding: 10px 16px; }
+.axis-toggle button[aria-pressed="true"] { background: #d9ee9b; color: #152d24; border-color: #d9ee9b; }
+.axis-toggle button:hover:enabled:not([aria-pressed="true"]) { background: #28493e; }
+.workload > p.axis-caption { font-size: 13px; margin: 12px 0 0; }
+.scale-slider { display: grid; gap: 10px; margin-top: 24px; font-size: 12px; color: #aebfb2; }
+.scale-slider input { width: 100%; accent-color: #d9ee9b; }
+.slider-ticks { display: flex; justify-content: space-between; font-size: 12px; }
+.slider-ticks .current { color: #edf2e6; font-weight: 600; }
+.actions p { margin: 0; font-size: 13px; color: #b6c5b8; line-height: 1.5; }
+.scale-panel { margin-top: 24px; }
+.scale-panel h2 { font-size: 22px; }
+.scale-note { font-size: 12px; color: #738076; line-height: 1.6; }
+.race { display: grid; gap: 14px; margin-top: 18px; }
+.race-row { display: grid; grid-template-columns: 170px minmax(0, 1fr) 150px; align-items: center; gap: 16px; }
+.race-name strong { display: block; font-size: 15px; } .race-name small, .race-value small { display: block; font-size: 12px; color: #738076; }
+.race-track { position: relative; height: 22px; background: #eef1e9; border-radius: 4px; }
+.race-bar { display: block; height: 100%; background: var(--series); border-radius: 0 4px 4px 0; transition: width .35s ease; }
+.race-track em { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 10px; font-size: 12px; color: #52685b; font-style: normal; }
+.race-value { font-variant-numeric: tabular-nums; } .race-value strong { font-size: 15px; }
+.race-axis .race-ticks { position: relative; height: 16px; border-top: 1px solid #d4dacf; }
+.race-ticks span { position: absolute; transform: translateX(-50%); font-size: 11px; color: #738076; top: 3px; white-space: nowrap; }
+.scale-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; padding: 0; margin: 14px 0 0; font-size: 13px; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--series); margin-right: 7px; vertical-align: -1px; }
+.trend-wrap { position: relative; margin-top: 8px; }
+.trend-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+.trend-wrap .grid line { stroke: #e3e8de; } .trend-wrap text { font-size: 12px; fill: #738076; }
+.trend-wrap .series polyline { fill: none; stroke: var(--series); stroke-width: 2; }
+.trend-wrap .series circle { fill: var(--series); stroke: #fbfcf7; stroke-width: 2; }
+.trend-wrap .direct-label { fill: #192d29; font-weight: 600; }
+.trend-wrap .selected-rule { stroke: #192d29; stroke-dasharray: 3 4; opacity: .5; }
+.trend-wrap .hit { fill: transparent; cursor: pointer; }
+.trend-tooltip { position: absolute; top: 4px; transform: translateX(-50%); background: #122d27; color: #edf2e6; border-radius: 8px; padding: 10px 12px; font-size: 12px; display: grid; gap: 4px; pointer-events: none; min-width: 170px; }
+.trend-tooltip span { display: flex; align-items: center; gap: 4px; } .trend-tooltip b { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.trend-tooltip .swatch { margin-right: 4px; }
+.scale-table summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 650px) { .race-row { grid-template-columns: 1fr; gap: 6px; } .race-axis { display: none; } .slider-ticks { font-size: 10px; } }
+@media (prefers-reduced-motion: reduce) { .race-bar { transition: none; } }

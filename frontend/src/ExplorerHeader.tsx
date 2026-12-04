@@ -3,6 +3,7 @@ const pages = [
   ['/experiments/ifc', 'IFC pilot'],
   ['/experiments/shared-bvh', 'Shared BVH experiment'],
   ['/experiments/memory', 'Memory experiment'],
+  ['/experiments/scale', 'Scale experiment'],
 ] as const
 
 export function ExplorerHeader() {

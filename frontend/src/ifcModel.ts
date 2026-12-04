@@ -19,14 +19,11 @@ export type Bundle = {
   exclusions: Partial<Record<Discipline, { globalId: string; name: string; reason: string }[]>>
   chunks: Chunk[]; cells: Cell[]; verified: boolean
 }
-/** Clash: nothing explains the crossing. Embedded and connected crossings are how the building is meant to be built. */
-export type Verdict = 'clash' | 'embedded' | 'connected'
 export type Crossing = {
   key: string; pair: Pair; a: Element; b: Element; disciplines: [Discipline, Discipline]
-  floor: number | null; center: Point; label: string; confirmed: boolean; verdict: Verdict; reason: string
+  floor: number | null; center: Point; label: string; confirmed: boolean
 }
 export type Lens = 'crossings' | 'directions' | 'refine'
-export type Scope = 'clashes' | 'all'
 export type DirectionFilter = 'both' | 'forward' | 'reverse'
 export type RefineStep = 'candidates' | 'refined'
 export type OverviewItem = {
@@ -42,7 +39,6 @@ export const labels: Record<Discipline, string> = {
 export const layerColors: Record<Discipline, string> = {
   structure: '#889ab1', architecture: '#c9a77c', ventilation: '#38b9ad', plumbing: '#5aa6f2', electrical: '#8f93f5',
 }
-export const verdictLabels: Record<Verdict, string> = { clash: 'Clash', embedded: 'Embedded by design', connected: 'Connection by design' }
 
 // Storey bounds coincide exactly with slab faces (up to float32 rounding of the mesh). Shifting every
 // section down by a few millimetres makes clipping, contact filtering and floor assignment agree: a slab top
@@ -104,40 +100,7 @@ export function kindOf(element: Element) {
 }
 
 const sanitary = /toilet|wc|wastafel|fontein|douche|bad|sink|spoelbak|keuken/
-// Families made to be cast into concrete or chased into walls: conduit, boxes, recess cones, cast-in ducts and the
-// thin multilayer water pipe (Uponor MLCP) that runs inside floors and turns up to the outlets.
-const castIn = /instort|luka|dyka|conduit|mantelbuis|attema|recess|junction box|lightingconductor|inbouw|uponor|mlcp/
-// Fittings that are mounted in a wall by design: sanitary wall plates (tap connections).
 const wallMounted = /wall plate|wall-mount/
-const mep: Discipline[] = ['ventilation', 'plumbing', 'electrical']
-
-/** True when `item` lies in the plane of a wall, slab or finish: it fits within the host's thin dimension. */
-function runsInside(item: Element, host: Element) {
-  const size = (element: Element, axis: number) => element.bounds[1][axis] - element.bounds[0][axis]
-  const thin = [0, 1, 2].reduce((best, axis) => size(host, axis) < size(host, best) ? axis : best, 0)
-  const tolerance = 0.02
-  return item.bounds[0][thin] >= host.bounds[0][thin] - tolerance && item.bounds[1][thin] <= host.bounds[1][thin] + tolerance
-}
-
-/**
- * Decide whether a crossing is a clash or part of the design. MEP against MEP is always a clash. MEP against
- * walls, floors and finishes is embedded when the element is a cast-in family or runs inside the host's
- * thickness, the way Dutch practice casts ducts and conduit into wide-slab floors and chases them into walls.
- */
-export function assess(a: Element, b: Element, da: Discipline, db: Discipline): { verdict: Verdict; reason: string } {
-  if (!mep.includes(db) || mep.includes(da)) return { verdict: 'clash', reason: '' }
-  const host = kindOf(a)
-  const text = b.name.toLowerCase()
-  if (db === 'plumbing' && host === 'Sanitary fixture') return { verdict: 'connected', reason: 'The pipe connects to the fixture.' }
-  if (['Slab', 'Wall', 'Floor finish', 'Wall finish', 'Ceiling', 'Column', 'Sill'].includes(host)) {
-    if (castIn.test(text)) return { verdict: 'embedded', reason: 'A cast-in product, made to sit inside the ' + host.toLowerCase() + '.' }
-    if (host !== 'Column' && runsInside(b, a)) return { verdict: 'embedded', reason: 'Runs inside the ' + host.toLowerCase() + ' thickness.' }
-    if (b.class === 'IfcFlowTerminal' || b.class === 'IfcDistributionControlElement' || /box|doos/.test(text) || wallMounted.test(text)) {
-      return { verdict: 'embedded', reason: 'A terminal mounted in the ' + host.toLowerCase() + '.' }
-    }
-  }
-  return { verdict: 'clash', reason: '' }
-}
 
 export function overlapCenter(a: Element, b: Element): Point {
   return [0, 1, 2].map(axis => (Math.max(a.bounds[0][axis], b.bounds[0][axis]) +
@@ -151,7 +114,6 @@ export function makeCrossing(pair: Pair, a: Element, b: Element, cell: Cell, flo
     key: cellId(cell.a, cell.b) + ':' + pair.join(':'), pair, a, b, disciplines: [cell.a, cell.b], center, confirmed,
     floor: floorIndex(floors, center[2]),
     label: kindOf(a) + ' × ' + kindOf(b).toLowerCase(),
-    ...assess(a, b, cell.a, cell.b),
   }
 }
 

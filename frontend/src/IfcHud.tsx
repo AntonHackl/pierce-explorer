@@ -3,14 +3,14 @@ import type React from 'react'
 import type { ReactNode } from 'react'
 import type { DirectionCounts } from './ifcCrossing'
 import { directionColors } from './ifcCrossing'
-import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, RefineStep, Scope } from './ifcModel'
-import { cellId, floorLabel, floorShort, labels, layerColors, verdictLabels } from './ifcModel'
+import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, RefineStep } from './ifcModel'
+import { cellId, floorLabel, floorShort, labels, layerColors } from './ifcModel'
 import { ms, totals } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { MemoryStrip } from './IfcMemory'
 import type { Measurement, MemoryJob } from './IfcMemory'
 
-export const lensColors = { crossing: '#49f6bc', designed: '#7d8b96', candidate: '#ffb24c', confirmed: '#2fd39a', pending: '#5d707c' }
+export const lensColors = { crossing: '#49f6bc', candidate: '#ffb24c', confirmed: '#2fd39a', pending: '#5d707c' }
 
 function Icon({ path, label }: { path: string; label?: string }) {
   return <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden={label ? undefined : true} role={label ? 'img' : undefined}
@@ -46,9 +46,9 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
   </div>
 }
 
-export type CellStats = { crossings: number; clashes: number }
+export type CellStats = { crossings: number }
 
-/** The clash matrix: one cell per discipline pair, showing clashes and all crossings; clicking a cell inspects it. */
+/** The clash matrix: one cell per discipline pair, showing its surface crossings and query time; clicking a cell inspects it. */
 export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun, memory, memoryJob, memoryOpen,
   onSelect, onRun, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; active: CellId
@@ -60,7 +60,7 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
   const measuring = Boolean(memoryJob?.running)
   const order = bundle.disciplines
   const cells = new Map(bundle.cells.map(cell => [cellId(cell.a, cell.b), cell]))
-  const peak = Math.max(1, ...Object.values(stats).map(value => value?.clashes ?? 0))
+  const peak = Math.max(1, ...Object.values(stats).map(value => value?.crossings ?? 0))
   const header = (discipline: Discipline) => <span className="ifc-matrix-label"><i style={{ background: layerColors[discipline] }} />
     {labels[discipline]}</span>
   return <section className="ifc-hud ifc-query" aria-label="Clash matrix">
@@ -80,17 +80,17 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
             <button aria-pressed={active === id} onClick={() => onSelect(id)}
               onMouseEnter={() => setHovered([row, column])} onMouseLeave={() => setHovered(undefined)}
               onFocus={() => setHovered([row, column])} onBlur={() => setHovered(undefined)}
-              title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.clashes.toLocaleString() + ' clashes of '
-                + value.crossings.toLocaleString() + ' crossings' : '') + (run ? ' · ' + ms(run.queryExecutionMs) : '')}
-              style={{ '--heat': value ? Math.sqrt(value.clashes / peak).toFixed(3) : 0 } as React.CSSProperties}>
-              <strong>{value ? value.clashes.toLocaleString() : '…'}</strong>
-              <small>{value ? 'of ' + value.crossings.toLocaleString() : ' '}</small>
+              title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.crossings.toLocaleString() + ' surface crossings' : '')
+                + (run ? ' · query ' + ms(run.queryExecutionMs) : ' · run the matrix to time this join')}
+              style={{ '--heat': value ? Math.sqrt(value.crossings / peak).toFixed(3) : 0 } as React.CSSProperties}>
+              <strong>{value ? value.crossings.toLocaleString() : '…'}</strong>
+              <small>{busy ? '…' : run ? ms(run.queryExecutionMs) : '–'}</small>
             </button>
           </td>
         })}
       </tr>)}</tbody>
     </table>
-    <p className="ifc-muted ifc-matrix-legend">Clashes of all surface crossings per discipline pair. The difference is built in by design, such as conduit cast into a floor. Hover a cell for its query time.</p>
+    <p className="ifc-muted ifc-matrix-legend">Surface crossings per discipline pair and the GPU query time of that join. The models don't say which crossings are intended, so every crossing is counted. Run the matrix to time every join.</p>
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log">
         {busy ? <span className="ifc-pulse">Running the matrix on the GPU…</span> : lastRun
@@ -119,17 +119,15 @@ function RefineFunnel({ candidates, confirmed }: { candidates: number; confirmed
   </div>
 }
 
-export function LensBar({ lens, cell, onLens, scope, onScope, clashes, crossings, direction, onDirection, measured, measureTotal,
+export function LensBar({ lens, cell, onLens, direction, onDirection, measured, measureTotal,
   directionUnavailable, refineStep, onRefineStep, candidates, confirmed, candidateError }: {
   lens: Lens; cell: [Discipline, Discipline]; onLens: (lens: Lens) => void
-  scope: Scope; onScope: (scope: Scope) => void; clashes: number; crossings: number
   direction: DirectionFilter; onDirection: (filter: DirectionFilter) => void
   measured: number; measureTotal: number; directionUnavailable: boolean
   refineStep: RefineStep; onRefineStep: (step: RefineStep) => void
   candidates?: number; confirmed: number; candidateError: string
 }) {
   const [a, b] = cell
-  const designed = crossings - clashes
   return <section className="ifc-hud ifc-lens" aria-label="Lens">
     <Segmented label="Lens" value={lens} onChange={onLens} options={[
       { value: 'crossings', label: 'Crossings' },
@@ -137,12 +135,7 @@ export function LensBar({ lens, cell, onLens, scope, onScope, clashes, crossings
       { value: 'refine', label: 'Filter & refine' },
     ]} />
     {lens === 'crossings' && <>
-      <p className="ifc-lens-copy">Each dot marks a place where {labels[a].toLowerCase()} and {labels[b].toLowerCase()} surfaces cross.
-        {designed > 0 ? ' Ducts and conduit cast into floors or chased into walls cross them by design; those are not clashes.' : ''} Click a dot to inspect it.</p>
-      {designed > 0 && <Segmented label="Shown crossings" value={scope} onChange={onScope} options={[
-        { value: 'clashes', label: <><i style={{ background: lensColors.crossing }} />Clashes {clashes.toLocaleString()}</> },
-        { value: 'all', label: <><i style={{ background: lensColors.designed }} />All {crossings.toLocaleString()}</>, title: 'Include crossings that are part of the design' },
-      ]} />}
+      <p className="ifc-lens-copy">Each dot marks a place where {labels[a].toLowerCase()} and {labels[b].toLowerCase()} surfaces cross. Click a dot to inspect it.</p>
     </>}
     {lens === 'directions' && <>
       <p className="ifc-lens-copy">Which mesh pierces which? Pierce shoots each mesh's edges against the other's faces.</p>
@@ -277,8 +270,6 @@ export function InspectCard({ crossing, lens, refineStep, counts, contacts, floo
       body = <DirectionSplit counts={counts} cell={crossing.disciplines} />
     } else {
       body = <>
-        <p className="ifc-verdict" data-kind={crossing.verdict}>{verdictLabels[crossing.verdict]}</p>
-        {crossing.reason && <p className="ifc-muted">{crossing.reason}</p>}
         {contacts !== null && <p className="ifc-card-metric">{contacts ? <><strong>{contacts}</strong> contact {contacts === 1 ? 'point' : 'points'}</>
           : 'No contact point in this floor section'}</p>}
       </>
@@ -321,8 +312,6 @@ export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, 
             }} />}
             {lens === 'refine' && <i className="ifc-badge" style={{ background: crossing.confirmed ? lensColors.confirmed : lensColors.candidate }}
               title={crossing.confirmed ? 'Confirmed' : 'Rejected'} />}
-            {lens === 'crossings' && <i className="ifc-badge" title={verdictLabels[crossing.verdict]}
-              style={{ background: crossing.verdict === 'clash' ? lensColors.crossing : lensColors.designed }} />}
           </button>
         </li>
       })}
@@ -338,9 +327,8 @@ export function InfoPanel({ bundle, showStats, onStats }: { bundle: Bundle; show
     <p className="ifc-drawer-lead">{bundle.predicate} between every pair of the five discipline models of the Sixty5 tower,
       computed by Pierce on the GPU. Architecture × structure is left out: after removing architectural copies of structural
       elements, those two only touch face to face. {bundle.verified ? 'Every reported object pair was checked by an independent verifier.' : 'Verification pending.'}</p>
-    <p className="ifc-muted">A crossing counts as by design when a duct, pipe or conduit is a cast-in product or runs inside the
-      thickness of a floor, wall or finish, when a terminal sits in a wall or ceiling, or when a pipe meets a sanitary fixture.
-      Everything else, including every crossing between two MEP systems, is a clash.</p>
+    <p className="ifc-muted">The models don't record which crossings are intended, such as conduit cast into a floor, so the
+      demo makes no such call: every surface crossing is shown and counted.</p>
     <h3>Geometry audit</h3>
     {layers.map(layer => {
       const excluded = bundle.exclusions[layer] ?? []

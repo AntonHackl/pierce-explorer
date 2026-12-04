@@ -1,0 +1,52 @@
+{
+ "measuredAt": "2026-12-02T14:32:00+00:00",
+ "hardware": {"gpu": "NVIDIA GeForce RTX 5070 Laptop GPU", "cpu": "Intel(R) Core(TM) i9-14900HX", "threads": 32},
+ "method": {
+  "pierce": "Median of 5 runs after 3 warm-ups (pierce_overlap CLI); query time is selectivity estimation, hash query, and result download.",
+  "baselines": "Face and TOUCH: median of 3 runs, query time without index construction. TDBase: median of 3 runs on its compressed tiles, query time is index + compute + evaluate; its first, cold run at stage 1 (17 s) is excluded.",
+  "missing": "Points marked missing were not measured yet."
+ },
+ "points": [
+  {"id": "cubes-10k", "axis": "objects", "label": "10k × 10k cubes", "objects": 10000, "trianglesPerSide": 120000, "pairs": null,
+   "systems": {"pierce": {"status": "missing"}, "face": {"status": "missing"}, "touch": {"status": "missing"}, "tdbase": {"status": "missing"}}},
+  {"id": "cubes-50k", "axis": "objects", "label": "50k × 50k cubes", "objects": 50000, "trianglesPerSide": 600000, "pairs": null,
+   "systems": {"pierce": {"status": "missing"}, "face": {"status": "missing"}, "touch": {"status": "missing"}, "tdbase": {"status": "missing"}}},
+  {"id": "cubes-100k", "axis": "objects", "label": "100k × 100k cubes", "objects": 100000, "trianglesPerSide": 1200000, "pairs": null,
+   "systems": {"pierce": {"status": "missing"}, "face": {"status": "missing"}, "touch": {"status": "missing"}, "tdbase": {"status": "missing"}}},
+  {"id": "cubes-200k", "axis": "objects", "label": "200k × 200k cubes", "objects": 200000, "trianglesPerSide": 2400000, "pairs": 1029162,
+   "measuredAt": "2026-12-01T16:45:00+00:00",
+   "systems": {
+    "pierce": {"status": "measured", "medianMs": 23.99},
+    "face": {"status": "measured", "medianMs": 1416.43, "runsMs": [1397.03, 1445.43, 1416.43]},
+    "touch": {"status": "measured", "medianMs": 109459.39, "runsMs": [112645.22, 109459.39, 108529.03]},
+    "tdbase": {"status": "missing"}}},
+  {"id": "spheres-1", "axis": "complexity", "label": "Stage 1 spheres", "objects": 500, "trianglesPerSide": 24000, "pairs": 79,
+   "measuredAt": "2026-12-01T17:52:00+00:00",
+   "systems": {
+    "pierce": {"status": "measured", "medianMs": 0.44},
+    "face": {"status": "measured", "medianMs": 15.96, "runsMs": [38.70, 15.96, 14.64]},
+    "touch": {"status": "measured", "medianMs": 26.95, "runsMs": [35.33, 7.27, 26.95]},
+    "tdbase": {"status": "measured", "medianMs": 107.28, "runsMs": [109.30, 105.25]}}},
+  {"id": "spheres-2", "axis": "complexity", "label": "Stage 2 spheres", "objects": 500, "trianglesPerSide": 2964000, "pairs": 100,
+   "measuredAt": "2026-12-02T15:23:00+00:00",
+   "systems": {
+    "pierce": {"status": "measured", "medianMs": 2.10},
+    "face": {"status": "measured", "medianMs": 86.70, "runsMs": [69.17, 95.32, 86.70]},
+    "touch": {"status": "measured", "medianMs": 8.02, "runsMs": [16.71, 7.02, 8.02]},
+    "tdbase": {"status": "measured", "medianMs": 90.57, "runsMs": [90.57, 87.06, 98.12]}}},
+  {"id": "spheres-3", "axis": "complexity", "label": "Stage 3 spheres", "objects": 500, "trianglesPerSide": 10804000, "pairs": 100,
+   "measuredAt": "2026-12-01T17:56:00+00:00",
+   "systems": {
+    "pierce": {"status": "measured", "medianMs": 9.67},
+    "face": {"status": "measured", "medianMs": 204.54, "runsMs": [204.54, 217.10, 193.19]},
+    "touch": {"status": "measured", "medianMs": 21.47, "runsMs": [25.42, 21.47, 12.58]},
+    "tdbase": {"status": "missing"}}},
+  {"id": "spheres-4", "axis": "complexity", "label": "Stage 4 spheres", "objects": 500, "trianglesPerSide": 23544000, "pairs": 100,
+   "measuredAt": "2026-12-02T15:22:00+00:00",
+   "systems": {
+    "pierce": {"status": "measured", "medianMs": 15.77},
+    "face": {"status": "measured", "medianMs": 332.53, "runsMs": [317.01, 332.53, 334.94]},
+    "touch": {"status": "measured", "medianMs": 32.06, "runsMs": [23.76, 32.06, 35.33]},
+    "tdbase": {"status": "missing"}}}
+ ]
+}
