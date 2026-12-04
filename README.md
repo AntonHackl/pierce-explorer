@@ -259,14 +259,11 @@ its `memory/` folder. The page opens with the recorded measurement in
 and without a GPU; a newer measurement of the bundle replaces it. Refresh the
 recorded file with `python -m backend.ifc_memory_profile --record`.
 
-Many crossings between the building fabric and MEP are part of the design:
-Dutch housing casts ventilation ducts and conduit into wide-slab floors and
-chases conduit into walls. A crossing is shown as embedded by design when the
-MEP element is a cast-in family or lies within the host's thickness, when a
-terminal sits in a wall or ceiling, or when a pipe meets a sanitary fixture.
-Everything else, including every crossing between two MEP systems, is a clash.
-The Crossings lens shows clashes by default; switch to All to see the designed
-crossings faded. The rule lives in `assess` in `frontend/src/ifcModel.ts`.
+Each matrix cell shows the number of surface crossings Pierce found for that
+discipline pair and, after **Run matrix on GPU**, the measured query time of
+that join. Some crossings are intended (Dutch housing casts ducts and conduit
+into wide-slab floors), but the IFC models do not record which, so the demo does
+not classify them: every crossing is counted and shown.
 
 Use the floor rail to clip the view to one storey, the layer chips to hide or
 fade disciplines, and the arrows (or ←/→) to step through crossings.

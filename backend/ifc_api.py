@@ -52,7 +52,9 @@ def building():
         pointer = json.loads((IFC_ROOT / "building.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    return bundle(pointer["id"])[1]
+    directory, _ = bundle(pointer["id"])
+    # The manifest is ~18 MB of JSON; sending the file skips re-encoding it on every page load.
+    return FileResponse(directory / "manifest.json", media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/{bundle_id}/mesh/{name}")

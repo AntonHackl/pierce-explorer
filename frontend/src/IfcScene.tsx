@@ -3,7 +3,9 @@ import type { ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
-import { disciplines, inSection, sectionBias } from './ifcModel'
+import { disciplines, inSection, labels, layerColors, sectionBias } from './ifcModel'
+import { IfcLoader, megabytes } from './IfcLoader'
+import type { LoadStep } from './IfcLoader'
 import { countDirections, directionColors, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
 
@@ -11,8 +13,16 @@ type ChunkMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Materia
 type LoadedChunk = { descriptor: Chunk; mesh: ChunkMesh }
 type ElementSource = { mesh: LoadedChunk['mesh']; range: Chunk['ranges'][number] }
 export type Presentation = 'plain' | 'combined' | Direction | 'candidates' | 'refined'
+type PartProgress = { done: number; total: number }
+/** Geometry loading: bytes per discipline, then a short step that builds the view once everything has arrived. */
+type Loading = { initial: boolean; since: number; stage: 'geometry' | 'view'; parts: Partial<Record<Discipline, PartProgress>> }
+const chunkBytes = (chunk: Chunk) => (chunk.vertices + chunk.triangles) * 12
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve)))
+
 type Props = {
   bundleId: string
+  /** Completed steps of the page-level load, shown above the geometry steps. */
+  dataSteps: LoadStep[]
   chunks: Chunk[]
   floors: Floor[]
   floor: number | null
@@ -322,7 +332,7 @@ export function IfcScene(props: Props) {
     request: (wanted: Discipline[]) => void
   }>(null)
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState<[number, number] | null>([0, 0])
+  const [loading, setLoading] = useState<Loading | null>({ initial: true, since: 0, stage: 'geometry', parts: {} })
   const [stats, setStats] = useState('')
 
   useEffect(() => {
@@ -721,8 +731,37 @@ export function IfcScene(props: Props) {
     controls.addEventListener('change', invalidate)
     controls.addEventListener('start', () => { cancelAnimationFrame(flight); flight = 0; orbiting = true; lastOrbitFrame = 0; orbitIntervals.length = 0 })
     controls.addEventListener('end', () => { orbiting = false })
+    // The most recently pressed mouse button drives the camera: right-drag pans, pressing left on top rotates, and
+    // releasing left while right is still held pans again. Browsers report a second button only as a pointermove
+    // with a new `buttons` mask, which OrbitControls ignores, so restart its drag with the button now on top.
+    const buttonCodes: [number, number][] = [[1, 0], [2, 2], [4, 1]]
+    const restartDrag = (controls as unknown as { _onMouseDown(event: Pick<MouseEvent,
+      'button' | 'clientX' | 'clientY' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): void })._onMouseDown.bind(controls)
+    let held: number[] = []
+    let heldMask = 0
     const pointerDown = new THREE.Vector2()
-    const start = (event: PointerEvent) => { pointerDown.set(event.clientX, event.clientY) }
+    const start = (event: PointerEvent) => {
+      pointerDown.set(event.clientX, event.clientY)
+      if (event.pointerType !== 'mouse') return
+      held = [event.button]
+      heldMask = event.buttons
+    }
+    const chord = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' || !held.length || event.buttons === heldMask || !event.buttons) return
+      const top = held.at(-1)
+      for (const [bit, button] of buttonCodes) {
+        if (heldMask & bit && !(event.buttons & bit)) held = held.filter(item => item !== button)
+        if (!(heldMask & bit) && event.buttons & bit) held.push(button)
+      }
+      heldMask = event.buttons
+      const next = held.at(-1)
+      if (next === undefined || next === top) return
+      const { clientX, clientY, ctrlKey, metaKey, shiftKey } = event
+      restartDrag({ button: next, clientX, clientY, ctrlKey, metaKey, shiftKey })
+    }
+    const finish = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && !event.buttons) { held = []; heldMask = 0 }
+    }
     const screenDistance = (point: THREE.Vector3, rect: DOMRect, x: number, y: number) => {
       if (projected.copy(point).sub(camera.position).dot(viewDirection) <= 0) return Infinity
       projected.copy(point).project(camera)
@@ -751,14 +790,18 @@ export function IfcScene(props: Props) {
     }
     renderer.domElement.addEventListener('pointerdown', start)
     renderer.domElement.addEventListener('pointerup', pick)
+    // On the canvas, so it runs before OrbitControls' own pointermove listener on the document.
+    renderer.domElement.addEventListener('pointermove', chord)
+    renderer.domElement.ownerDocument.addEventListener('pointerup', finish)
     const disposeChunk = (item: LoadedChunk) => {
       item.mesh.geometry.dispose()
     }
     // Chunks load in batches: the first covers the disciplines shown at start, later ones follow on request.
     const queue: Chunk[] = []
-    let completed = 0
-    let total = 0
+    let progress: Loading['parts'] = {}
     let workers = 0
+    const show = (stage: Loading['stage'] = 'geometry') =>
+      setLoading(previous => ({ initial: !loadMs, since: previous?.since ?? performance.now(), stage, parts: { ...progress } }))
     setError('')
     async function load() {
       workers++
@@ -774,11 +817,15 @@ export function IfcScene(props: Props) {
         } catch (error) {
           if (!disposed) setError((error as Error).message)
         }
-        if (!disposed) setLoading([++completed, total])
+        progress[chunk.discipline]!.done += chunkBytes(chunk)
+        if (!disposed) show()
       }
       if (--workers || disposed) return
-      // The last worker of a batch marks its disciplines ready and refreshes the view.
+      // The last worker of a batch marks its disciplines ready and refreshes the view, after a frame shows that step.
       for (const discipline of requested) ready.add(discipline)
+      show('view')
+      await nextFrame()
+      if (disposed || workers) return
       setLoading(null)
       const first = !loadMs
       if (first) loadMs = performance.now() - started
@@ -790,10 +837,17 @@ export function IfcScene(props: Props) {
       if (!fresh.length) return
       for (const discipline of fresh) requested.add(discipline)
       const batch = chunks.filter(chunk => fresh.includes(chunk.discipline))
-      if (!workers) { completed = 0; total = 0 }
+      // A batch that starts while another is loading joins it; one that starts idle after the first load restarts the timer.
+      const restart = !workers && loadMs > 0
+      if (!workers) progress = {}
+      for (const chunk of batch) {
+        const part = progress[chunk.discipline] ??= { done: 0, total: 0 }
+        part.total += chunkBytes(chunk)
+      }
       queue.push(...batch)
-      total += batch.length
-      setLoading([completed, total])
+      if (batch.length) setLoading(previous => ({
+        initial: !loadMs, since: restart || !previous ? performance.now() : previous.since, stage: 'geometry', parts: { ...progress },
+      }))
       const spawn = Math.min(6, queue.length) - workers
       for (let i = 0; i < spawn; i++) void load()
       if (!workers) {
@@ -814,6 +868,8 @@ export function IfcScene(props: Props) {
       controls.dispose()
       renderer.domElement.removeEventListener('pointerdown', start)
       renderer.domElement.removeEventListener('pointerup', pick)
+      renderer.domElement.removeEventListener('pointermove', chord)
+      renderer.domElement.ownerDocument.removeEventListener('pointerup', finish)
       clearOverlay(overlay)
       clearOverlay(overviewGroup)
       loaded.forEach(disposeChunk)
@@ -838,12 +894,29 @@ export function IfcScene(props: Props) {
   return <div className="ifc-scene">
     <div ref={target} className="ifc-canvas" aria-label="Sixty5 3D building view" />
     <div ref={anchor} className="ifc-anchor" style={{ visibility: 'hidden' }}>{card}</div>
-    {loading && <div className="ifc-loading" role="status">
-      <span>Loading the building</span>
-      <div className="ifc-loading-bar"><i style={{ width: (loading[1] ? 100 * loading[0] / loading[1] : 0) + '%' }} /></div>
-      <small>{loading[0]} / {loading[1]} geometry chunks</small>
-    </div>}
+    {loading && !error && <IfcLoader {...loaderProps(loading, props.dataSteps)} />}
     {error && <p className="ifc-scene-error" role="alert">{error}</p>}
     {showStats && stats && <p className="ifc-stats">{stats}</p>}
   </div>
+}
+
+function loaderProps(loading: Loading, dataSteps: LoadStep[]) {
+  const parts = disciplines.flatMap(discipline => {
+    const part = loading.parts[discipline]
+    return part ? [{ label: labels[discipline], color: layerColors[discipline], ...part }] : []
+  })
+  const done = parts.reduce((sum, part) => sum + part.done, 0)
+  const total = parts.reduce((sum, part) => sum + part.total, 0)
+  const geometry: LoadStep = {
+    label: loading.initial ? 'Geometry of the shown layers' : 'Geometry', state: loading.stage === 'view' ? 'done' : 'active',
+    detail: total ? megabytes(done) + ' / ' + megabytes(total) : undefined, parts,
+  }
+  if (!loading.initial) {
+    const names = parts.map(part => part.label).join(', ')
+    return { title: 'Loading ' + (names || 'layer') + ' geometry', since: loading.since, steps: [geometry] }
+  }
+  return {
+    title: 'Loading the Sixty5 building', since: loading.since,
+    steps: [...dataSteps, geometry, { label: 'Preparing the 3D view', state: loading.stage === 'view' ? 'active' : 'waiting' } as LoadStep],
+  }
 }

@@ -3,34 +3,65 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IfcScene } from './IfcScene'
 import type { Presentation } from './IfcScene'
 import { RunLog, runJoin, runMatrix, unloadLive } from './IfcLive'
+import { IfcLoader, megabytes } from './IfcLoader'
+import type { LoadStep } from './IfcLoader'
 import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { directionColors } from './ifcCrossing'
 import type { DirectionCounts } from './ifcCrossing'
 import { CrossingList, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
-import type { Bundle, Cell, CellId, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, RefineStep, Scope, Selection } from './ifcModel'
-import { assess, cellId, disciplines, makeCrossing, matchesDirection } from './ifcModel'
+import type { Bundle, Cell, CellId, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, RefineStep, Selection } from './ifcModel'
+import { cellId, disciplines, makeCrossing, matchesDirection } from './ifcModel'
 import './ifc.css'
 
 type Candidate = { pair: Pair; confirmed: boolean }
 type DrawerKind = 'log' | 'info' | 'list' | 'memory'
 
 const emptySelection: Selection = { elements: [], rejected: false, fit: false }
-// The demo opens on a clash between two MEP systems: no crossing there is ever intended.
+// The demo opens on two MEP systems.
 const preferredCell: CellId = 'ventilation-electrical'
 const fabric: Discipline[] = ['structure', 'architecture']
 const defaultOpacity: Record<Discipline, number> = { structure: 0.23, architecture: 0.18, ventilation: 1, plumbing: 1, electrical: 1 }
 
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve)))
+
 async function get<T>(url: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(url, { signal })
-  const body = await response.json()
+  return check<T>(await fetch(url, { signal }))
+}
+
+async function check<T>(response: Response, body?: unknown): Promise<T> {
+  if (body === undefined) body = await response.json()
   if (!response.ok) {
-    const detail = typeof body.detail === 'string' ? body.detail
-      : Array.isArray(body.detail) ? body.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ') : ''
+    const { detail: raw } = (body ?? {}) as { detail?: unknown }
+    const detail = typeof raw === 'string' ? raw
+      : Array.isArray(raw) ? raw.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ') : ''
     throw new Error(detail ? 'IFC data request failed: ' + detail : 'IFC pilot data is unavailable (HTTP ' + response.status + ').')
   }
   return body as T
+}
+
+type DataLoad = { stage: 'connect' | 'download' | 'parse'; received: number; total: number }
+
+/** Download a large JSON document, reporting bytes as they arrive, then parse it once a frame has shown the parse step. */
+async function getWithProgress<T>(url: string, signal: AbortSignal, onProgress: (load: DataLoad) => void): Promise<T> {
+  const response = await fetch(url, { signal })
+  if (!response.ok || !response.body) return check<T>(response)
+  const total = Number(response.headers.get('Content-Length')) || 0
+  const reader = response.body.getReader()
+  const parts: Uint8Array<ArrayBuffer>[] = []
+  let received = 0
+  onProgress({ stage: 'download', received, total })
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    parts.push(value)
+    received += value.byteLength
+    onProgress({ stage: 'download', received, total })
+  }
+  onProgress({ stage: 'parse', received, total: received })
+  await nextFrame()
+  return check<T>(response, JSON.parse(await new Blob(parts).text()))
 }
 
 const pageSize = 1000
@@ -55,14 +86,6 @@ function crossingsFrom(bundle: Bundle, cell: Cell, entries: Candidate[]) {
     ? [makeCrossing(pair, left[pair[0]], right[pair[1]], cell, bundle.floors, confirmed)] : []).sort(byPosition)
 }
 
-function cellStats(bundle: Bundle, cell: Cell, pairs: Pair[]): CellStats {
-  const left = bundle.elements[cell.a]
-  const right = bundle.elements[cell.b]
-  let clashes = 0
-  for (const [x, y] of pairs) if (left[x] && right[y] && assess(left[x], right[y], cell.a, cell.b).verdict === 'clash') clashes++
-  return { crossings: pairs.length, clashes }
-}
-
 function directionItem(crossing: Crossing, counts: DirectionCounts | null | undefined, filter: DirectionFilter): OverviewItem {
   const base = { key: crossing.key, position: crossing.center }
   if (!counts) return { ...base, color: lensColors.pending, faded: counts === null }
@@ -82,6 +105,7 @@ function layersFor(cell: Cell): Record<Discipline, boolean> {
 export function IfcPilot() {
   const [bundle, setBundle] = useState<Bundle>()
   const [error, setError] = useState('')
+  const [dataLoad, setDataLoad] = useState<DataLoad>({ stage: 'connect', received: 0, total: 0 })
   const [recorded, setRecorded] = useState<Partial<Record<CellId, Pair[]>>>({})
   const [candidates, setCandidates] = useState<Partial<Record<CellId, Candidate[]>>>({})
   const [candidateError, setCandidateError] = useState('')
@@ -91,7 +115,6 @@ export function IfcPilot() {
   const [busy, setBusy] = useState<false | 'join' | 'matrix' | 'unload'>(false)
   const [liveError, setLiveError] = useState('')
   const [lens, setLens] = useState<Lens>('crossings')
-  const [scope, setScope] = useState<Scope>('clashes')
   const [direction, setDirection] = useState<DirectionFilter>('both')
   const [refineStep, setRefineStep] = useState<RefineStep>('candidates')
   const [directionCounts, setDirectionCounts] = useState<Record<string, DirectionCounts | null>>({})
@@ -114,7 +137,7 @@ export function IfcPilot() {
 
   useEffect(() => {
     const abort = new AbortController()
-    get<Bundle | null>('/api/ifc/building', abort.signal).then(result => {
+    getWithProgress<Bundle | null>('/api/ifc/building', abort.signal, setDataLoad).then(result => {
       if (abort.signal.aborted) return
       if (!result) setError('The whole-building bundle has not been prepared yet. Run python -m backend.prepare_ifc_building first.')
       else if (!Array.isArray(result.cells)) setError('The prepared bundle predates the clash matrix. Run python -m backend.prepare_ifc_building again.')
@@ -157,7 +180,7 @@ export function IfcPilot() {
     for (const entry of bundle?.cells ?? []) {
       const id = cellId(entry.a, entry.b)
       const pairs = liveRuns[id]?.pairs ?? recorded[id]
-      if (bundle && pairs) result[id] = cellStats(bundle, entry, pairs)
+      if (pairs) result[id] = { crossings: pairs.length }
     }
     return result
   }, [bundle, liveRuns, recorded])
@@ -166,15 +189,12 @@ export function IfcPilot() {
   const pairs = live?.pairs ?? recorded[active]
   const crossings = useMemo(() => bundle && cell && pairs
     ? crossingsFrom(bundle, cell, pairs.map(pair => ({ pair, confirmed: true }))) : [], [bundle, cell, pairs])
-  const clashCount = useMemo(() => crossings.filter(crossing => crossing.verdict === 'clash').length, [crossings])
-  const scoped = useMemo(() => scope === 'clashes' ? crossings.filter(crossing => crossing.verdict === 'clash') : crossings,
-    [crossings, scope])
   const cellCandidates = candidates[active]
   const candidateCrossings = useMemo(() => bundle && cell && cellCandidates
     ? crossingsFrom(bundle, cell, cellCandidates) : [], [bundle, cell, cellCandidates])
   const confirmedCandidates = useMemo(() => candidateCrossings.filter(crossing => crossing.confirmed), [candidateCrossings])
   // Filter step: every box-overlap candidate. Refine step: only the pairs that really cross.
-  const lensSet = lens === 'crossings' ? scoped : lens === 'directions' ? crossings
+  const lensSet = lens !== 'refine' ? crossings
     : refineStep === 'refined' ? confirmedCandidates : candidateCrossings
   const directional = useMemo(() => lens === 'directions'
     ? lensSet.filter(crossing => matchesDirection(directionCounts[crossing.key], direction)) : lensSet,
@@ -203,8 +223,7 @@ export function IfcPilot() {
       // Filter step: candidates that also have a surface crossing are half orange, half green.
       return { ...base, color: lensColors.candidate, split: crossing.confirmed ? lensColors.confirmed : undefined }
     }
-    return crossing.verdict === 'clash' ? { key: crossing.key, position: crossing.center, color: lensColors.crossing }
-      : { key: crossing.key, position: crossing.center, color: lensColors.designed, faded: true, scale: 0.75 }
+    return { key: crossing.key, position: crossing.center, color: lensColors.crossing }
   }), [shown, lens, directionCounts, direction, refineStep])
   const presentation: Presentation = lens === 'refine' ? refineStep : lens === 'directions'
     ? direction === 'both' ? 'combined' : direction : 'plain'
@@ -215,6 +234,17 @@ export function IfcPilot() {
     [crossings, directionCounts])
   const loadDisciplines = useMemo(() => disciplines.filter(discipline => visible[discipline]), [visible])
   const chunks = bundle?.chunks ?? []
+  const elementCount = useMemo(() => bundle
+    ? disciplines.reduce((sum, discipline) => sum + (bundle.elements[discipline]?.length ?? 0), 0) : 0, [bundle])
+  const { stage, received, total } = dataLoad
+  const dataSteps: LoadStep[] = [{
+    label: 'Building data', state: bundle || stage === 'parse' ? 'done' : 'active',
+    detail: stage === 'connect' ? 'Waiting for the server' : total && stage === 'download' ? megabytes(received) + ' / ' + megabytes(total) : megabytes(received),
+    progress: stage === 'download' && total ? received / total : undefined,
+  }, {
+    label: 'Elements and floors', state: bundle ? 'done' : stage === 'parse' ? 'active' : 'waiting',
+    detail: bundle ? elementCount.toLocaleString('en-US') + ' elements · ' + bundle.floors.length + ' floors' : undefined,
+  }]
   const lastRun = history.at(-1)
 
   // Deselecting never moves the camera or changes the floor section.
@@ -364,8 +394,11 @@ export function IfcPilot() {
 
   return <main className="ifc-pilot">
     <ExplorerHeader />
-    {!bundle || !cell ? <div className="ifc-empty" role="status">{error || 'Loading the Sixty5 building…'}</div> : <div className="ifc-stage">
-      <IfcScene bundleId={bundle.id} chunks={chunks} floors={bundle.floors} floor={floorFilter} opacity={opacity} visible={visible}
+    {error ? <div className="ifc-empty" role="alert">{error}</div> : !bundle || !cell ? <div className="ifc-stage">
+      <IfcLoader title="Loading the Sixty5 building" since={0}
+        steps={[...dataSteps, { label: 'Geometry', state: 'waiting' }, { label: 'Preparing the 3D view', state: 'waiting' }]} />
+    </div> : <div className="ifc-stage">
+      <IfcScene bundleId={bundle.id} dataSteps={dataSteps} chunks={chunks} floors={bundle.floors} floor={floorFilter} opacity={opacity} visible={visible}
         selection={selection} presentation={presentation} directionCell={directionCell} directionPairs={directionPairs}
         loadDisciplines={loadDisciplines} overview={overview}
         activeKey={activeKey} reset={reset} restore={restore} card={card} showStats={showStats}
@@ -381,7 +414,6 @@ export function IfcPilot() {
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
-          scope={scope} onScope={next => { clear(); setKind(null); setScope(next) }} clashes={clashCount} crossings={crossings.length}
           direction={direction} onDirection={next => { clear(); setDirection(next) }}
           measured={measured} measureTotal={crossings.length} directionUnavailable={directionUnavailable}
           refineStep={refineStep} onRefineStep={next => { if (next !== refineStep) { clear(); setRefineStep(next) } }}

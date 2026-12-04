@@ -33,6 +33,7 @@ if (frontend / "assets").is_dir():
 @app.get("/experiments/ifc", include_in_schema=False)
 @app.get("/experiments/shared-bvh", include_in_schema=False)
 @app.get("/experiments/memory", include_in_schema=False)
+@app.get("/experiments/scale", include_in_schema=False)
 def explorer_page():
     index = frontend / "index.html"
     if not index.is_file():
@@ -106,6 +107,27 @@ def memory_experiment(body: MemoryExperimentRequest):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
         try:
             return run_memory(body.workload)
+        finally:
+            runner.lock.release()
+
+    return invoke(perform)
+
+
+class ScaleExperimentRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    pointId: Literal['cubes-10k', 'cubes-50k', 'cubes-100k', 'cubes-200k',
+                     'spheres-1', 'spheres-2', 'spheres-3', 'spheres-4']
+
+
+@app.post('/api/experiments/scale')
+def scale_experiment(body: ScaleExperimentRequest):
+    from .scale_experiment import live
+
+    def perform():
+        if not runner.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            return live(body.pointId)
         finally:
             runner.lock.release()
 

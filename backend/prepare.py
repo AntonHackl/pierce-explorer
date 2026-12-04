@@ -14,6 +14,12 @@ from .runner import ROOT, pierce_executable
 from pierce.scripts.generate_test_cubes import generate_cube_faces, generate_cube_vertices, write_obj_file
 
 
+SMALL_CUBE_SIZE = 2
+# Measured sweep (2, 2.5, 4, 8): 2 estimates the 5,000 pairs exactly. Coarser cells overestimate
+# (2.5, 4) or underestimate (8, half the pairs) on these clustered groups; estimation is <0.4 ms throughout.
+SMALL_GRID_CELL_SIZE = 2
+
+
 def generate_demo_cubes():
     """200 separated groups Ã— (5 A cubes Ã— 5 B cubes) = exactly 5,000 pairs."""
     datasets = {"a": [], "b": []}
@@ -25,7 +31,7 @@ def generate_demo_cubes():
                        "b": (0.6 + 0.021 * member, 0.4 + 0.013 * member, 0.2 + 0.017 * member)}
             for name, offset in offsets.items():
                 center = tuple(origin[d] + offset[d] for d in range(3))
-                datasets[name].append((object_id, generate_cube_vertices(*center, 2), generate_cube_faces()))
+                datasets[name].append((object_id, generate_cube_vertices(*center, SMALL_CUBE_SIZE), generate_cube_faces()))
     return datasets
 
 
@@ -44,10 +50,10 @@ def run_step(command, directory, log_name, *, env=None):
         raise RuntimeError(f'Preparation failed: {error}. See {log}') from error
 
 
-def preprocess(executable, source, target, directory, name):
+def preprocess(executable, source, target, directory, name, *, grid_cell_size):
     run_step([executable, '--dataset', source, '--output-geometry', target,
               '--output-timing', directory / f'{name}-preprocess.json',
-              '--generate-grid', '--grid-cell-size', '2'], directory, f'{name}-preprocess.log')
+              '--generate-grid', '--grid-cell-size', grid_cell_size], directory, f'{name}-preprocess.log')
 
 
 def prepare_small(root, executable):
@@ -57,7 +63,7 @@ def prepare_small(root, executable):
         source = directory / f'{name}.obj'
         write_obj_file(source, cubes)
         pending = directory / f'{name}.pending.pre'
-        preprocess(executable, source, pending, directory, name)
+        preprocess(executable, source, pending, directory, name, grid_cell_size=SMALL_GRID_CELL_SIZE)
         validate_prepared(pending, 1000)
         pending.replace(directory / f'{name}.pre')
     print('Small ready: 1,000 x 1,000 cubes; exactly 5,000 pairs.')
@@ -95,7 +101,8 @@ def prepare_large(root, executable):
               '--output-a', generation / 'a.obj', '--output-b', generation / 'b.obj'], generation, 'generation.log')
     for name in ('a', 'b'):
         print(f'Preprocessing large collection {name.upper()}...', flush=True)
-        preprocess(executable, generation / f'{name}.obj', generation / f'{name}.pre', generation, name)
+        preprocess(executable, generation / f'{name}.obj', generation / f'{name}.pre', generation, name,
+                   grid_cell_size=LARGE_CONFIG['gridCellSize'])
         validate_prepared(generation / f'{name}.pre', 200000)
     revision = subprocess.check_output(['git', '-C', str(root / 'Pierce'), 'rev-parse', 'HEAD'], text=True).strip()
     dirty = bool(subprocess.check_output(['git', '-C', str(root / 'Pierce'), 'status', '--porcelain'], text=True).strip())
@@ -104,7 +111,7 @@ def prepare_large(root, executable):
         file = generation / name
         files[name] = {'path': file.relative_to(base).as_posix(), 'sizeBytes': file.stat().st_size, 'sha256': digest(file)}
     manifest = {'config': LARGE_CONFIG, 'provenance': provenance, 'engineRevision': revision,
-                'engineDirty': dirty, 'files': files, 'preprocessing': {'generateGrid': True, 'gridCellSize': 2}}
+                'engineDirty': dirty, 'files': files, 'preprocessing': {'generateGrid': True, 'gridCellSize': LARGE_CONFIG['gridCellSize']}}
     text = json.dumps(manifest, indent=2)
     (generation / 'manifest.json').write_text(text, encoding='utf-8')
     pending = base / ('current-' + uuid.uuid4().hex + '.json')

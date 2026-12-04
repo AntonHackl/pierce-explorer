@@ -10,7 +10,9 @@ LARGE_CONFIG = {
     'countA': 200000, 'countB': 200000, 'minSize': 1, 'maxSize': 2,
     'targetSelectivity': 0.000025, 'seed': 42, 'streamingThreshold': 0,
     'reservoirSize': 100000, 'verifySamples': 100000,
-    'gridCellSize': 2,
+    # Measured sweep (2-8): estimation drops from 32.5 ms at 2 to 1.7 ms at 5. 5 keeps half the hash
+    # contention of 8 (5.5% vs 10.5%) and more headroom against underestimates, for ~3 ms more per query.
+    'gridCellSize': 5,
 }
 CATALOG = {
     'small': {'workloadId': 'small', 'name': 'Small · fixed cubes', 'countA': 1000, 'countB': 1000,

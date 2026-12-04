@@ -24,6 +24,9 @@ ORDER = tuple(CLASSES)
 # Architecture repeats the building fabric that structure owns; their contacts are duplicates, not clashes.
 SKIPPED = {frozenset(("structure", "architecture"))}
 CELLS = tuple((a, b) for i, a in enumerate(ORDER) for b in ORDER[i + 1:] if frozenset((a, b)) not in SKIPPED)
+# One estimator cell size for all disciplines: the estimator matches grid cells across both sides of a join.
+# Kept at the size the published bundle was prepared with; changing it requires preparing the bundle again.
+GRID_CELL_SIZE = 2
 
 
 def cell_file(a, b):
@@ -151,7 +154,8 @@ def prepare(paths):
             side_bounds[discipline] = [np.min([item["bounds"][0] for item in items], axis=0),
                                        np.max([item["bounds"][1] for item in items], axis=0)]
             output = directory / f"{discipline}.pre"
-            preprocess(pre, directory / f"{discipline}.obj", output, directory, discipline)
+            preprocess(pre, directory / f"{discipline}.obj", output, directory, discipline,
+                       grid_cell_size=GRID_CELL_SIZE)
             verify_object_mapping(output, meshes)
             print(f"Prepared {discipline}: {len(items)} elements, {len(exclusions[discipline])} excluded", flush=True)
         check_alignment(storey_groups, side_bounds)
