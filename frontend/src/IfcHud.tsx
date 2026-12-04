@@ -3,9 +3,9 @@ import type React from 'react'
 import type { ReactNode } from 'react'
 import type { DirectionCounts } from './ifcCrossing'
 import { directionColors } from './ifcCrossing'
-import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, RefineStep, Scope } from './ifcModel'
+import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, Point, RefineStep, Scope } from './ifcModel'
 import { cellId, floorLabel, floorShort, labels, layerColors, verdictLabels } from './ifcModel'
-import { ms, totals } from './IfcLive'
+import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { MemoryStrip } from './IfcMemory'
 import type { Measurement, MemoryJob } from './IfcMemory'
@@ -50,13 +50,16 @@ export type CellStats = { crossings: number; clashes: number }
 
 /** The clash matrix: one cell per discipline pair, showing clashes and all crossings; clicking a cell inspects it. */
 export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun, memory, memoryJob, memoryOpen,
-  onSelect, onRun, onLog, onMemory }: {
+  onSelect, onRun, onRunJoin, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; active: CellId
-  busy: boolean; error: string; lastRun?: MatrixRun
+  busy: false | 'join' | 'matrix' | 'unload'; error: string; lastRun?: MatrixRun
   memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
-  onSelect: (cell: CellId) => void; onRun: () => void; onLog: () => void; onMemory: () => void
+  onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
   const [hovered, setHovered] = useState<[Discipline, Discipline]>()
+  const activeCell = bundle.cells.find(cell => cellId(cell.a, cell.b) === active) ?? bundle.cells[0]
+  const activePair: [Discipline, Discipline] = [activeCell.a, activeCell.b]
+  const activeRun = live[active]
   const measuring = Boolean(memoryJob?.running)
   const order = bundle.disciplines
   const cells = new Map(bundle.cells.map(cell => [cellId(cell.a, cell.b), cell]))
@@ -92,15 +95,23 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
     </table>
     <p className="ifc-muted ifc-matrix-legend">Clashes of all surface crossings per discipline pair. The difference is built in by design, such as conduit cast into a floor. Hover a cell for its query time.</p>
     <div className="ifc-query-result">
-      <button className="ifc-result-chip" onClick={onLog} title="Open the run log">
-        {busy ? <span className="ifc-pulse">Running the matrix on the GPU…</span> : lastRun
-          ? <><strong>{bundle.cells.length}</strong> joins<span className="ifc-chip-meta">live · {ms(totals(lastRun).query)}</span></>
-          : <span>Recorded run</span>}
+      <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
+        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Running ' + cellName(...activePair) + ' on the GPU…'
+          : busy === 'matrix' ? 'Running the matrix on the GPU…' : 'Unloading from the GPU…'}</span>
+          : activeRun ? <><strong>{activeRun.resultCount.toLocaleString()}</strong> crossing pairs
+            <span className="ifc-chip-meta">{cellName(...activePair)} · live · {ms(activeRun.queryExecutionMs)}</span></>
+          : <><span>{cellName(...activePair)}</span><span className="ifc-chip-meta">recorded run{lastRun ? ' · run log' : ''}</span></>}
       </button>
-      <button className="ifc-run" disabled={busy || measuring} onClick={onRun}
-        title={measuring ? 'Wait for the memory measurement to finish' : undefined}>
-        <Icon path={icons.play} />{lastRun ? 'Run again' : 'Run matrix on GPU'}
-      </button>
+      <div className="ifc-run-actions">
+        <button className="ifc-run" disabled={Boolean(busy) || measuring} onClick={onRunJoin}
+          title={measuring ? 'Wait for the memory measurement to finish' : 'Run only ' + cellName(...activePair) + ' and show its details'}>
+          <Icon path={icons.play} />Run join
+        </button>
+        <button className="ifc-run-all" disabled={Boolean(busy) || measuring} onClick={onRun}
+          title={measuring ? 'Wait for the memory measurement to finish' : 'Run all ' + bundle.cells.length + ' joins in turn'}>
+          Run all {bundle.cells.length}
+        </button>
+      </div>
     </div>
     {error && <p className="ifc-error" role="alert">{error}</p>}
     <MemoryStrip measurement={memory} job={memoryJob} highlight={hovered} onOpen={onMemory} open={memoryOpen} />
@@ -252,6 +263,15 @@ function DirectionSplit({ counts, cell: [a, b] }: { counts?: DirectionCounts | n
   </div>
 }
 
+function length(metres: number) {
+  return metres >= 1 ? metres.toFixed(2) + ' m' : (metres * 100).toFixed(1) + ' cm'
+}
+
+/** Extent of the region two axis-aligned boxes share, per axis (x × y × z). */
+function overlapSize([aLow, aHigh]: [Point, Point], [bLow, bHigh]: [Point, Point]) {
+  return [0, 1, 2].map(k => length(Math.max(0, Math.min(aHigh[k], bHigh[k]) - Math.max(aLow[k], bLow[k])))).join(' × ')
+}
+
 export function InspectCard({ crossing, lens, refineStep, counts, contacts, floors, contactFloors, zoomed, onZoom, onClose }: {
   crossing?: Crossing; lens: Lens; refineStep: RefineStep
   counts?: DirectionCounts | null; contacts: number | null; floors: Floor[]; contactFloors: number[]; zoomed: boolean; onZoom: () => void; onClose: () => void
@@ -267,6 +287,7 @@ export function InspectCard({ crossing, lens, refineStep, counts, contacts, floo
       : shown.length ? floorLabel(floors[shown[0]]) : 'Outside the storey sections'
     if (lens === 'refine' && refineStep === 'candidates') {
       body = <><p className="ifc-verdict" data-kind="candidate">Bounding boxes overlap</p>
+        <p className="ifc-card-metric">Overlap <strong>{overlapSize(crossing.a.bounds, crossing.b.bounds)}</strong></p>
         <p className="ifc-muted">{crossing.confirmed ? 'The surfaces also cross, so this pair survives refinement.'
           : 'The surfaces never touch, so refinement drops this pair.'}</p></>
     } else if (lens === 'refine') {

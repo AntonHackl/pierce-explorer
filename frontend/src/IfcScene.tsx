@@ -195,6 +195,59 @@ function overviewBoxes(items: OverviewItem[], opacity: number) {
   return lines
 }
 
+const candidateOrange = 0xffb24c
+const axes = ['x', 'y', 'z'] as const
+
+/**
+ * The region two bounding boxes share: translucent faces plus bright edges. Each face lies on a face of
+ * one of the two boxes and takes that box's colour; faces both boxes share stay orange.
+ */
+function overlapVolume(overlap: THREE.Box3, first: THREE.Box3, second: THREE.Box3, firstColor: number, secondColor: number) {
+  const corner = (i: number) => new THREE.Vector3(
+    i & 1 ? overlap.max.x : overlap.min.x, i & 2 ? overlap.max.y : overlap.min.y, i & 4 ? overlap.max.z : overlap.min.z)
+  const positions: number[] = []
+  const colors: number[] = []
+  const color = new THREE.Color()
+  for (let k = 0; k < 3; k++) {
+    const axis = axes[k]
+    const [u, v] = [1 << ((k + 1) % 3), 1 << ((k + 2) % 3)]
+    for (const side of [0, 1]) {
+      const from = side
+        ? Math.sign(second.max[axis] - first.max[axis])
+        : Math.sign(first.min[axis] - second.min[axis])
+      color.setHex(from > 0 ? firstColor : from < 0 ? secondColor : candidateOrange)
+      const base = side << k
+      const quad = [base, base | u, base | u | v, base | v].map(corner)
+      for (const index of [0, 1, 2, 0, 2, 3]) {
+        positions.push(quad[index].x, quad[index].y, quad[index].z)
+        colors.push(color.r, color.g, color.b)
+      }
+    }
+  }
+  const faces = new THREE.BufferGeometry()
+  faces.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  faces.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  const fill = new THREE.Mesh(faces, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false,
+  }))
+  fill.renderOrder = 2
+  const points = boxEdges.flatMap(([a, b]) => [corner(a), corner(b)])
+  const edges = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({
+    color: candidateOrange, transparent: true, depthTest: false, depthWrite: false,
+  }))
+  edges.renderOrder = 3
+  return [fill, edges]
+}
+
+/** Outline of a whole bounding box, faded so the overlap stays the focus. */
+function faintBox(bounds: THREE.Box3, color: number) {
+  const helper = new THREE.Box3Helper(bounds, color)
+  const material = helper.material as THREE.LineBasicMaterial
+  material.transparent = true
+  material.opacity = 0.4
+  return helper
+}
+
 function elementGeometry({ mesh, range }: ElementSource) {
   const indices = mesh.geometry.index!.array
   const positions = mesh.geometry.getAttribute('position').array
@@ -530,8 +583,10 @@ export function IfcScene(props: Props) {
         const elementBounds = box(element)
         selectionBounds.union(elementBounds)
         overlapBounds = overlapBounds ? overlapBounds.intersect(elementBounds) : elementBounds.clone()
-        if (next.visible[discipline] && (boxesOnly || next.selection.rejected)) {
-          const helper = new THREE.Box3Helper(box(element), boxesOnly || refinement ? 0xffb24c : selectedPalette[discipline])
+        if (next.visible[discipline] && boxesOnly) {
+          overlay.add(faintBox(box(element), palette[discipline]))
+        } else if (next.visible[discipline] && next.selection.rejected) {
+          const helper = new THREE.Box3Helper(box(element), refinement ? candidateOrange : selectedPalette[discipline])
           if (refinement && next.selection.rejected && !Array.isArray(helper.material)) {
             helper.material.transparent = true
             helper.material.opacity = 0.45
@@ -539,14 +594,20 @@ export function IfcScene(props: Props) {
           overlay.add(helper)
         }
         const source = elementChunks.get(discipline + ':' + element.id)
-        if (source && !boxesOnly) {
+        if (source) {
           selectedSources.push(source)
           const highlight = highlights[discipline]
-          highlight.color.setHex(showDirections || refinement ? palette[discipline] : selectedPalette[discipline])
+          // Candidate and refine steps keep discipline colours so the meshes stay distinct from the orange boxes.
+          highlight.color.setHex(showDirections || refinement || boxesOnly ? palette[discipline] : selectedPalette[discipline])
           setMaterialOpacity(highlight, next.opacity[discipline])
           highlightRange(source, materials[discipline], highlight)
           highlightedChunks.set(source.mesh, materials[discipline])
         }
+      }
+      if (boxesOnly && overlapBounds && !overlapBounds.isEmpty() &&
+        next.selection.elements.every(([discipline]) => next.visible[discipline])) {
+        const [[firstDiscipline, first], [secondDiscipline, second]] = next.selection.elements
+        overlay.add(...overlapVolume(overlapBounds, box(first), box(second), palette[firstDiscipline], palette[secondDiscipline]))
       }
       let contacts: Contact[] = []
       const activeFloor = next.floor

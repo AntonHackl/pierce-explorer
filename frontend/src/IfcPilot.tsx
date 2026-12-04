@@ -2,7 +2,7 @@ import { ExplorerHeader } from './ExplorerHeader'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IfcScene } from './IfcScene'
 import type { Presentation } from './IfcScene'
-import { RunLog, runMatrix, unloadLive } from './IfcLive'
+import { RunLog, runJoin, runMatrix, unloadLive } from './IfcLive'
 import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { directionColors } from './ifcCrossing'
@@ -88,7 +88,7 @@ export function IfcPilot() {
   const [active, setActive] = useState<CellId>(preferredCell)
   const [liveRuns, setLiveRuns] = useState<Partial<Record<CellId, LiveRun>>>({})
   const [history, setHistory] = useState<MatrixRun[]>([])
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<false | 'join' | 'matrix' | 'unload'>(false)
   const [liveError, setLiveError] = useState('')
   const [lens, setLens] = useState<Lens>('crossings')
   const [scope, setScope] = useState<Scope>('clashes')
@@ -307,7 +307,7 @@ export function IfcPilot() {
 
   async function run() {
     if (!bundle) return
-    setBusy(true)
+    setBusy('matrix')
     setLiveError('')
     try {
       const { runs, summary } = await runMatrix(bundle.id)
@@ -322,8 +322,27 @@ export function IfcPilot() {
     }
   }
 
+  // One cell on its own: its result replaces only that cell, and the run log opens on its details.
+  async function runOne() {
+    if (!bundle || !cell) return
+    setBusy('join')
+    setLiveError('')
+    try {
+      const { run, summary } = await runJoin(bundle.id, cell.a, cell.b)
+      setHistory(previous => [...previous, summary])
+      setLiveRuns(previous => ({ ...previous, [cellId(run.a, run.b)]: run }))
+      clear()
+      setKind(null)
+      setDrawer('log')
+    } catch (error) {
+      setLiveError((error as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function unload() {
-    setBusy(true)
+    setBusy('unload')
     setLiveError('')
     try {
       await unloadLive()
@@ -359,7 +378,7 @@ export function IfcPilot() {
       <div className="ifc-hud-column">
         <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} active={active} busy={busy} error={liveError} lastRun={lastRun}
           memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
-          onSelect={changeCell} onRun={() => void run()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
+          onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
           scope={scope} onScope={next => { clear(); setKind(null); setScope(next) }} clashes={clashCount} crossings={crossings.length}
@@ -373,9 +392,10 @@ export function IfcPilot() {
         contacts={contactFloors} onChoose={chooseFloor} />}
       {drawer && <Drawer title={drawer === 'log' ? 'Run log' : drawer === 'info' ? 'About this data' : drawer === 'memory' ? 'GPU memory' : 'Results'}
         onClose={() => setDrawer(null)}>
-        {drawer === 'log' && <RunLog history={history} busy={busy} onUnload={() => void unload()} />}
+        {drawer === 'log' && <RunLog history={history} busy={Boolean(busy)} active={active} onSelect={changeCell}
+          onUnload={() => void unload()} />}
         {drawer === 'memory' && <MemoryPanel measurement={memory.measurement} source={memory.source} bundleId={bundle.id}
-          job={memory.job} error={memory.error} busy={busy}
+          job={memory.job} error={memory.error} busy={Boolean(busy)}
           onMeasure={() => void memory.measure()} />}
         {drawer === 'info' && <InfoPanel bundle={bundle} showStats={showStats} onStats={setShowStats} />}
         {drawer === 'list' && <CrossingList crossings={shown} kinds={kinds} kind={kind} activeKey={activeKey} floors={bundle.floors}
