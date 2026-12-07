@@ -3,10 +3,10 @@ import type { ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
-import { disciplines, inSection, labels, layerColors, sectionBias } from './ifcModel'
+import { directionColor, disciplines, inSection, labels, layerColors, sectionBias, signalColors } from './ifcModel'
 import { IfcLoader, megabytes } from './IfcLoader'
 import type { LoadStep } from './IfcLoader'
-import { countDirections, directionColors, findDirectionalContacts } from './ifcCrossing'
+import { countDirections, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
 
 type ChunkMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>
@@ -50,33 +50,37 @@ type Props = {
 }
 
 const background = 0x111d27
-const palette: Record<Discipline, number> = {
-  structure: 0x889ab1, architecture: 0xc9a77c, ventilation: 0x38b9ad, plumbing: 0x5aa6f2, electrical: 0x8f93f5,
-}
-const selectedPalette: Record<Discipline, number> = {
-  structure: 0xffac4b, architecture: 0xffd59a, ventilation: 0xfff07e, plumbing: 0xa8f0ff, electrical: 0xdac5ff,
-}
+const hex = (color: string) => new THREE.Color(color).getHex()
+/** A lighter version of a colour: selected elements and direction edges keep their discipline's hue. */
+const tint = (color: number, amount: number) => new THREE.Color(color).lerp(new THREE.Color(0xffffff), amount).getHex()
+const palette = Object.fromEntries(disciplines.map(discipline => [discipline, hex(layerColors[discipline])])) as Record<Discipline, number>
+const selectedPalette = Object.fromEntries(disciplines.map(discipline => [discipline, tint(palette[discipline], 0.45)])) as Record<Discipline, number>
+const crossingColor = hex(signalColors.crossing)
+const candidateColor = hex(signalColors.candidate)
+/** Direction marks are drawn on their own discipline's mesh, so they use a much lighter tint of it. */
+const edgeColor = (cell: [Discipline, Discipline], direction: Direction) => tint(hex(directionColor(cell, direction)), 0.6)
 
 function crossingMarkers(points: THREE.Vector3[]) {
   const geometry = new THREE.BufferGeometry().setFromPoints(points)
   const markers = new THREE.Points(geometry, new THREE.PointsMaterial({
-    color: 0x49f6bc, size: 7, sizeAttenuation: false, depthTest: false, depthWrite: false,
+    color: crossingColor, size: 7, sizeAttenuation: false, depthTest: false, depthWrite: false,
     transparent: true,
   }))
   markers.renderOrder = 3
   return markers
 }
 
-function directionMarkers(contacts: Contact[], direction: Direction | undefined, pixelRatio: number) {
+function directionMarkers(contacts: Contact[], direction: Direction | undefined, cell: [Discipline, Discipline], pixelRatio: number) {
   const geometry = new THREE.BufferGeometry().setFromPoints(contacts.map(({ point }) => point))
   geometry.setAttribute('direction', new THREE.Float32BufferAttribute(contacts.map(contact =>
     direction === 'forward' ? 1 : direction === 'reverse' ? 2 :
       Number(Boolean(contact.forward)) + 2 * Number(Boolean(contact.reverse))), 1))
   const markers = new THREE.Points(geometry, new THREE.ShaderMaterial({
     uniforms: {
-      size: { value: 6 * pixelRatio },
-      forward: { value: new THREE.Color(directionColors.forward) },
-      reverse: { value: new THREE.Color(directionColors.reverse) },
+      size: { value: 8 * pixelRatio },
+      forward: { value: new THREE.Color(edgeColor(cell, 'forward')) },
+      reverse: { value: new THREE.Color(edgeColor(cell, 'reverse')) },
+      ring: { value: new THREE.Color(background) },
     },
     vertexShader: `
       attribute float direction;
@@ -90,13 +94,16 @@ function directionMarkers(contacts: Contact[], direction: Direction | undefined,
     fragmentShader: `
       uniform vec3 forward;
       uniform vec3 reverse;
+      uniform vec3 ring;
       varying float pass;
       void main() {
         float radius = length(gl_PointCoord - 0.5);
         if (radius > 0.5) discard;
-        bool blue = pass < 1.5 || (pass > 2.5 && gl_PointCoord.x < 0.5);
+        bool first = pass < 1.5 || (pass > 2.5 && gl_PointCoord.x < 0.5);
         float alpha = 1.0 - smoothstep(0.43, 0.5, radius);
-        gl_FragColor = vec4(blue ? forward : reverse, alpha);
+        // A dark ring separates the dot from the mesh it sits on, which has the same hue.
+        vec3 fill = first ? forward : reverse;
+        gl_FragColor = vec4(radius > 0.34 ? ring : fill, alpha);
         #include <colorspace_fragment>
       }`,
     depthTest: false,
@@ -107,11 +114,11 @@ function directionMarkers(contacts: Contact[], direction: Direction | undefined,
   return markers
 }
 
-function directionEdgeLines(contacts: Contact[], direction: Direction) {
+function directionEdgeLines(contacts: Contact[], direction: Direction, cell: [Discipline, Discipline]) {
   const edges = new Set(contacts.flatMap(contact => [...(contact[direction] ?? [])]))
   const geometry = new THREE.BufferGeometry().setFromPoints([...edges].flat())
   const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
-    color: directionColors[direction], depthTest: false, depthWrite: false, transparent: true,
+    color: edgeColor(cell, direction), depthTest: false, depthWrite: false, transparent: true,
   }))
   lines.renderOrder = 3
   return lines
@@ -205,7 +212,6 @@ function overviewBoxes(items: OverviewItem[], opacity: number) {
   return lines
 }
 
-const candidateOrange = 0xffb24c
 const axes = ['x', 'y', 'z'] as const
 
 /**
@@ -225,7 +231,7 @@ function overlapVolume(overlap: THREE.Box3, first: THREE.Box3, second: THREE.Box
       const from = side
         ? Math.sign(second.max[axis] - first.max[axis])
         : Math.sign(first.min[axis] - second.min[axis])
-      color.setHex(from > 0 ? firstColor : from < 0 ? secondColor : candidateOrange)
+      color.setHex(from > 0 ? firstColor : from < 0 ? secondColor : candidateColor)
       const base = side << k
       const quad = [base, base | u, base | u | v, base | v].map(corner)
       for (const index of [0, 1, 2, 0, 2, 3]) {
@@ -243,7 +249,7 @@ function overlapVolume(overlap: THREE.Box3, first: THREE.Box3, second: THREE.Box
   fill.renderOrder = 2
   const points = boxEdges.flatMap(([a, b]) => [corner(a), corner(b)])
   const edges = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({
-    color: candidateOrange, transparent: true, depthTest: false, depthWrite: false,
+    color: candidateColor, transparent: true, depthTest: false, depthWrite: false,
   }))
   edges.renderOrder = 3
   return [fill, edges]
@@ -596,7 +602,7 @@ export function IfcScene(props: Props) {
         if (next.visible[discipline] && boxesOnly) {
           overlay.add(faintBox(box(element), palette[discipline]))
         } else if (next.visible[discipline] && next.selection.rejected) {
-          const helper = new THREE.Box3Helper(box(element), refinement ? candidateOrange : selectedPalette[discipline])
+          const helper = new THREE.Box3Helper(box(element), refinement ? candidateColor : selectedPalette[discipline])
           if (refinement && next.selection.rejected && !Array.isArray(helper.material)) {
             helper.material.transparent = true
             helper.material.opacity = 0.45
@@ -665,8 +671,12 @@ export function IfcScene(props: Props) {
       const markers = direction ? visibleContacts.filter(contact => contact[direction]) : visibleContacts
       const visiblePoints = visibleContacts.map(({ point }) => point)
       if (markers.length && showMarkers) {
-        overlay.add(showDirections ? directionMarkers(markers, direction, renderer.getPixelRatio()) : crossingMarkers(visiblePoints))
-        if (direction) overlay.add(directionEdgeLines(markers, direction))
+        const cell = next.selection.elements.map(([discipline]) => discipline) as [Discipline, Discipline]
+        overlay.add(showDirections ? directionMarkers(markers, direction, cell, renderer.getPixelRatio()) : crossingMarkers(visiblePoints))
+        // "Both" draws each side's piercing edges in that side's colour.
+        if (showDirections) for (const side of direction ? [direction] : ['forward', 'reverse'] as const) {
+          overlay.add(directionEdgeLines(markers, side, cell))
+        }
       }
       next.onContacts(crossingSelected && showMarkers && selectedSources.length === 2 ? markers.length : null)
 

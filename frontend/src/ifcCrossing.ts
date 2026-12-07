@@ -8,7 +8,6 @@ export const directionLabels = {
   forward: 'Structure edges → Ventilation faces',
   reverse: 'Ventilation edges → Structure faces',
 }
-export const directionColors = { forward: '#479dff', reverse: '#ff9838' }
 type Edge = [Vector3, Vector3]
 export type Contact = { point: Vector3 } & Partial<Record<Direction, Set<Edge>>>
 

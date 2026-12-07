@@ -133,6 +133,23 @@ export function MemoryStrip({ measurement, job, highlight, onOpen, open }: {
   </button>
 }
 
+/**
+ * Under the clash matrix: the resident GPU size of each discipline's dataset (mesh, edges, BVH).
+ * Hovering a matrix cell (`highlight`) dims the datasets that join does not use.
+ */
+export function DatasetSizes({ measurement, highlight }: { measurement: Measurement; highlight?: [Discipline, Discipline] }) {
+  const datasets = inMatrixOrder(measurement.shared.datasets)
+  const largest = Math.max(...datasets.map(d => d.allocatedBytes))
+  return <ul className="ifc-dataset-sizes" aria-label="GPU memory per dataset">
+    {datasets.map(d => <li key={d.discipline} data-dim={highlight && !highlight.includes(d.discipline) ? 'true' : undefined}
+      title={labels[d.discipline] + ' dataset on the GPU · ' + exact(d.allocatedBytes)}>
+      <span className="ifc-memory-name"><i style={{ background: layerColors[d.discipline] }} />{labels[d.discipline]}</span>
+      <span className="ifc-dataset-track"><i style={{ width: 100 * d.allocatedBytes / largest + '%', background: layerColors[d.discipline] }} /></span>
+      <span className="ifc-memory-value">{bytes(d.allocatedBytes)}</span>
+    </li>)}
+  </ul>
+}
+
 function ComponentBar({ dataset, scale }: { dataset: DatasetMemory; scale: number }) {
   return <div className="ifc-memory-stack" style={{ width: 100 * dataset.allocatedBytes / scale + '%' }}>
     {components.map(component => <span key={component.key} style={{ flex: component.size(dataset), background: component.color }}

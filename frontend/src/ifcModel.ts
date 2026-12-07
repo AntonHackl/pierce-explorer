@@ -36,9 +36,17 @@ export const cellId = (a: Discipline, b: Discipline): CellId => `${a}-${b}`
 export const labels: Record<Discipline, string> = {
   structure: 'Structure', architecture: 'Architecture', ventilation: 'Ventilation', plumbing: 'Plumbing', electrical: 'Electrical',
 }
+// Colours come from a search that maximised the smallest CIEDE2000 distance between any two colours shown
+// together, for normal vision and simulated deuteranopia/protanopia. Disciplines are muted mid tones; the
+// signal colours are reserved and never used for a discipline. Directions reuse the piercing discipline's colour.
 export const layerColors: Record<Discipline, string> = {
-  structure: '#889ab1', architecture: '#c9a77c', ventilation: '#38b9ad', plumbing: '#5aa6f2', electrical: '#8f93f5',
+  structure: '#a59696', architecture: '#a57869', ventilation: '#78c378', plumbing: '#2d78d2', electrical: '#a58700',
 }
+/** Crossing: a real surface crossing, in every lens. Candidate: bounding boxes overlap. Pending: not measured yet. */
+export const signalColors = { crossing: '#d296ff', candidate: '#f0e10f', pending: '#5a6969' }
+/** Edges of the first discipline of a cell pierce the second one going forward, and the reverse. */
+export const directionColor = (cell: readonly [Discipline, Discipline], direction: 'forward' | 'reverse') =>
+  layerColors[direction === 'forward' ? cell[0] : cell[1]]
 
 // Storey bounds coincide exactly with slab faces (up to float32 rounding of the mesh). Shifting every
 // section down by a few millimetres makes clipping, contact filtering and floor assignment agree: a slab top

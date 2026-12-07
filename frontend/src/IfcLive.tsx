@@ -10,7 +10,7 @@ export type LiveMetrics = {
   hashTableBytes: number; resultBufferBytes: number; backendMs: number
 }
 export type LiveRun = LiveMetrics & { pairs: Pair[] }
-/** One click of "Run matrix" (every cell, in matrix order) or "Run join" (one cell), plus the browser-measured request time. */
+/** One click of "Run matrix" (every cell, in matrix order) or "Run this join" (one cell), plus the browser-measured request time. */
 export type MatrixRun = { kind: 'matrix' | 'join'; cells: LiveMetrics[]; wallMs: number }
 
 async function post<T>(path: string): Promise<T> {
@@ -122,7 +122,7 @@ export function RunLog({ history, busy, active, onSelect, onUnload }: {
     <p className="ifc-drawer-lead">A join runs one cell of the matrix on the GPU worker against the full building; a matrix run
       does every cell in turn. The five datasets and their BVHs stay resident and are shared between cells, so repeats skip loading.</p>
     {latest ? <JoinDetail {...latest} runs={activeRuns.map(run => run.cell.queryExecutionMs)} />
-      : <p className="ifc-muted">This join has not run live yet. Use “Run join” in the matrix panel.</p>}
+      : <p className="ifc-muted">This join has not run live yet. Use “Run this join” in the matrix panel.</p>}
     <h3 className="ifc-log-heading">Whole matrix</h3>
     {last && sums ? <dl className="ifc-facts">
       <div><dt>Native query, all cells</dt><dd>{ms(sums.query)}</dd></div>

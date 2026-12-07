@@ -2,15 +2,14 @@ import { useState } from 'react'
 import type React from 'react'
 import type { ReactNode } from 'react'
 import type { DirectionCounts } from './ifcCrossing'
-import { directionColors } from './ifcCrossing'
 import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, Point, RefineStep } from './ifcModel'
-import { cellId, floorLabel, floorShort, labels, layerColors } from './ifcModel'
+import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, signalColors } from './ifcModel'
 import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
-import { MemoryStrip } from './IfcMemory'
+import { DatasetSizes, MemoryStrip } from './IfcMemory'
 import type { Measurement, MemoryJob } from './IfcMemory'
 
-export const lensColors = { crossing: '#49f6bc', candidate: '#ffb24c', confirmed: '#2fd39a', pending: '#5d707c' }
+export const lensColors = { crossing: signalColors.crossing, candidate: signalColors.candidate, confirmed: signalColors.crossing, pending: signalColors.pending }
 
 function Icon({ path, label }: { path: string; label?: string }) {
   return <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden={label ? undefined : true} role={label ? 'img' : undefined}
@@ -93,7 +92,7 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
         })}
       </tr>)}</tbody>
     </table>
-    <p className="ifc-muted ifc-matrix-legend">Surface crossings per discipline pair and the GPU query time of that join. The models don't say which crossings are intended, so every crossing is counted. Run the matrix to time every join.</p>
+    <DatasetSizes measurement={memory} highlight={hovered} />
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
         {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Running ' + cellName(...activePair) + ' on the GPU…'
@@ -103,13 +102,13 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
           : <><span>{cellName(...activePair)}</span><span className="ifc-chip-meta">recorded run{lastRun ? ' · run log' : ''}</span></>}
       </button>
       <div className="ifc-run-actions">
-        <button className="ifc-run" disabled={Boolean(busy) || measuring} onClick={onRunJoin}
-          title={measuring ? 'Wait for the memory measurement to finish' : 'Run only ' + cellName(...activePair) + ' and show its details'}>
-          <Icon path={icons.play} />Run join
-        </button>
-        <button className="ifc-run-all" disabled={Boolean(busy) || measuring} onClick={onRun}
+        <button className="ifc-run" disabled={Boolean(busy) || measuring} onClick={onRun}
           title={measuring ? 'Wait for the memory measurement to finish' : 'Run all ' + bundle.cells.length + ' joins in turn'}>
-          Run all {bundle.cells.length}
+          <Icon path={icons.play} />Run all {bundle.cells.length} joins
+        </button>
+        <button className="ifc-run-one" disabled={Boolean(busy) || measuring} onClick={onRunJoin}
+          title={measuring ? 'Wait for the memory measurement to finish' : 'Run only ' + cellName(...activePair) + ' and show its details'}>
+          Run this join
         </button>
       </div>
     </div>
@@ -152,8 +151,8 @@ export function LensBar({ lens, cell, onLens, direction, onDirection, measured, 
       <p className="ifc-lens-copy">Which mesh pierces which? Pierce shoots each mesh's edges against the other's faces.</p>
       <Segmented label="Direction" value={direction} onChange={onDirection} options={[
         { value: 'both', label: 'Both' },
-        { value: 'forward', label: <><i style={{ background: directionColors.forward }} />{labels[a]} edges</>, title: labels[a] + ' edges through ' + labels[b].toLowerCase() + ' faces' },
-        { value: 'reverse', label: <><i style={{ background: directionColors.reverse }} />{labels[b]} edges</>, title: labels[b] + ' edges through ' + labels[a].toLowerCase() + ' faces' },
+        { value: 'forward', label: <><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges</>, title: labels[a] + ' edges through ' + labels[b].toLowerCase() + ' faces' },
+        { value: 'reverse', label: <><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges</>, title: labels[b] + ' edges through ' + labels[a].toLowerCase() + ' faces' },
       ]} />
       {directionUnavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
         : measured < measureTotal && <div className="ifc-progress" role="status">
@@ -245,13 +244,13 @@ function DirectionSplit({ counts, cell: [a, b] }: { counts?: DirectionCounts | n
   const total = counts.forward + counts.reverse
   return <div className="ifc-split">
     <div className="ifc-split-bar" aria-hidden="true">
-      <span style={{ flex: counts.forward, background: directionColors.forward }} />
-      <span style={{ flex: counts.reverse, background: directionColors.reverse }} />
+      <span style={{ flex: counts.forward, background: directionColor([a, b], 'forward') }} />
+      <span style={{ flex: counts.reverse, background: directionColor([a, b], 'reverse') }} />
       {!total && <span style={{ flex: 1 }} />}
     </div>
     <dl>
-      <div><dt><i style={{ background: directionColors.forward }} />{labels[a]} edges through {labels[b].toLowerCase()}</dt><dd>{counts.forward}</dd></div>
-      <div><dt><i style={{ background: directionColors.reverse }} />{labels[b]} edges through {labels[a].toLowerCase()}</dt><dd>{counts.reverse}</dd></div>
+      <div><dt><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges through {labels[b].toLowerCase()}</dt><dd>{counts.forward}</dd></div>
+      <div><dt><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges through {labels[a].toLowerCase()}</dt><dd>{counts.reverse}</dd></div>
     </dl>
   </div>
 }
@@ -328,7 +327,7 @@ export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, 
             <small>{crossing.floor === null ? '–' : floorLabel(floors[crossing.floor])}</small>
             {lens === 'directions' && direction && <i className="ifc-badge" style={{
               background: direction.forward + direction.reverse
-                ? `linear-gradient(to right, ${directionColors.forward} ${100 * direction.forward / (direction.forward + direction.reverse)}%, ${directionColors.reverse} 0)`
+                ? `linear-gradient(to right, ${directionColor(crossing.disciplines, 'forward')} ${100 * direction.forward / (direction.forward + direction.reverse)}%, ${directionColor(crossing.disciplines, 'reverse')} 0)`
                 : lensColors.pending,
             }} />}
             {lens === 'refine' && <i className="ifc-badge" style={{ background: crossing.confirmed ? lensColors.confirmed : lensColors.candidate }}

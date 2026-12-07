@@ -7,12 +7,11 @@ import { IfcLoader, megabytes } from './IfcLoader'
 import type { LoadStep } from './IfcLoader'
 import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun } from './IfcLive'
-import { directionColors } from './ifcCrossing'
 import type { DirectionCounts } from './ifcCrossing'
 import { CrossingList, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
 import type { Bundle, Cell, CellId, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, RefineStep, Selection } from './ifcModel'
-import { cellId, disciplines, makeCrossing, matchesDirection } from './ifcModel'
+import { cellId, directionColor, disciplines, makeCrossing, matchesDirection } from './ifcModel'
 import './ifc.css'
 
 type Candidate = { pair: Pair; confirmed: boolean }
@@ -89,10 +88,10 @@ function crossingsFrom(bundle: Bundle, cell: Cell, entries: Candidate[]) {
 function directionItem(crossing: Crossing, counts: DirectionCounts | null | undefined, filter: DirectionFilter): OverviewItem {
   const base = { key: crossing.key, position: crossing.center }
   if (!counts) return { ...base, color: lensColors.pending, faded: counts === null }
-  if (filter !== 'both') return { ...base, color: directionColors[filter] }
-  if (counts.forward && counts.reverse) return { ...base, color: directionColors.forward, split: directionColors.reverse }
-  if (counts.forward) return { ...base, color: directionColors.forward }
-  if (counts.reverse) return { ...base, color: directionColors.reverse }
+  if (filter !== 'both') return { ...base, color: directionColor(crossing.disciplines, filter) }
+  if (counts.forward && counts.reverse) return { ...base, color: directionColor(crossing.disciplines, 'forward'), split: directionColor(crossing.disciplines, 'reverse') }
+  if (counts.forward) return { ...base, color: directionColor(crossing.disciplines, 'forward') }
+  if (counts.reverse) return { ...base, color: directionColor(crossing.disciplines, 'reverse') }
   return { ...base, color: lensColors.pending, faded: true }
 }
 
@@ -269,6 +268,13 @@ export function IfcPilot() {
     })
   }, [])
 
+  // Drop the selection only once the current view's data has loaded and no longer contains the crossing,
+  // e.g. a rejected candidate after switching to the refined step.
+  const lensReady = lens === 'refine' ? cellCandidates !== undefined : pairs !== undefined
+  useEffect(() => {
+    if (activeKey && lensReady && !selected) clear()
+  }, [activeKey, lensReady, selected, clear])
+
   const zoomIn = useCallback(() => {
     if (!activeKey) return
     setZoomed(true)
@@ -317,9 +323,9 @@ export function IfcPilot() {
     if (!keep) clear()
   }
 
+  // The selected crossing stays selected across lenses, directions, refine steps and type filters.
   function changeLens(next: Lens) {
     if (next === lens) return
-    clear()
     setKind(null)
     setLens(next)
   }
@@ -343,8 +349,6 @@ export function IfcPilot() {
       const { runs, summary } = await runMatrix(bundle.id)
       setHistory(previous => [...previous, summary])
       setLiveRuns(runs)
-      clear()
-      setKind(null)
     } catch (error) {
       setLiveError((error as Error).message)
     } finally {
@@ -361,8 +365,6 @@ export function IfcPilot() {
       const { run, summary } = await runJoin(bundle.id, cell.a, cell.b)
       setHistory(previous => [...previous, summary])
       setLiveRuns(previous => ({ ...previous, [cellId(run.a, run.b)]: run }))
-      clear()
-      setKind(null)
       setDrawer('log')
     } catch (error) {
       setLiveError((error as Error).message)
@@ -378,8 +380,6 @@ export function IfcPilot() {
       await unloadLive()
       setLiveRuns({})
       setHistory([])
-      clear()
-      setKind(null)
     } catch (error) {
       setLiveError((error as Error).message)
     } finally {
@@ -414,9 +414,9 @@ export function IfcPilot() {
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
-          direction={direction} onDirection={next => { clear(); setDirection(next) }}
+          direction={direction} onDirection={setDirection}
           measured={measured} measureTotal={crossings.length} directionUnavailable={directionUnavailable}
-          refineStep={refineStep} onRefineStep={next => { if (next !== refineStep) { clear(); setRefineStep(next) } }}
+          refineStep={refineStep} onRefineStep={setRefineStep}
           candidates={cellCandidates?.length} confirmed={confirmedCandidates.length || cell.pairCount}
           candidateError={candidateError} />
       </div>
@@ -431,14 +431,14 @@ export function IfcPilot() {
           onMeasure={() => void memory.measure()} />}
         {drawer === 'info' && <InfoPanel bundle={bundle} showStats={showStats} onStats={setShowStats} />}
         {drawer === 'list' && <CrossingList crossings={shown} kinds={kinds} kind={kind} activeKey={activeKey} floors={bundle.floors}
-          lens={lens} counts={directionCounts} onKind={next => { clear(); setKind(next) }} onSelect={crossing => select(crossing, zoomed)} />}
+          lens={lens} counts={directionCounts} onKind={setKind} onSelect={crossing => select(crossing, zoomed)} />}
       </Drawer>}
       <div className="ifc-hud-bottom">
         <LayerDock layers={bundle.disciplines} visible={visible} opacity={opacity}
           onVisible={(layer, value) => setVisible(previous => ({ ...previous, [layer]: value }))}
           onOpacity={(layer, value) => setOpacity(previous => ({ ...previous, [layer]: value }))} />
         <Navigator index={activeIndex} total={shown.length} kind={kind} onStep={step}
-          onList={() => setDrawer(drawer === 'list' ? null : 'list')} onClearKind={() => { clear(); setKind(null) }} />
+          onList={() => setDrawer(drawer === 'list' ? null : 'list')} onClearKind={() => setKind(null)} />
         <section className="ifc-hud ifc-corner" aria-label="View">
           <IconButton icon="home" label="Fit view (F)" onClick={home} />
           <IconButton icon="info" label="About this data" pressed={drawer === 'info'} onClick={() => setDrawer(drawer === 'info' ? null : 'info')} />
