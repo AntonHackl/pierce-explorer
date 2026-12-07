@@ -6,7 +6,7 @@ import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens
 import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, signalColors } from './ifcModel'
 import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
-import { DatasetSizes, MemoryStrip } from './IfcMemory'
+import { MemorySection } from './IfcMemory'
 import type { Measurement, MemoryJob } from './IfcMemory'
 
 export const lensColors = { crossing: signalColors.crossing, candidate: signalColors.candidate, confirmed: signalColors.crossing, pending: signalColors.pending }
@@ -56,6 +56,7 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
   onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
   const [hovered, setHovered] = useState<[Discipline, Discipline]>()
+  const [hoveredDataset, setHoveredDataset] = useState<Discipline>()
   const activeCell = bundle.cells.find(cell => cellId(cell.a, cell.b) === active) ?? bundle.cells[0]
   const activePair: [Discipline, Discipline] = [activeCell.a, activeCell.b]
   const activeRun = live[active]
@@ -80,6 +81,8 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
           const run = live[id]
           return <td key={column}>
             <button aria-pressed={active === id} onClick={() => onSelect(id)}
+              data-uses={hoveredDataset && (row === hoveredDataset || column === hoveredDataset) ? 'true' : undefined}
+              data-skips={hoveredDataset && row !== hoveredDataset && column !== hoveredDataset ? 'true' : undefined}
               onMouseEnter={() => setHovered([row, column])} onMouseLeave={() => setHovered(undefined)}
               onFocus={() => setHovered([row, column])} onBlur={() => setHovered(undefined)}
               title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.crossings.toLocaleString() + ' surface crossings' : '')
@@ -92,7 +95,8 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
         })}
       </tr>)}</tbody>
     </table>
-    <DatasetSizes measurement={memory} highlight={hovered} />
+    <MemorySection measurement={memory} job={memoryJob} highlight={hovered} onOpen={onMemory} open={memoryOpen}
+      onHoverDataset={setHoveredDataset} />
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
         {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Running ' + cellName(...activePair) + ' on the GPU…'
@@ -113,7 +117,6 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
       </div>
     </div>
     {error && <p className="ifc-error" role="alert">{error}</p>}
-    <MemoryStrip measurement={memory} job={memoryJob} highlight={hovered} onOpen={onMemory} open={memoryOpen} />
   </section>
 }
 

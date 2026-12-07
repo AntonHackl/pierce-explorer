@@ -41,11 +41,14 @@ const inMatrixOrder = (datasets: DatasetMemory[]) =>
 const mesh = (d: DatasetMemory) => d.vertexBytes + d.indexBytes + d.triangleObjectBytes
 const edges = (d: DatasetMemory) => d.edgeEndpointBytes + d.edgeObjectBytes
 const components = [
-  { key: 'mesh', label: 'Mesh', color: '#f0c869', size: mesh,
+  { key: 'mesh', label: 'Surfaces', color: '#dbe5ea', size: mesh,
+    explain: 'the triangles that make up each element',
     detail: (d: DatasetMemory) => `vertices ${bytes(d.vertexBytes)} · triangle indices ${bytes(d.indexBytes)} · triangle object IDs ${bytes(d.triangleObjectBytes)}` },
-  { key: 'edges', label: 'Edges', color: '#f08f6e', size: edges,
+  { key: 'edges', label: 'Edges', color: '#9fb1bb', size: edges,
+    explain: 'the sides of those triangles; Pierce shoots each one as a ray at the other dataset',
     detail: (d: DatasetMemory) => `endpoints ${bytes(d.edgeEndpointBytes)} · edge object IDs ${bytes(d.edgeObjectBytes)}` },
-  { key: 'bvh', label: 'BVH', color: '#d9e3e7', size: (d: DatasetMemory) => d.bvhBytes,
+  { key: 'bvh', label: 'Search tree (BVH)', color: '#5c6f7b', size: (d: DatasetMemory) => d.bvhBytes,
+    explain: 'nested boxes around the triangles, so a ray only tests the few it can actually hit',
     detail: (d: DatasetMemory) => `OptiX output ${bytes(d.bvhBytes)} · build scratch ${bytes(d.bvhBuildScratchBytes)}, freed after the build` },
 ] as const
 
@@ -112,42 +115,39 @@ function Progress({ job }: { job: MemoryJob }) {
 }
 
 /**
- * One line under the clash matrix: resident GPU memory as a bar with one segment per discipline.
- * Hovering a matrix cell (`highlight`) dims the datasets that join does not use.
+ * The memory section under the clash matrix: resident GPU size per dataset and what sharing saves.
+ * The header opens the drawer. Hovering a matrix cell (`highlight`) dims the datasets that join skips;
+ * hovering a dataset row reports it through `onHoverDataset` so the matrix can mark the joins using it.
  */
-export function MemoryStrip({ measurement, job, highlight, onOpen, open }: {
+export function MemorySection({ measurement, job, highlight, onOpen, open, onHoverDataset }: {
   measurement: Measurement; job?: MemoryJob; highlight?: [Discipline, Discipline]; onOpen: () => void; open: boolean
+  onHoverDataset: (discipline?: Discipline) => void
 }) {
   const shared = measurement.shared
-  const used = highlight && shared ? shared.datasets.filter(d => highlight.includes(d.discipline)) : undefined
-  let text: ReactNode
-  if (job?.running) text = <span className="ifc-pulse">Measuring GPU memory · {job.step} / {job.total || '…'}</span>
-  else if (used && highlight) text = <span><strong>{bytes(used.reduce((sum, d) => sum + d.allocatedBytes, 0))}</strong> of it for {labels[highlight[0]].toLowerCase()} × {labels[highlight[1]].toLowerCase()}</span>
-  else text = <span><strong>{bytes(shared.residentBytes)}</strong> resident · {shared.datasetLoads} datasets shared by {shared.cells.length} joins</span>
-  return <button className="ifc-memory-strip" onClick={onOpen} aria-pressed={open} title="GPU memory of the clash matrix">
-    <span className="ifc-memory-line"><span className="ifc-memory-label">GPU</span>{text}<span className="ifc-memory-more" aria-hidden="true">›</span></span>
-    <span className="ifc-memory-bar" aria-hidden="true">
-      {inMatrixOrder(shared.datasets).map(d => <span key={d.discipline} title={labels[d.discipline] + ' · ' + bytes(d.allocatedBytes)}
-        style={{ flex: d.allocatedBytes, background: layerColors[d.discipline], opacity: highlight && !highlight.includes(d.discipline) ? .22 : 1 }} />)}
-    </span>
-  </button>
-}
-
-/**
- * Under the clash matrix: the resident GPU size of each discipline's dataset (mesh, edges, BVH).
- * Hovering a matrix cell (`highlight`) dims the datasets that join does not use.
- */
-export function DatasetSizes({ measurement, highlight }: { measurement: Measurement; highlight?: [Discipline, Discipline] }) {
-  const datasets = inMatrixOrder(measurement.shared.datasets)
+  const datasets = inMatrixOrder(shared.datasets)
   const largest = Math.max(...datasets.map(d => d.allocatedBytes))
-  return <ul className="ifc-dataset-sizes" aria-label="GPU memory per dataset">
-    {datasets.map(d => <li key={d.discipline} data-dim={highlight && !highlight.includes(d.discipline) ? 'true' : undefined}
-      title={labels[d.discipline] + ' dataset on the GPU · ' + exact(d.allocatedBytes)}>
-      <span className="ifc-memory-name"><i style={{ background: layerColors[d.discipline] }} />{labels[d.discipline]}</span>
-      <span className="ifc-dataset-track"><i style={{ width: 100 * d.allocatedBytes / largest + '%', background: layerColors[d.discipline] }} /></span>
-      <span className="ifc-memory-value">{bytes(d.allocatedBytes)}</span>
-    </li>)}
-  </ul>
+  const used = highlight ? datasets.filter(d => highlight.includes(d.discipline)) : undefined
+  const separate = 'datasets' in measurement.separate ? measurement.separate : undefined
+  let summary: ReactNode
+  if (job?.running) summary = <span className="ifc-pulse">Measuring · {job.step} / {job.total || '…'}</span>
+  else if (used && highlight) summary = <span><strong>{bytes(used.reduce((sum, d) => sum + d.allocatedBytes, 0))}</strong> for {labels[highlight[0]].toLowerCase()} × {labels[highlight[1]].toLowerCase()}</span>
+  else summary = <span><strong>{bytes(shared.residentBytes)}</strong> resident</span>
+  return <section className="ifc-memory-section" aria-label="GPU memory">
+    <button className="ifc-memory-header" onClick={onOpen} aria-pressed={open} title="Open the GPU memory details">
+      <span className="ifc-memory-label">GPU memory</span>{summary}<span className="ifc-memory-more" aria-hidden="true">›</span>
+    </button>
+    <ul className="ifc-dataset-sizes">
+      {datasets.map(d => <li key={d.discipline} data-dim={highlight && !highlight.includes(d.discipline) ? 'true' : undefined}
+        title={labels[d.discipline] + ' dataset on the GPU · ' + exact(d.allocatedBytes)}
+        onMouseEnter={() => onHoverDataset(d.discipline)} onMouseLeave={() => onHoverDataset(undefined)}>
+        <span className="ifc-memory-name"><i style={{ background: layerColors[d.discipline] }} />{labels[d.discipline]}</span>
+        <span className="ifc-dataset-track"><i style={{ width: 100 * d.allocatedBytes / largest + '%', background: layerColors[d.discipline] }} /></span>
+        <span className="ifc-memory-value">{bytes(d.allocatedBytes)}</span>
+      </li>)}
+    </ul>
+    <p className="ifc-memory-sharing">Shared by {shared.cells.length} joins
+      {separate && <> · one copy per join would need {bytes(separate.residentBytes)} ({(separate.residentBytes / shared.residentBytes).toFixed(1)}×)</>}</p>
+  </section>
 }
 
 function ComponentBar({ dataset, scale }: { dataset: DatasetMemory; scale: number }) {
@@ -157,43 +157,54 @@ function ComponentBar({ dataset, scale }: { dataset: DatasetMemory; scale: numbe
   </div>
 }
 
-/** Drawer content: exact allocation sizes first, then what the device measured, sharing and per-query buffers. */
+/** Drawer content: when it was measured, what is on the graphics card, and what each dataset holds. */
 export function MemoryPanel({ measurement, source, bundleId, job, error, busy, onMeasure }: {
   measurement: Measurement; source: MemorySource; bundleId: string; job?: MemoryJob; error: string; busy: boolean; onMeasure: () => void
 }) {
   const running = Boolean(job?.running)
-  const action = <div className="ifc-memory-action">
-    {running && job && <Progress job={job} />}
-    {error && <p className="ifc-error" role="alert">{error}</p>}
-    <button className="ifc-ghost" disabled={running || busy} onClick={onMeasure}>Measure again</button>
-    <p className="ifc-muted">Runs {measurement.runs} fresh workers with and without sharing; about 20 to 30 seconds. Live runs wait until it finishes.</p>
-  </div>
-  const { separate } = measurement
   const shared = { ...measurement.shared, datasets: inMatrixOrder(measurement.shared.datasets) }
   const scale = Math.max(...shared.datasets.map(d => d.allocatedBytes))
   const totals = components.map(component => ({ ...component, total: shared.datasets.reduce((sum, d) => sum + component.size(d), 0) }))
-  const unshared = 'datasets' in separate ? separate : undefined
-  const when = new Date(measurement.measuredAt)
+  const when = new Date(measurement.measuredAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const card = measurement.deviceTotalBytes
+  const data = shared.residentBytes
+  const engine = shared.runtimeDeviceBytes.median
+  const queries = Math.max(0, shared.devicePeakBytes.median - shared.deviceResidentBytes.median)
+  const free = Math.max(0, card - engine - data - queries)
   return <>
-    <p className="ifc-drawer-lead">{source === 'recorded' ? 'Recorded measurement' : 'Latest measurement'}: {measurement.runs} fresh worker
-      processes on the {measurement.device}, {when.toLocaleDateString()} {when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
-      {measurement.bundleId !== bundleId && ' It was taken on an earlier preparation of Sixty5; measure again for this one.'}
-      {' '}Every run reproduced all recorded pairs. Buffer sizes are the exact bytes Pierce allocates and were identical in every run;
-      device numbers are medians of what the GPU reported.</p>
-    {action}
-    <dl className="ifc-facts">
-      <div><dt>Resident buffers</dt><dd title={exact(shared.residentBytes)}>{bytes(shared.residentBytes)}</dd></div>
-      <div><dt>Used on the device</dt><dd title={spread(shared.deviceResidentBytes)}>{bytes(shared.deviceResidentBytes.median)}</dd></div>
-      <div><dt>Peak while running</dt><dd title={spread(shared.devicePeakBytes) + ' · ' + shared.peakStage}>{bytes(shared.devicePeakBytes.median)}</dd></div>
-      <div><dt>CUDA and OptiX runtime</dt><dd title={spread(shared.runtimeDeviceBytes) + ' · from nvidia-smi, 1 MiB steps'}>{bytes(shared.runtimeDeviceBytes.median)}</dd></div>
-    </dl>
-    <p className="ifc-muted">The device rounds allocations up, so it gives {bytes(shared.deviceResidentBytes.median - shared.residentBytes)} more than the buffers need.
-      The peak happens during {shared.peakStage}. With the runtime, nvidia-smi saw at most {bytes(shared.sampledPeakAboveIdleBytes.median)} above
-      idle, out of {bytes(measurement.deviceTotalBytes)} on the card.</p>
+    <div className="ifc-memory-run">
+      <p title={(source === 'recorded' ? 'Measurement shipped with the page' : 'Measured by this backend')
+        + ` · median of ${measurement.runs} fresh worker processes; every run reproduced all recorded pairs`}>
+        Last run: {when} · {measurement.device.replace(/^NVIDIA GeForce /, '')}</p>
+      <button className="ifc-ghost" disabled={running || busy} onClick={onMeasure}
+        title="Runs fresh worker processes and measures again; about 20 to 30 seconds. Live runs wait until it finishes.">Measure again</button>
+    </div>
+    {running && job && <Progress job={job} />}
+    {error && <p className="ifc-error" role="alert">{error}</p>}
+    {measurement.bundleId !== bundleId && <p className="ifc-muted">Measured on an earlier preparation of Sixty5; measure again for this one.</p>}
 
-    <h3>Resident by discipline</h3>
-    <div className="ifc-memory-legend">{totals.map(component => <span key={component.key}>
-      <i style={{ background: component.color }} />{component.label} {bytes(component.total)}</span>)}</div>
+    <h3>On the graphics card</h3>
+    <div className="ifc-card-bar" aria-hidden="true">
+      <span data-part="engine" style={{ flex: engine }} />
+      <span data-part="data" style={{ flex: data }} />
+      <span data-part="queries" style={{ flex: queries }} />
+      <span data-part="free" style={{ flex: free }} />
+    </div>
+    <dl className="ifc-memory-explained">
+      <div><dt><i data-part="data" />Building data</dt><dd title={exact(data) + ' in Pierce\'s buffers; the card reserves ' + bytes(shared.deviceResidentBytes.median) + ' because it rounds each allocation up'}>{bytes(data)}</dd>
+        <p>The five datasets, loaded once and kept for all {shared.cells.length} joins.</p></div>
+      <div><dt><i data-part="engine" />Ray-tracing engine</dt><dd title={spread(shared.runtimeDeviceBytes)}>{bytes(engine)}</dd>
+        <p>CUDA and OptiX themselves; the same size for any building.</p></div>
+      <div><dt><i data-part="queries" />Running a join</dt><dd title={'Peak ' + spread(shared.devicePeakBytes) + ' during ' + shared.peakStage}>{queries ? '+' + bytes(queries) : '+0'}</dd>
+        <p>Extra space a join needs while it runs, freed right after.</p></div>
+      <div><dt><i data-part="free" />Still free</dt><dd>{bytes(free)}</dd>
+        <p>Of {bytes(card)} on this card.</p></div>
+    </dl>
+
+    <h3>What each dataset holds</h3>
+    <ul className="ifc-memory-legend-explained">{totals.map(component => <li key={component.key}>
+      <i style={{ background: component.color }} /><span><strong>{component.label}</strong> {component.explain}</span>
+      <span className="ifc-memory-value">{bytes(component.total)}</span></li>)}</ul>
     <ul className="ifc-memory-rows">
       {shared.datasets.map(d => <li key={d.discipline}>
         <span className="ifc-memory-name"><i style={{ background: layerColors[d.discipline] }} />{labels[d.discipline]}</span>
@@ -201,33 +212,6 @@ export function MemoryPanel({ measurement, source, bundleId, job, error, busy, o
         <ComponentBar dataset={d} scale={scale} />
       </li>)}
     </ul>
-    <p className="ifc-muted">Hover a bar for its buffers. Edges are the rays Pierce shoots, so they take more space than the mesh itself.</p>
-
-    <h3>Sharing</h3>
-    {unshared ? <>
-      <div className="ifc-memory-compare">
-        <div><span>Shared · {shared.datasetLoads} loads</span><strong>{bytes(shared.residentBytes)}</strong>
-          <span className="ifc-memory-track"><i style={{ width: 100 * shared.residentBytes / unshared.residentBytes + '%' }} /></span></div>
-        <div><span>One copy per join · {unshared.datasetLoads} loads</span><strong>{bytes(unshared.residentBytes)}</strong>
-          <span className="ifc-memory-track"><i style={{ width: '100%' }} data-kind="separate" /></span></div>
-      </div>
-      <p className="ifc-muted">Without sharing, the matrix needs {(unshared.residentBytes / shared.residentBytes).toFixed(1)}× the memory.
-        Measured too: {bytes(unshared.deviceResidentBytes.median)} on the device instead of {bytes(shared.deviceResidentBytes.median)}.</p>
-    </> : <p className="ifc-muted">The run without sharing failed: {'error' in separate && separate.error ? separate.error : 'no result'}.</p>}
-
-    <h3>Per query, freed afterwards</h3>
-    <div className="ifc-table"><table>
-      <thead><tr><th>Join</th><th>Query buffers</th><th>Device</th></tr></thead>
-      <tbody>{shared.cells.map(cell => <tr key={cell.a + cell.b}>
-        <td>{labels[cell.a]} × {labels[cell.b].toLowerCase()}</td>
-        <td title={`hash table ${exact(cell.hashTableBytes)} · counters ${exact(cell.statsBytes)} · result buffer ${exact(cell.resultBufferBytes)}`
-          + (cell.hashAttempts > 1 ? ` · table grown ${cell.hashAttempts - 1}×` : '')
-          + ` · estimator scratch ${exact(cell.estimationScratchBytes)}, freed before the hash table`}>
-          {bytes(cell.hashTableBytes + cell.statsBytes + cell.resultBufferBytes)}</td>
-        <td title={spread(cell.deviceTransientBytes)}>{cell.deviceTransientBytes.median ? '+' + bytes(cell.deviceTransientBytes.median) : '–'}</td>
-      </tr>)}</tbody>
-    </table></div>
-    <p className="ifc-muted">Kilobytes next to hundreds of MiB resident. Most fit into memory the driver already holds, so the device shows no change.
-      Host peak: {bytes(shared.hostPeakBytes.median)} for the worker process. <a href="/experiments/memory">Full memory experiment</a></p>
+    <p className="ifc-muted">Hover a bar for the exact buffers. <a href="/experiments/memory">Full memory experiment</a></p>
   </>
 }
