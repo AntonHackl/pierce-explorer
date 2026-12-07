@@ -6,7 +6,8 @@ export type LiveMetrics = {
   runtimeInitializationMs: number; inputReused: boolean
   datasetReads: number; datasetUploads: number; indexBuilds: number; addedGpuBytes: number; residentGpuBytes: number
   phaseTimingsMs: Record<string, number>
-  rawHitCount: number; estimatedPairCount: number; hashTableBytes: number; resultBufferBytes: number; backendMs: number
+  rawHitCount: number; estimatedPairCount: number; sizedPairCount: number; hashAttempts: number
+  hashTableBytes: number; resultBufferBytes: number; backendMs: number
 }
 export type LiveRun = LiveMetrics & { pairs: Pair[] }
 /** One click of "Run matrix" (every cell, in matrix order) or "Run join" (one cell), plus the browser-measured request time. */
@@ -78,7 +79,15 @@ function JoinDetail({ cell, kind, wallMs, runs }: { cell: LiveMetrics; kind: Mat
       <div><dt>Crossing pairs</dt><dd>{cell.resultCount.toLocaleString()}</dd></div>
       <div><dt>Native query</dt><dd>{ms(cell.queryExecutionMs)}</dd></div>
       <div title="Every edge–triangle hit before duplicates collapse to element pairs"><dt>Raw hits</dt><dd>{cell.rawHitCount.toLocaleString()}</dd></div>
-      <div title="The runtime’s pair estimate, used only to size the hash table"><dt>Hash table sized for</dt><dd>{cell.estimatedPairCount.toLocaleString()} pairs</dd></div>
+      <div title={cell.sizedPairCount === cell.estimatedPairCount ? 'Sized from Pierce’s grid estimate'
+        : 'Sized from the pair count recorded when the bundle was prepared; Pierce’s grid estimate was '
+          + cell.estimatedPairCount.toLocaleString() + ' pairs'}>
+        <dt>Hash table sized for</dt>
+        <dd>{cell.sizedPairCount.toLocaleString()} pairs{cell.hashAttempts > 1 ? ' · ' + cell.hashAttempts + ' attempts' : ''}</dd>
+      </div>
+      <div title="Pierce’s grid-based estimate of the pair count; it no longer sizes the table for IFC joins">
+        <dt>Grid estimate</dt><dd>{cell.estimatedPairCount.toLocaleString()} pairs</dd>
+      </div>
     </dl>
     {phaseTotal > 0 && <div className="ifc-phases">
       <div className="ifc-phase-bar" aria-hidden="true">{phases.map(([key]) =>

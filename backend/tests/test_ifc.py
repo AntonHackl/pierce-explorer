@@ -155,7 +155,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(result, {"a": "ventilation", "b": "electrical", "pairs": [[0, 1]], "resultCount": 1})
             runner.run_ifc_matrix.assert_called_once_with([(
                 f"ifc-{bundle_id}-ventilation-electrical",
-                (directory / "ventilation.pre", directory / "electrical.pre"), (1, 2))])
+                (directory / "ventilation.pre", directory / "electrical.pre"), (1, 2), None)])
             self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/electrical/ventilation").status_code, 404)
             matrix = client.post(f"/api/ifc/{bundle_id}/live/matrix").json()["cells"]
             self.assertEqual([(cell["a"], cell["b"]) for cell in matrix], [

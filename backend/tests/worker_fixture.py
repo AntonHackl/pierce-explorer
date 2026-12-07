@@ -53,6 +53,7 @@ for line in sys.stdin:
                                   'queryExecutionUs': -1 if mode == 'negative' else 2500,
                                   'benchmarkPhaseSumUs': 2000, 'rawHitCount': 70000,
                                   'resultBufferBytes': 80008, 'hashTableBytes': 80008, 'estimatedPairCount': 5000,
+                                  'sizedPairCount': request.get('expectedPairCount') or 5000,
                                   'phaseTimingsUs': {
                                       'estimation': -1 if mode == 'negative_phase' else 500,
                                       'trace': 1200, 'compaction': 250, 'download': 50,

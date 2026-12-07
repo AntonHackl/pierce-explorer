@@ -143,10 +143,12 @@ class RunnerTests(unittest.TestCase):
         files = {name: self.runner.data_dir / f"{name}.pre" for name in ("structure", "ventilation", "electrical")}
         for path in files.values():
             path.touch()
-        cell = lambda a, b: (f"ifc-x-{a}-{b}", (files[a], files[b]), (2, 2))
-        jobs = [cell("structure", "ventilation"), cell("structure", "electrical"), cell("ventilation", "electrical")]
+        cell = lambda a, b, expected=None: (f"ifc-x-{a}-{b}", (files[a], files[b]), (2, 2), expected)
+        jobs = [cell("structure", "ventilation", 6285), cell("structure", "electrical"), cell("ventilation", "electrical")]
         with self.worker():
             first = self.runner.run_ifc_matrix(jobs)
+            # A recorded pair count sizes the table; without one the worker uses its own estimate.
+            self.assertEqual([result["sizedPairCount"] for result in first], [6285, 5000, 5000])
             # Three files, three cells: the first cell reads two, the second one new file, the third none.
             self.assertEqual([result["datasetReads"] for result in first], [2, 1, 0])
             self.assertEqual([result["indexBuilds"] for result in first], [2, 1, 0])

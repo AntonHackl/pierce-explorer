@@ -297,6 +297,10 @@ class PierceRunner:
                           "actualSelectivity": result_count / (counts[0] * counts[1]),
                           "rawHitCount": self._number(result, "rawHitCount", integer=True),
                           "estimatedPairCount": self._number(result, "estimatedPairCount", integer=True),
+                          # Older workers size only from the estimate and do not report this field.
+                          "sizedPairCount": self._number(result, "sizedPairCount", integer=True)
+                          if "sizedPairCount" in result else self._number(result, "estimatedPairCount", integer=True),
+                          "hashAttempts": self._number(result, "hashAttempts", integer=True) if "hashAttempts" in result else 1,
                           "hashTableBytes": self._number(result, "hashTableBytes", integer=True),
                           "resultBufferBytes": self._number(result, "resultBufferBytes", integer=True)}
             if bool(count) != (result is not None):
@@ -308,7 +312,9 @@ class PierceRunner:
         self.runtime_initialization_ms = initialization
 
     def run_ifc_matrix(self, jobs):
-        """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB))` job under one lock.
+        """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
+
+        `expectedPairs` (or None) sizes the hash table instead of Pierce's estimate; the result pairs are the same.
 
         The worker shares a dataset between pairs that name the same file, so a cell only reads, uploads
         and indexes the files that no resident IFC pair holds yet. The native counters must confirm that.
@@ -318,11 +324,11 @@ class PierceRunner:
         try:
             self.health()
             self._start()
-            return [self._run_ifc_cell(key, paths, counts) for key, paths, counts in jobs]
+            return [self._run_ifc_cell(*job) for job in jobs]
         finally:
             self.lock.release()
 
-    def _run_ifc_cell(self, key, paths, counts):
+    def _run_ifc_cell(self, key, paths, counts, expected_pairs=None):
         start = time.perf_counter()
         prior = self._exchange("status")
         self.ifc_counts[key] = counts
@@ -339,7 +345,8 @@ class PierceRunner:
         if any(value != expected for value in deltas.values()):
             raise DemoError("Native load counters did not confirm Sixty5 dataset reuse.")
         # Any-hit collection reports every target along an edge, so coincident faces cannot hide a pair.
-        query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True, collectAllHits=True)
+        sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
+        query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True, collectAllHits=True, **sizing)
         result = self.resident[key]["lastResult"]
         pairs = query.get("resultPairs")
         if not isinstance(pairs, list) or len(pairs) != result["resultCount"] or any(

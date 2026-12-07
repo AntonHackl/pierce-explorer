@@ -120,7 +120,11 @@ def live_cell(bundle_id, directory, manifest, entry):
     paths = (directory / f"{a}.pre", directory / f"{b}.pre")
     if not all(path.is_file() for path in paths):
         raise HTTPException(503, "Prepared Sixty5 files are missing.")
-    return (f"ifc-{bundle_id}-{a}-{b}", paths, (len(manifest["elements"][a]), len(manifest["elements"][b])))
+    # Pierce's grid estimate undershoots joins with large structural elements by up to 27x, and a hash table
+    # that is too small makes the trace retry with slow, nearly full probing. The prepared bundle records the
+    # exact pair count of every cell, so the live join sizes its table from that instead.
+    return (f"ifc-{bundle_id}-{a}-{b}", paths, (len(manifest["elements"][a]), len(manifest["elements"][b])),
+            entry.get("pairCount") or None)
 
 
 @router.post("/{bundle_id}/live/matrix")
