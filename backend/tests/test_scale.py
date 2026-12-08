@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from backend import scale_experiment
 from backend.main import ScaleExperimentRequest, app
-from backend.scale_wsl import face_ms, tdbase_ms
+from backend.scale_wsl import face_ms, face_pairs, tdbase_ms, tdbase_pairs
 
 
 class ScaleCatalogTests(unittest.TestCase):
@@ -28,6 +28,10 @@ class ScaleParsingTests(unittest.TestCase):
     def test_tdbase_query_time_is_index_compute_evaluate(self):
         report = "total:\t102.952 ms(100%)\nindex:\t18.611 ms(18%)\ncompute:\t83.262 ms(80%)\nevaluate:\t0.043 ms(0%)\n"
         self.assertAlmostEqual(tdbase_ms(report), 18.611 + 83.262 + 0.043)
+
+    def test_pair_counts(self):
+        self.assertEqual(face_pairs("Query Time: 1 us (0.001 ms)\nTotal Overlaps: 255822\n"), 255822)
+        self.assertEqual(tdbase_pairs("#objects:\t100000\n results:256459(\t2.565)\n"), 256459)
 
 
 class ScaleLiveTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 
     python -m backend.scale_experiment prepare   # generate, preprocess, stage in WSL, pack TDBase tiles
     python -m backend.scale_experiment record    # measure every point; writes the recorded results
+    python -m backend.scale_experiment loop      # only re-measure Pierce's back-to-back queries (see measure_loops)
 
 The page shows the recorded results; POST /api/experiments/scale re-runs one point live.
 """
@@ -17,7 +18,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from .paths import demo_dir
-from .runner import DemoError, ROOT, pierce_executable
+from .runner import DemoError, ROOT, PierceRunner, pierce_executable
 
 DATA = demo_dir() / "scale"
 RECORDED = ROOT / "frontend/src/scale-experiment.json"
@@ -134,7 +135,8 @@ def run_pierce(point):
                     ("selectivity estimation", "execute hash query", "download results")) / 1000 for i in range(1, 6)]
         with pairs.open() as stream:
             count = sum(1 for _ in stream) - 1
-    return {"status": "measured", "medianMs": statistics.median(runs), "runsMs": runs}, count
+    # The CLI writes one pair file for all runs, so Pierce has a single pair count.
+    return {"status": "measured", "medianMs": statistics.median(runs), "runsMs": runs, "pairsRuns": [count]}, count
 
 
 def run_point(point_id, recorded=None):
@@ -164,6 +166,59 @@ def live(point_id):
     return run_point(point_id, recorded.get(point_id, {}).get("systems"))
 
 
+LOOP_WARMUP_S = 1.0
+
+
+def measure_loops(points, save=None):
+    """Pierce answers each point's query back to back until the query times add up to the slowest baseline's time.
+
+    Only native query time counts (no worker request or reply), and every query in the sum was run and timed, so
+    "while TOUCH answered once, Pierce answered N times" is a measured count, not a ratio of medians. One worker
+    (pierce_worker) loads the inputs, runs the loop for LOOP_WARMUP_S so the GPU clock ramps up, then the window.
+    """
+    runner = PierceRunner()
+    try:
+        for point in points:
+            baselines = [result["medianMs"] for system, result in point["systems"].items()
+                         if system != "pierce" and result.get("status") == "measured"]
+            if not baselines:
+                point.pop("pierceLoop", None)
+                continue
+            window = max(baselines)
+            directory = DATA / point["id"]
+            print(f"Pierce back to back on {point['id']} for {window / 1000:.1f} s...", flush=True)
+            loop = runner.repeat_query(f"scale-{point['id']}", (directory / "a.pre", directory / "b.pre"),
+                                       (point["objects"], point["objects"]), window, LOOP_WARMUP_S)
+            if loop["resultCount"] != point["pairs"]:
+                raise DemoError(f"{point['id']}: the worker found {loop['resultCount']} pairs, the CLI {point['pairs']}.")
+            point["pierceLoop"] = {
+                "windowMs": window, "completedMs": [round(value, 2) for value in loop["completedMs"]],
+                "queryMedianMs": statistics.median(loop["nativeMs"]) if loop["nativeMs"] else None,
+                "warmupS": LOOP_WARMUP_S, "measuredAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            print(f"  {len(loop['completedMs'])} answers in {window / 1000:.1f} s", flush=True)
+            if save:
+                save()
+    finally:
+        runner.close()
+
+
+def loop():
+    output = json.loads(RECORDED.read_text(encoding="utf-8"))
+    output["method"]["loop"] = LOOP_METHOD
+
+    def save():
+        RECORDED.write_text(json.dumps(output, indent=1) + "\n", encoding="utf-8")
+
+    measure_loops(output["points"], save)
+    print(f"Wrote {RECORDED}")
+
+
+LOOP_METHOD = (f"Pierce's answer count: pierce_worker runs the query back to back (after {LOOP_WARMUP_S:g} s of the same "
+               "loop to warm the GPU up) until the measured query times add up to the slowest baseline's time. Only "
+               "query time counts, not the request to the worker; the stopwatch counts each answer when the running "
+               "sum reaches it.")
+
+
 def record():
     gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
     points = []
@@ -181,14 +236,18 @@ def record():
                          "baselines": f"Face, TOUCH, TDBase: median of {BASELINE_RUNS} runs after one warm-up "
                                       "(kept when it exceeds 10 s); query time without index construction. TDBase: "
                                       "compressed tiles, index + compute + evaluate. Stage 3-4 sphere tiles are not packed.",
+                         "pairs": "Result pairs per run as each system reports them: Pierce's pair file, Face and "
+                                  "TOUCH 'Total Overlaps', TDBase 'results'.",
                          "missing": "Points marked missing were not measured."},
               "points": points}
+    measure_loops(points)
+    output["method"]["loop"] = LOOP_METHOD
     RECORDED.write_text(json.dumps(output, indent=1) + "\n", encoding="utf-8")
     print(f"Wrote {RECORDED}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "record"])
+    parser.add_argument("command", choices=["prepare", "record", "loop"])
     args = parser.parse_args()
-    prepare() if args.command == "prepare" else record()
+    {"prepare": prepare, "record": record, "loop": loop}[args.command]()
