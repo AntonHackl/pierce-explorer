@@ -7,6 +7,8 @@ type SystemResult = {
   status: 'measured' | 'timeout' | 'not-prepared' | 'missing'
   medianMs?: number; runsMs?: number[]; timeoutS?: number; source?: 'live' | 'recorded'
   pairsRuns?: number[]
+  /** Face and TOUCH: the OpenMP thread count whose median is shown, and the median of each count tried. */
+  threads?: number; byThreads?: Record<string, { medianMs?: number }>
 }
 type Point = {
   id: string; axis: Axis; label: string; objects: number; trianglesPerSide: number
@@ -308,7 +310,12 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
           ? <><span>Median query time<b>{ms(hovered.systems[hover.system].medianMs!)}</b></span>
             {hover.system !== 'pierce' && <span>Compared with Pierce<b>{versusPierce(hovered, hover.system)}</b></span>}
             {hover.system !== 'pierce' && answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!) !== undefined &&
-              <span>Pierce answered meanwhile<b>{answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!)!.toLocaleString()}×</b></span>}</>
+              <span>Pierce answered meanwhile<b>{answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!)!.toLocaleString()}×</b></span>}
+            {hovered.systems[hover.system].threads !== undefined &&
+              <span>CPU threads<b>{hovered.systems[hover.system].threads}
+                {Object.entries(hovered.systems[hover.system].byThreads ?? {})
+                  .filter(([n, r]) => Number(n) !== hovered.systems[hover.system].threads && r.medianMs !== undefined)
+                  .map(([n, r]) => ` (${n}: ${ms(r.medianMs!)})`).join('')}</b></span>}</>
           : <span>{statusText(hovered.systems[hover.system] ?? { status: 'not-prepared' })}</span>}
       </div>}
     </div>
