@@ -5,7 +5,8 @@ export type Discipline = typeof disciplines[number]
 export type Point = [number, number, number]
 export type Element = { id: number; globalId: string; class: string; name: string; storey?: number; bounds: [Point, Point] }
 export type Chunk = { file: string; discipline: Discipline; vertices: number; triangles: number; ranges: { id: number; first: number; count: number }[] }
-export type Selection = { elements: [Discipline, Element][]; rejected: boolean; fit: boolean; started?: number }
+/** `outline` draws the selected elements' bounding boxes, e.g. for one element inspected in the TOUCH view. */
+export type Selection = { elements: [Discipline, Element][]; rejected: boolean; fit: boolean; started?: number; outline?: boolean }
 export type Floor = { name: string; elevation: number; bounds: [number, number] }
 export type Pair = [number, number]
 /** One join of the clash matrix: elements of `a` against elements of `b`. */
@@ -23,9 +24,10 @@ export type Crossing = {
   key: string; pair: Pair; a: Element; b: Element; disciplines: [Discipline, Discipline]
   floor: number | null; center: Point; label: string; confirmed: boolean
 }
-export type Lens = 'crossings' | 'directions' | 'refine'
+export type Lens = 'crossings' | 'directions' | 'compare'
 export type DirectionFilter = 'both' | 'forward' | 'reverse'
-export type RefineStep = 'candidates' | 'refined'
+/** Compare lens: TOUCH finding candidates, TOUCH checking them, or Pierce. */
+export type CompareStep = 'find' | 'check' | 'pierce'
 export type OverviewItem = {
   key: string; position: Point; color: string; split?: string; box?: [Point, Point]; faded?: boolean
   /** Relative dot size. */

@@ -66,10 +66,6 @@ def mesh(bundle_id: str, name: str):
                         headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 
-def read_pairs(directory, entry):
-    return list(struct.iter_unpack("<II", (directory / entry["file"]).read_bytes()))
-
-
 @router.get("/{bundle_id}/pairs/{a}/{b}")
 def pairs(bundle_id: str, a: str, b: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000)):
     directory, manifest = matrix_bundle(bundle_id)
@@ -83,36 +79,25 @@ def pairs(bundle_id: str, a: str, b: str, offset: int = Query(0, ge=0), limit: i
     return {"total": total, "pairs": list(struct.iter_unpack("<II", data))}
 
 
-@lru_cache(maxsize=16)
-def box_candidates(manifest_path, a, b):
-    """All (a, b) element pairs whose bounding boxes overlap, found with a sweep along x."""
-    elements = read_manifest(manifest_path)["elements"]
-    events = sorted([(e["bounds"][0][0], 0, side, e) for side, key in ((0, a), (1, b)) for e in elements[key]],
-                    key=lambda event: (event[0], event[1]))
-    active, result = ({}, {}), []
-    for _, _, side, element in events:
-        x_low = element["bounds"][0][0]
-        other = active[1 - side]
-        for key in [key for key, item in other.items() if item["bounds"][1][0] < x_low]:
-            del other[key]
-        (_, y0, z0), (_, y1, z1) = element["bounds"]
-        for item in other.values():
-            (_, oy0, oz0), (_, oy1, oz1) = item["bounds"]
-            if oy0 <= y1 and y0 <= oy1 and oz0 <= z1 and z0 <= oz1:
-                result.append((element["id"], item["id"]) if side == 0 else (item["id"], element["id"]))
-        active[side][element["id"]] = element
-    return sorted(result)
+@router.get("/{bundle_id}/baselines")
+def baselines(bundle_id: str):
+    """Recorded TOUCH, Face and Pierce times and work totals per cell, or null before the first recording."""
+    directory, _ = matrix_bundle(bundle_id)
+    path = directory / "baselines.json"
+    if not path.is_file():
+        return None
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
-@router.get("/{bundle_id}/candidates/{a}/{b}")
-def candidates(bundle_id: str, a: str, b: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000)):
+@router.get("/{bundle_id}/baselines/{a}/{b}")
+def baseline_cell(bundle_id: str, a: str, b: str):
+    """TOUCH's work in one cell: per element of the probing discipline and per candidate pair."""
     directory, manifest = matrix_bundle(bundle_id)
     entry = cell(manifest, a, b)
-    found = box_candidates(directory / "manifest.json", a, b)
-    confirmed = set(read_pairs(directory, entry))
-    return {"total": len(found), "pairs": [
-        {"pair": pair, "confirmed": pair in confirmed} for pair in found[offset:offset + limit]
-    ]}
+    path = directory / "baselines" / f"{entry['a']}-{entry['b']}.json"
+    if not path.is_file():
+        raise HTTPException(404, "TOUCH's work has not been recorded. Run python -m backend.ifc_baselines.")
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
 def live_cell(bundle_id, directory, manifest, entry):

@@ -268,10 +268,31 @@ not classify them: every crossing is counted and shown.
 Use the floor rail to clip the view to one storey, the layer chips to hide or
 fade disciplines, and the arrows (or ←/→) to step through crossings.
 Architecture geometry loads only when its layer is first shown. The Directions
-lens colours contacts by which mesh's edges pierce the other; the Filter &
-refine lens shows the bounding-box candidates that the surface test confirmed or
-rejected. Floor and layer controls affect only the view; live queries always
-cover the whole building.
+lens colours contacts by which mesh's edges pierce the other. Floor and layer
+controls affect only the view; live queries always cover the whole building.
+
+The Compare lens shows where TOUCH and Pierce spend their work on the selected
+join, with Face's time alongside. *Race* splits the view and plays TOUCH (left)
+and Pierce (right) on one slowed clock: TOUCH's leaf boxes light up and its
+candidates appear and get checked, while Pierce's crossings appear at its
+measured time. Only the end times and TOUCH's switch from finding to checking
+are measured; the order within each phase is illustrative. Clicking an element
+of TOUCH's probing discipline during the race draws, on the left, the leaf boxes
+TOUCH compared it with (those holding its candidates in yellow) and, on the
+right, its edges as the rays Pierce traces, with the hit points. Outside the
+race, TOUCH's *find* step shows all candidate pairs, marking those whose
+surfaces cross; the *check* step keeps only those, with the triangle tests each
+took. The numbers come
+from `python -m backend.ifc_baselines`, which runs TOUCH and Face in WSL (as the
+scale experiment does) and Pierce through the live runner, fails unless all three
+return the bundle's pairs, and stores `baselines.json` plus per-cell
+`baselines/<a>-<b>.json` in the bundle. TOUCH is built with
+`backend/baseline_counters.patch`: it adds TOUCH's work counters and per-phase
+timers and writes out its leaf boxes (after the timed query) without changing
+the algorithm. Face is built unchanged. TOUCH builds
+its tree on the discipline with fewer elements, which was the faster direction
+or a tie in every cell. Like the memory measurement, it uses the GPU; run it
+only when no other checkout is.
 
 All IFC queries use OptiX any-hit collection so that a ray can report multiple
 target elements at the same distance. Rebuild the native query targets before

@@ -1,0 +1,274 @@
+--- a/src/touch_query.cpp
++++ b/src/touch_query.cpp
+@@ -7,6 +7,9 @@
+ #include <cmath>
+ #include <limits>
+ #include <memory> 
++#include <fstream>
++#include <iomanip>
++#include <unordered_map>
+ 
+ #ifdef _OPENMP
+ #include <omp.h>
+@@ -92,7 +95,13 @@
+     // Pre-computed AABB tree for this object (for efficient refinement)
+     // We use shared_cgal_tris because the AABB tree holds iterators to it
+     std::vector<IndexedTriangle> cgal_tris; 
+-    std::shared_ptr<AABB_Tree> cgal_tree; 
++    std::shared_ptr<AABB_Tree> cgal_tree;
++    // Work counters for objects of B (exact; each B object is handled by one thread).
++    int level = -1;              // depth of the node it is assigned to (root = 0), -1 if unassigned
++    long long descentTests = 0;  // box tests while finding its node
++    long long leafTests = 0;     // leaf boxes it is compared with during candidate generation
++    long long objectTests = 0;   // A object boxes it is compared with during candidate generation
++    int firstLeaf = -1;          // first leaf below its node in depth-first leaf order; it scans leafTests leaves from there
+ };
+ 
+ struct Node {
+@@ -221,14 +230,17 @@
+     for(Object* obj : objects_b) {
+         Node* p = root;
+         bool assigned = false;
+-        
++        int depth = 0;
++
++        obj->descentTests++;
+         if (!obj->mbr.overlaps(p->mbr)) continue;
+-        
++
+         while(!p->is_leaf) {
+             int overlap_count = 0;
+             Node* overlap_child = nullptr;
+-            
++
+             for(Node* ch : p->children) {
++                obj->descentTests++;
+                 if (obj->mbr.overlaps(ch->mbr)) {
+                     overlap_count++;
+                     overlap_child = ch;
+@@ -239,14 +251,17 @@
+                  break; 
+             } else if (overlap_count > 1) {
+                 p->assigned_b_objects.push_back(obj);
++                obj->level = depth;
+                 assigned = true;
+                 break;
+             } else {
+                 p = overlap_child;
++                depth++;
+             }
+         }
+         if (!assigned && p->is_leaf) {
+              p->assigned_b_objects.push_back(obj);
++             obj->level = depth;
+         }
+     }
+ }
+@@ -284,13 +299,19 @@
+     std::vector<Node*> descendant_leaves;
+     collect_leaves(n, descendant_leaves);
+ 
++    // Work counters stay in this thread's own array and are written once per node: incrementing the shared
++    // objects inside the loop makes threads contend for the same cache lines and slows TOUCH down.
++    const std::vector<Object*>& assigned = n->assigned_b_objects;
++    std::vector<long long> objectTests(assigned.size(), 0);
+     for (Node* leaf : descendant_leaves) {
+         // Assigned objects may have been attached higher in the tree, so
+         // we still need an MBR guard against each descendant leaf.
+-        for (Object* objB : n->assigned_b_objects) {
++        for (size_t k = 0; k < assigned.size(); ++k) {
++            Object* objB = assigned[k];
+             if (!objB->mbr.overlaps(leaf->mbr)) {
+                 continue;
+             }
++            objectTests[k] += static_cast<long long>(leaf->leaf_objects.size());
+             for (Object* objA : leaf->leaf_objects) {
+                 if (objB->mbr.overlaps(objA->mbr)) {
+                     local_candidates.emplace_back(objA->id, objB->id);
+@@ -298,20 +319,31 @@
+             }
+         }
+     }
++    // Every assigned object is tested against every descendant leaf exactly once.
++    for (size_t k = 0; k < assigned.size(); ++k) {
++        assigned[k]->leafTests = static_cast<long long>(descendant_leaves.size());
++        assigned[k]->objectTests = objectTests[k];
++    }
+ 
+     return local_candidates;
+ }
+ 
+ int main(int argc, char** argv) {
+     if (argc < 3) {
+-        std::cerr << "Usage: " << argv[0] << " <datasetA.bin> <datasetB.bin> [threads]" << std::endl;
++        std::cerr << "Usage: " << argv[0] << " <datasetA.bin> <datasetB.bin> [threads] [--work-output prefix]" << std::endl;
+         return 1;
+     }
+ 
+     std::string fileA = argv[1];
+     std::string fileB = argv[2];
+     int numThreads = -1;
+-    if (argc > 3) numThreads = std::stoi(argv[3]);
++    // --work-output writes <prefix>-candidates.csv and <prefix>-objects.csv with the per-pair and per-B-object work.
++    std::string workOutput;
++    for (int i = 3; i < argc; ++i) {
++        std::string arg = argv[i];
++        if (arg == "--work-output" && i + 1 < argc) workOutput = argv[++i];
++        else numThreads = std::stoi(arg);
++    }
+ 
+     #ifdef _OPENMP
+     if (numThreads > 0) {
+@@ -379,6 +411,7 @@
+     }
+ 
+     // Build per-object AABB trees for B
++    auto startObjectTrees = std::chrono::steady_clock::now();
+     #pragma omp parallel for
+     for(int i=0; i<(int)objsB.size(); ++i) {
+         if(objsB[i].cgal_tris.empty()) continue;
+@@ -386,6 +419,7 @@
+         objsB[i].cgal_tree->build();
+     }
+ 
++    auto startTree = std::chrono::steady_clock::now();
+     std::cout << "Building TOUCH Tree on Dataset A..." << std::endl;
+     std::vector<Object*> ptrsA;
+     for(auto& o : objsA) if(!o.triangles.empty()) ptrsA.push_back(&o);
+@@ -401,6 +435,11 @@
+ 
+     std::cout << "Executing Join..." << std::endl;
+     auto startQuery = std::chrono::steady_clock::now();
++    auto micros = [](auto from, auto to) {
++        return std::chrono::duration_cast<std::chrono::microseconds>(to - from).count();
++    };
++    std::cout << "Object Trees Time: " << micros(startObjectTrees, startTree) << " us" << std::endl;
++    std::cout << "Tree Build Time: " << micros(startTree, startQuery) << " us" << std::endl;
+ 
+     std::vector<std::pair<int, int>> candidates;
+     if (root) {
+@@ -448,16 +487,21 @@
+     }
+ 
+     std::cout << "Candidates found: " << candidates.size() << std::endl;
++    auto startRefine = std::chrono::steady_clock::now();
+     
+     size_t totalOverlaps = 0;
++    // Triangles of A tested against B's object tree before the answer was known, per candidate.
++    std::vector<int> triangleTests(candidates.size(), 0);
++    std::vector<char> accepted(candidates.size(), 0);
+ 
+-    #ifdef _OPENMP
+     #pragma omp parallel
+     {
++        #ifdef _OPENMP
+         #pragma omp single
+         {
+             std::cout << "Refinement threads: " << omp_get_num_threads() << std::endl;
+         }
++        #endif
+ 
+         #pragma omp for reduction(+:totalOverlaps)
+         for(int i=0; i<(int)candidates.size(); ++i) {
+@@ -468,44 +512,81 @@
+             Object& objB = objsB[idB];
+             
+             bool intersects = false;
++            int tests = 0;
+             if(objB.cgal_tree) {
+                 for(const auto& tri : objA.triangles) {
++                    ++tests;
+                     if(objB.cgal_tree->do_intersect(tri)) {
+                         intersects = true;
+                         break;
+                     }
+                 }
+             }
++            triangleTests[i] = tests;
++            accepted[i] = intersects;
+             if(intersects) totalOverlaps++;
+         }
+     }
+-    #else
+-    for(int i=0; i<(int)candidates.size(); ++i) {
+-        int idA = candidates[i].first;
+-        int idB = candidates[i].second;
+-        
+-        Object& objA = objsA[idA];
+-        Object& objB = objsB[idB];
+-        
+-        bool intersects = false;
+-        if(objB.cgal_tree) {
+-            for(const auto& tri : objA.triangles) {
+-                if(objB.cgal_tree->do_intersect(tri)) {
+-                    intersects = true;
+-                    break;
+-                }
+-            }
+-        }
+-        if(intersects) totalOverlaps++;
+-    }
+-    #endif
+ 
+     auto endAll = std::chrono::steady_clock::now();
+     uint64_t queryTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(endAll - startQuery).count();
+     
+     std::cout << "Total Time: " << std::chrono::duration<double>(endAll - startAll).count() << "s" << std::endl;
++    std::cout << "Filter Time: " << micros(startQuery, startRefine) << " us" << std::endl;
++    std::cout << "Refine Time: " << micros(startRefine, endAll) << " us" << std::endl;
+     std::cout << "Query Time: " << queryTimeUs << " us (" << queryTimeUs / 1000.0 << " ms)" << std::endl;
+     std::cout << "Total Overlaps: " << totalOverlaps << std::endl;
+ 
++    long long descentTests = 0, leafTests = 0, objectTests = 0, acceptedTests = 0, rejectedTests = 0;
++    for (const auto& o : objsB) {
++        descentTests += o.descentTests;
++        leafTests += o.leafTests;
++        objectTests += o.objectTests;
++    }
++    for (size_t i = 0; i < candidates.size(); ++i) (accepted[i] ? acceptedTests : rejectedTests) += triangleTests[i];
++    int height = 0;
++    for (Node* n = root; n && !n->is_leaf; n = n->children.front()) ++height;
++    std::vector<Node*> leaves;
++    if (root) collect_leaves(root, leaves);
++    std::cout << "Counters: candidates=" << candidates.size() << " accepted=" << totalOverlaps
++              << " descentTests=" << descentTests << " leafTests=" << leafTests << " objectTests=" << objectTests
++              << " acceptedTriangleTests=" << acceptedTests << " rejectedTriangleTests=" << rejectedTests
++              << " treeHeight=" << height << " treeLeaves=" << leaves.size() << std::endl;
++
++    if (!workOutput.empty()) {
++        std::ofstream pairs(workOutput + "-candidates.csv");
++        pairs << "a,b,accepted,triangle_tests\n";
++        for (size_t i = 0; i < candidates.size(); ++i)
++            pairs << candidates[i].first << ',' << candidates[i].second << ',' << int(accepted[i]) << ',' << triangleTests[i] << '\n';
++        // The leaves below any node are consecutive in depth-first order, so a B object's scan is a leaf range.
++        std::unordered_map<const Node*, int> leafIndex;
++        for (size_t i = 0; i < leaves.size(); ++i) leafIndex[leaves[i]] = static_cast<int>(i);
++        std::vector<Node*> workNodes;
++        if (root) collect_join_work_nodes(root, workNodes);
++        for (Node* n : workNodes) {
++            const Node* first = n;
++            while (!first->is_leaf) first = first->children.front();
++            for (Object* o : n->assigned_b_objects) o->firstLeaf = leafIndex.at(first);
++        }
++        std::ofstream objects(workOutput + "-objects.csv");
++        objects << "b,level,descent_tests,leaf_tests,object_tests,first_leaf\n";
++        for (const auto& o : objsB)
++            objects << o.id << ',' << o.level << ',' << o.descentTests << ',' << o.leafTests << ',' << o.objectTests << ',' << o.firstLeaf << '\n';
++        std::ofstream leafBoxes(workOutput + "-leaves.csv");
++        leafBoxes << "leaf,min_x,min_y,min_z,max_x,max_y,max_z\n" << std::setprecision(9);
++        std::ofstream leafObjects(workOutput + "-leaf-objects.csv");
++        leafObjects << "a,leaf\n";
++        for (size_t i = 0; i < leaves.size(); ++i) {
++            const AABB& box = leaves[i]->mbr;
++            leafBoxes << i << ',' << box.min[0] << ',' << box.min[1] << ',' << box.min[2]
++                      << ',' << box.max[0] << ',' << box.max[1] << ',' << box.max[2] << '\n';
++            for (const Object* o : leaves[i]->leaf_objects) leafObjects << o->id << ',' << i << '\n';
++        }
++        if (!pairs || !objects || !leafBoxes || !leafObjects) {
++            std::cerr << "Could not write work output " << workOutput << std::endl;
++            return 1;
++        }
++    }
++
+     return 0;
+ }

@@ -81,7 +81,6 @@ class ApiTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         ifc_api.read_manifest.cache_clear()
-        ifc_api.box_candidates.cache_clear()
         app = FastAPI()
         app.include_router(ifc_api.router)
         app.state.pierce_runner = runner
@@ -100,7 +99,7 @@ class ApiTests(unittest.TestCase):
             (directory / f"{discipline}.pre").touch()
         return directory
 
-    def test_cell_pagination_candidates_and_private_files(self):
+    def test_cell_pagination_and_private_files(self):
         with tempfile.TemporaryDirectory() as path:
             client = self.client(path)
             bundle_id = "a" * 32
@@ -117,30 +116,25 @@ class ApiTests(unittest.TestCase):
                              {"total": 2, "pairs": [[1, 2]]})
             self.assertEqual(client.get(endpoint + "/pairs/structure/ventilation?offset=2").json()["pairs"], [])
             self.assertEqual(client.get(endpoint + "/pairs/ventilation/structure").status_code, 404)
-            # Ventilation 1 overlaps neither structural box in y; the other two candidates are confirmed.
-            self.assertEqual(client.get(endpoint + "/candidates/structure/ventilation?limit=10").json(), {"total": 2, "pairs": [
-                {"pair": [0, 0], "confirmed": True}, {"pair": [1, 2], "confirmed": True}]})
             self.assertEqual(client.get(endpoint + "/mesh/structure-0.bin").content, b"mesh")
             self.assertEqual(client.get(endpoint + "/mesh/pairs-structure-ventilation.bin").status_code, 404)
 
-    def test_box_candidates_match_brute_force(self):
-        import random
-
-        generator = random.Random(7)
-        def boxes(count):
-            result = []
-            for id in range(count):
-                low = [generator.uniform(0, 10) for _ in range(3)]
-                result.append(element(id, low, [value + generator.uniform(0, 2) for value in low]))
-            return result
+    def test_baselines_are_served_once_recorded(self):
         with tempfile.TemporaryDirectory() as path:
-            elements = {"structure": boxes(60), "plumbing": boxes(80)}
-            directory = self.bundle(path, "d" * 32, elements, [("structure", "plumbing", [])])
-            expected = sorted((a["id"], b["id"]) for a in elements["structure"] for b in elements["plumbing"]
-                              if all(a["bounds"][0][i] <= b["bounds"][1][i] and b["bounds"][0][i] <= a["bounds"][1][i]
-                                     for i in range(3)))
-            self.assertTrue(expected)
-            self.assertEqual(ifc_api.box_candidates(directory / "manifest.json", "structure", "plumbing"), expected)
+            client = self.client(path)
+            bundle_id = "e" * 32
+            elements = {"structure": [element(0, (0, 0, 0), (1, 1, 1))], "ventilation": [element(0, (0, 0, 0), (1, 1, 1))]}
+            directory = self.bundle(path, bundle_id, elements, [("structure", "ventilation", [(0, 0)])])
+            endpoint = f"/api/ifc/{bundle_id}/baselines"
+            self.assertIsNone(client.get(endpoint).json())
+            self.assertEqual(client.get(endpoint + "/structure/ventilation").status_code, 404)
+            (directory / "baselines.json").write_text(json.dumps({"cells": []}))
+            (directory / "baselines").mkdir()
+            (directory / "baselines" / "structure-ventilation.json").write_text(json.dumps({"treeSide": "structure"}))
+            self.assertEqual(client.get(endpoint).json(), {"cells": []})
+            self.assertEqual(client.get(endpoint + "/structure/ventilation").json(), {"treeSide": "structure"})
+            self.assertEqual(client.get(endpoint + "/ventilation/structure").status_code, 404)
+
 
     def test_live_cell_and_matrix_use_the_runner(self):
         runner = Mock()
@@ -264,3 +258,40 @@ class MemorySummaryTests(unittest.TestCase):
         self.assertEqual(summary["datasets"][0]["deviceBytes"], {"median": 2 ** 21, "min": 2 ** 21, "max": 2 ** 22})
         with self.assertRaises(MeasurementError):
             summarize([self.run_record(64, 2 ** 21), self.run_record(128, 2 ** 21)])
+
+class BaselineRecordingTests(unittest.TestCase):
+    def test_tree_goes_on_the_smaller_side_and_candidates_keep_cell_order(self):
+        from backend import ifc_baselines
+
+        manifest = {"elements": {"structure": [{}] * 2, "plumbing": [{}] * 5}}
+        self.assertEqual(ifc_baselines.tree_side(manifest, "structure", "plumbing"), "structure")
+        self.assertEqual(ifc_baselines.tree_side(manifest, "plumbing", "structure"), "structure")
+        with tempfile.TemporaryDirectory() as path:
+            candidates, objects = Path(path) / "c.csv", Path(path) / "o.csv"
+            candidates.write_text("a,b,accepted,triangle_tests\n1,4,1,3\n0,2,0,12\n")
+            objects.write_text("b,level,descent_tests,leaf_tests,object_tests,first_leaf\n2,1,5,1,3,1\n4,0,3,2,9,0\n")
+            # TOUCH ran with its tree on structure, the cell's second discipline: pairs come back as (structure, plumbing).
+            pairs, work = ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
+            self.assertEqual(pairs, [[2, 0, 0, 12], [4, 1, 1, 3]])
+            self.assertEqual(work["level"], [-1, -1, 1, -1, 0])
+            self.assertEqual(work["leafTests"], [0, 0, 1, 0, 2])
+            self.assertEqual(work["firstLeaf"], [-1, -1, 1, -1, 0])
+            leaves, members = Path(path) / "l.csv", Path(path) / "m.csv"
+            leaves.write_text("leaf,min_x,min_y,min_z,max_x,max_y,max_z\n0,0,0,0,1,1,1\n1,1,0,0,2,1,1\n")
+            members.write_text("a,leaf\n0,1\n1,0\n")
+            tree = ifc_baselines.touch_tree(leaves, members, 2)
+            self.assertEqual(tree["leafOf"], [1, 0])
+            # Plumbing 2 scans leaf 1, which holds structure 0; plumbing 4 scans leaves 0-1, which hold structure 1.
+            ifc_baselines.check_scans(pairs, work, tree, tree_is_a=False)
+            tree["leafOf"] = [0, 0]
+            with self.assertRaises(ifc_baselines.RecordingError):
+                ifc_baselines.check_scans(pairs, work, tree, tree_is_a=False)
+            objects.write_text("b,level,descent_tests,leaf_tests,object_tests,first_leaf\n5,0,1,1,1,0\n")
+            with self.assertRaises(ifc_baselines.RecordingError):
+                ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
+
+    def test_median_run_keeps_its_parts(self):
+        from backend.ifc_baselines import median_run
+
+        runs = [{"queryMs": 9, "filterMs": 7}, {"queryMs": 3, "filterMs": 2}, {"queryMs": 5, "filterMs": 1}]
+        self.assertEqual(median_run(runs, "queryMs"), {"queryMs": 5, "filterMs": 1})

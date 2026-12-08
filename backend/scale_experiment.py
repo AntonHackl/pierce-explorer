@@ -50,8 +50,9 @@ def wsl_path(path):
     return f"/mnt/{path.drive[0].lower()}/{path.as_posix()[3:]}"
 
 
-def wsl(*args, timeout=None):
-    command = ["wsl.exe", "-d", DISTRO, "--", "python3", wsl_path(ROOT / "backend/scale_wsl.py"), *map(str, args)]
+def wsl(*args, timeout=None, script="scale_wsl.py"):
+    """Run one command of a WSL-side script in backend/ and return the JSON object it prints last."""
+    command = ["wsl.exe", "-d", DISTRO, "--", "python3", wsl_path(ROOT / "backend" / script), *map(str, args)]
     try:
         result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as error:
