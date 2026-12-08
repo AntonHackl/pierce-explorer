@@ -2,8 +2,13 @@
 
 Runs under WSL's python3 with the standard library only and prints one JSON object.
 Called by backend/scale_experiment.py; never imported by the FastAPI process.
+
+Every command holds BENCH_LOCK while it runs, so checkouts (and other projects that take the same lock) wait
+for each other instead of sharing the CPU during a measurement or filling the VM's memory with parallel builds.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,14 +24,48 @@ HOME = Path(os.environ.get("PIERCE_SCALE_WSL_HOME", str(Path.home() / "pierce-sc
 TDBASE_BUILD = Path(os.environ.get("PIERCE_TDBASE_BUILD", "/root/tdbase-wsl/build"))
 TDBASE_SOURCE = Path(os.environ.get("PIERCE_TDBASE_TOOL_SOURCE",
                                     "/root/tdbase-wsl/src/tdbase_extensions/src/tools/tdbase.cpp"))
-FACE_BUILD = HOME / "face-build"
-# A run that takes longer than this is kept as a measurement instead of being discarded as a warm-up.
+# Face and TOUCH are built from each checkout's own sources, so each checkout gets its own build folder; the
+# staged inputs and TDBase stay shared (identical across checkouts) and BENCH_LOCK serialises writes to them.
+CHECKOUT = Path(__file__).resolve().parents[1]
+CHECKOUT_BUILDS = HOME / "builds" / f"{CHECKOUT.name}-{hashlib.sha1(str(CHECKOUT).encode()).hexdigest()[:8]}"
+FACE_BUILD = CHECKOUT_BUILDS / "face-build"
+BENCH_LOCK = Path(os.environ.get("PIERCE_BENCH_LOCK", "/run/lock/benchmark.lock"))
+BUILD_JOBS = "8"  # a full-width build (32 compilers, ~800 MB each) has run the shared VM out of memory
+# A run that takes longer than this is kept as a measurement instead of being discarded as a warm-up,
+# and the system then gets SLOW_RUNS measured runs instead of the requested number.
 WARMUP_LIMIT_S = 10.0
+SLOW_RUNS = 3
+
+
+@contextmanager
+def bench_lock(command):
+    """Hold the machine-wide benchmark lock (flock) for the duration; waits while someone else holds it.
+    The file names the current holder, for whoever is waiting."""
+    import fcntl  # Linux only; the module is also imported on Windows for its parsers
+
+    BENCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(BENCH_LOCK, "a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            print(f"Waiting for {BENCH_LOCK}, held by: {handle.read().strip() or 'unknown'}", file=sys.stderr, flush=True)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"pid {os.getpid()} · {CHECKOUT.name} · scale_wsl {command} · since {time.strftime('%H:%M:%S')}\n")
+        handle.flush()
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            handle.truncate()
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def build_baselines(face_source):
     """Build Face and TOUCH from the checkout. CMake 3.28 (Ubuntu 24.04) lacks policy CMP0167."""
-    source = HOME / "face-src"
+    source = CHECKOUT_BUILDS / "face-src"
     shutil.rmtree(source, ignore_errors=True)
     shutil.copytree(face_source, source)
     cmake_lists = source / "CMakeLists.txt"
@@ -35,7 +74,7 @@ def build_baselines(face_source):
                                         "if(POLICY CMP0167)\n    cmake_policy(SET CMP0167 NEW)\nendif()"))
     subprocess.run(["cmake", "-S", source, "-B", FACE_BUILD, "-DCMAKE_BUILD_TYPE=Release"],
                    check=True, capture_output=True)
-    subprocess.run(["cmake", "--build", FACE_BUILD, "-j", "16"], check=True, capture_output=True)
+    subprocess.run(["cmake", "--build", FACE_BUILD, "-j", BUILD_JOBS], check=True, capture_output=True)
     return {"face": str(FACE_BUILD / "face_overlap"), "touch": str(FACE_BUILD / "touch_overlap")}
 
 
@@ -55,6 +94,28 @@ def generate_spheres(generator, template, output):
                     "--min-size", "1", "--max-size", "5", "--selectivity", "0.0005", "--seed", "42",
                     "-oa", output / "a.obj", "-ob", output / "b.obj"], check=True, capture_output=True)
     return {"generated": str(output)}
+
+
+TDBASE_UTIL = Path(os.environ.get("PIERCE_TDBASE_UTIL", "/root/tdbase-wsl/src/tdbase_extensions/src/include/util.h"))
+MONOTONIC_MARK = "/* pierce-explorer: monotonic timer */"
+
+
+def use_monotonic_tdbase_timer():
+    """TDBase times its phases with gettimeofday, the system clock, which WSL steps by seconds at a time; a run
+    then reports negative or inflated phases. Read CLOCK_MONOTONIC in get_cur_time and get_time_elapsed instead
+    (time_string keeps the wall clock), then bring the build up to date (ninja does nothing when it is). Returns
+    whether the header was patched now."""
+    text = TDBASE_UTIL.read_text()
+    patched = MONOTONIC_MARK not in text
+    if patched:
+        start, elapsed = "\tgettimeofday(&t1, NULL);\n", "\tgettimeofday(&t2, NULL);\n"
+        if text.count(start) != 1 or text.count(elapsed) != 1:
+            raise RuntimeError(f"Unexpected timer code in {TDBASE_UTIL}; cannot switch TDBase to a monotonic clock.")
+        text = text.replace(start, f"\t{MONOTONIC_MARK}\n\tstruct timespec now;\n\tclock_gettime(CLOCK_MONOTONIC, &now);\n"
+                                   "\tt1.tv_sec = now.tv_sec;\n\tt1.tv_usec = now.tv_nsec / 1000;\n")
+        TDBASE_UTIL.write_text(text.replace(elapsed, "\tt2 = get_cur_time();\n"))
+    subprocess.run(["ninja", "-j", BUILD_JOBS, "tdbase"], cwd=TDBASE_BUILD, check=True, capture_output=True)
+    return patched
 
 
 def build_packer(scratch):
@@ -152,14 +213,16 @@ def pack_tdbase(point, objs, expected):
 
 
 def timed_runs(command, parse, count, runs, timeout, cwd):
-    """One warm-up (kept if slower than WARMUP_LIMIT_S), then `runs` measured runs.
+    """One warm-up, then `runs` measured runs; a warm-up slower than WARMUP_LIMIT_S is kept and the system gets
+    SLOW_RUNS runs in all.
 
-    `parse` reads the query time and `count` the number of result pairs the system reports.
-    Runs in `cwd` because Face and TOUCH write their result CSV to the working directory.
+    `parse` reads the query time and `count` the number of result pairs the system reports. A query time must lie
+    between zero and the process's own wall time, otherwise the run fails. Runs in `cwd` because Face and TOUCH
+    write their result CSV to the working directory.
     """
     measured, pairs = [], []
     for attempt in range(runs + 1):
-        started = time.time()
+        started = time.monotonic()
         try:
             result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -167,14 +230,19 @@ def timed_runs(command, parse, count, runs, timeout, cwd):
         if result.returncode:
             raise RuntimeError(f"{Path(command[0]).name} exited with {result.returncode}: "
                                f"{(result.stderr or result.stdout)[-400:]}")
+        wall_s = time.monotonic() - started
         text = result.stdout + "\n" + result.stderr
         try:
             value, found = parse(text), count(text)
+            if not 0 < value <= wall_s * 1000:
+                raise RuntimeError(f"query time {value} ms lies outside the run's wall time of {wall_s * 1000:.1f} ms")
         except (AttributeError, RuntimeError) as error:
-            failed = Path(cwd) / f"unparsed-{Path(command[0]).name}-{int(started)}.txt"
+            failed = Path(cwd) / f"unparsed-{Path(command[0]).name}-{int(time.time())}.txt"
             failed.write_text(f"=== STDOUT\n{result.stdout}\n=== STDERR\n{result.stderr}")
             raise RuntimeError(f"{error}; full output in {failed}") from error
-        if attempt > 0 or time.time() - started > WARMUP_LIMIT_S:
+        if attempt == 0 and wall_s > WARMUP_LIMIT_S:
+            runs = min(runs, SLOW_RUNS)
+        if attempt > 0 or wall_s > WARMUP_LIMIT_S:
             measured.append(value)
             pairs.append(found)
         if len(measured) == runs:
@@ -206,11 +274,13 @@ def tdbase_ms(text):
     return metric("index") + metric("compute") + metric("evaluate", "updatelist")
 
 
-def run_system(system, point, runs, timeout):
+def run_system(system, point, runs, timeout, threads=0):
+    """`threads` > 0 sets Face's and TOUCH's OpenMP thread count; 0 keeps their default (all logical cores)."""
     data = HOME / point
     if system in ("face", "touch"):
         exe = FACE_BUILD / f"{system}_overlap"
-        return timed_runs([str(exe), str(data / "a.pre"), str(data / "b.pre")], face_ms, face_pairs, runs, timeout, data)
+        command = [str(exe), str(data / "a.pre"), str(data / "b.pre"), *([str(threads)] if threads else [])]
+        return timed_runs(command, face_ms, face_pairs, runs, timeout, data)
     if system == "tdbase":
         if not (data / "a.compressed.dt").is_file():
             return {"status": "not-prepared"}
@@ -229,18 +299,18 @@ def hardware():
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
-    if command == "build-baselines":
-        output = build_baselines(args[0])
-    elif command == "stage":
-        output = stage_inputs(args[0], args[1])
-    elif command == "generate-spheres":
-        output = generate_spheres(*args)
-    elif command == "pack-tdbase":
-        output = pack_tdbase(args[0], args[1], int(args[2]))
-    elif command == "run":
-        output = run_system(args[0], args[1], int(args[2]), float(args[3]))
-    elif command == "hardware":
+    commands = {
+        "build-baselines": lambda: {**build_baselines(args[0]), "tdbaseTimerPatched": use_monotonic_tdbase_timer()},
+        "stage": lambda: stage_inputs(args[0], args[1]),
+        "generate-spheres": lambda: generate_spheres(*args),
+        "pack-tdbase": lambda: pack_tdbase(args[0], args[1], int(args[2])),
+        "run": lambda: run_system(args[0], args[1], int(args[2]), float(args[3]), int(args[4]) if len(args) > 4 else 0),
+    }
+    if command == "hardware":
         output = hardware()
+    elif command in commands:
+        with bench_lock(command):
+            output = commands[command]()
     else:
         raise SystemExit(f"unknown command {command}")
     print(json.dumps(output))

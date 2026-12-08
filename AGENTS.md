@@ -26,3 +26,10 @@
 
 - Worktrees set `PIERCE_DEMO_DIR` to the main checkout's `.demo`, so all checkouts share the prepared inputs (about 10 GB). Build `.demo` paths with `backend.paths.demo_dir()`, never `ROOT / ".demo"`. Do not delete or regenerate prepared data unless asked; `python -m backend.prepare` reuses matching preparations. Worker logs (`.demo/runs`) and verification output stay in the checkout.
 - There is one GPU. Run GPU work (loading workloads, `backend.verify_gpu`, experiments, benchmarks) only when asked, and never while another checkout is running GPU work: they share GPU memory and distort each other's timings. Unit tests do not need the GPU.
+
+## WSL
+
+- The scale experiment's baselines (Face, TOUCH, TDBase) run in the WSL distro `Ubuntu-24.04`. All distros share one VM (24 GB, set in `%USERPROFILE%\.wslconfig`), and other chats and projects use it at the same time.
+- Never run `wsl --shutdown` or `wsl --terminate`: it kills every other chat's work in WSL. If WSL stops responding, tell the user instead.
+- `backend/scale_wsl.py` holds the lock `/run/lock/benchmark.lock` around every build and measurement, so checkouts queue instead of sharing the CPU during a measurement. Run WSL baselines only through it, and treat them like GPU work: only when asked. A run that waits prints who holds the lock.
+- Keep WSL builds at 8 parallel jobs or fewer (`BUILD_JOBS` in `scale_wsl.py`): a full-width C++/CUDA build fills the VM's memory. Face and TOUCH build into a folder per checkout under `~/pierce-scale/builds`; the staged inputs and TDBase (`/root/tdbase-wsl`) are shared.
