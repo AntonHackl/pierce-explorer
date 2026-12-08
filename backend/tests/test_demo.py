@@ -162,6 +162,26 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(self.runner.run_ifc_matrix(jobs[2:])[0]["datasetReads"], 2)
         self.assertFalse(self.runner.lock.locked())
 
+    def test_timed_ifc_matrix_warms_up_then_reports_the_median(self):
+        self.prepare()
+        files = {name: self.runner.data_dir / f"{name}.pre" for name in ("structure", "electrical")}
+        for path in files.values():
+            path.touch()
+        jobs = [("ifc-x-structure-electrical", (files["structure"], files["electrical"]), (2, 2), None)]
+        self.runner.WARMUP_MIN_S = 0
+        with self.worker():
+            results, warmup = self.runner.time_ifc_matrix(jobs, runs=4)
+            # The fake worker answers in constant time, so three passes agree and the warm-up stops there.
+            self.assertEqual(warmup["passes"], 3)
+            self.assertTrue(warmup["settled"])
+            # Loading happens in the first warm-up pass; the timed passes reuse the resident data.
+            self.assertEqual(warmup["datasetReads"], 2)
+            self.assertEqual(results[0]["datasetReads"], 0)
+            self.assertEqual(len(results[0]["queryRunsMs"]), 4)
+            self.assertEqual(results[0]["completedQueries"], 7)
+            self.assertEqual(self.runner.time_ifc_matrix(jobs, runs=0)[0], [])
+        self.assertFalse(self.runner.lock.locked())
+
     def test_missing_ptx(self):
         self.prepare()
         self.runner.ptx_path().unlink()

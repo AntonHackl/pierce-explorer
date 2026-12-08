@@ -5,6 +5,7 @@ import math
 import logging
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -327,6 +328,54 @@ class PierceRunner:
             return [self._run_ifc_cell(*job) for job in jobs]
         finally:
             self.lock.release()
+
+    # A laptop GPU idles at a low clock, and one matrix pass is only ~20 ms of GPU work: a pass right after a pause
+    # ends before the clock ramps up (measured 154 ms instead of 18 ms for the Sixty5 matrix). Timed passes
+    # therefore follow untimed warm-up passes, which repeat until three in a row agree.
+    WARMUP_MIN_S = 0.5
+    WARMUP_MAX_S = 4.0
+    WARMUP_TOLERANCE = 1.15
+
+    def time_ifc_matrix(self, jobs, runs=5, warmup_jobs=None):
+        """Warm the GPU up with untimed passes over `warmup_jobs` (default `jobs`), then time `runs` passes over
+        `jobs`, all under one lock. Repeating one ~2 ms join keeps the GPU too idle to raise its clock (measured: it
+        settles at 5.8 ms instead of 2 ms), so a single join warms up with the whole matrix.
+
+        Returns (results, warmup). Each result is the last pass's, with queryExecutionMs replaced by the median
+        of the timed passes (queryRunsMs keeps them all). Datasets load during the warm-up, so its loading
+        counters are part of `warmup`. With runs=0 it only loads and warms up.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            warmup = self._warm_ifc(warmup_jobs or jobs)
+            passes = [[self._run_ifc_cell(*job) for job in jobs] for _ in range(runs)]
+        finally:
+            self.lock.release()
+        if not passes:
+            return [], warmup
+        results = []
+        for index, last in enumerate(passes[-1]):
+            times = [timed[index]["queryExecutionMs"] for timed in passes]
+            results.append({**last, "queryExecutionMs": median(times), "queryRunsMs": times})
+        return results, warmup
+
+    def _warm_ifc(self, jobs):
+        started = time.perf_counter()
+        totals, loads = [], {"datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
+        while True:
+            results = [self._run_ifc_cell(*job) for job in jobs]
+            for result in results:
+                for field in loads:
+                    loads[field] += result[field]
+            totals.append(sum(result["queryExecutionMs"] for result in results))
+            elapsed = time.perf_counter() - started
+            recent = totals[-3:]
+            settled = len(recent) == 3 and max(recent) <= self.WARMUP_TOLERANCE * min(recent)
+            if (settled and elapsed >= self.WARMUP_MIN_S) or elapsed >= self.WARMUP_MAX_S:
+                return {"passes": len(totals), "ms": elapsed * 1000, "settled": settled, **loads}
 
     def _run_ifc_cell(self, key, paths, counts, expected_pairs=None):
         start = time.perf_counter()

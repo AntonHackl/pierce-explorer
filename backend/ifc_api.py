@@ -132,11 +132,12 @@ def live_matrix(bundle_id: str, request: Request):
     directory, manifest = matrix_bundle(bundle_id)
     jobs = [live_cell(bundle_id, directory, manifest, entry) for entry in manifest["cells"]]
     try:
-        results = request.app.state.pierce_runner.run_ifc_matrix(jobs)
+        results, warmup = request.app.state.pierce_runner.time_ifc_matrix(jobs)
     except DemoError as error:
         raise HTTPException(error.status_code, str(error)) from error
+    warm_job.mark_ready(bundle_id)
     return {"cells": [{"a": entry["a"], "b": entry["b"], **result}
-                      for entry, result in zip(manifest["cells"], results)]}
+                      for entry, result in zip(manifest["cells"], results)], "warmup": warmup}
 
 
 @router.post("/{bundle_id}/live/{a}/{b}")
@@ -144,10 +145,13 @@ def live(bundle_id: str, a: str, b: str, request: Request):
     directory, manifest = matrix_bundle(bundle_id)
     entry = cell(manifest, a, b)
     try:
-        [result] = request.app.state.pierce_runner.run_ifc_matrix([live_cell(bundle_id, directory, manifest, entry)])
+        # The whole matrix warms the GPU up: one small join alone does not raise its clock.
+        [result], warmup = request.app.state.pierce_runner.time_ifc_matrix(
+            [live_cell(bundle_id, directory, manifest, entry)],
+            warmup_jobs=[live_cell(bundle_id, directory, manifest, other) for other in manifest["cells"]])
     except DemoError as error:
         raise HTTPException(error.status_code, str(error)) from error
-    return {"a": a, "b": b, **result}
+    return {"a": a, "b": b, **result, "warmup": warmup}
 
 
 @router.post("/live/reset")
@@ -156,7 +160,72 @@ def reset_live(request: Request):
         request.app.state.pierce_runner.reset_ifc()
     except DemoError as error:
         raise HTTPException(error.status_code, str(error)) from error
+    warm_job.reset()
     return {"ok": True}
+
+
+class WarmJob:
+    """Loads the matrix onto the GPU and warms the GPU up in the background, so the first live run is not cold.
+
+    States: "cold" (nothing done yet), "warming", "ready", "error". The page disables its run buttons while warming.
+    """
+
+    def __init__(self):
+        self.guard = threading.Lock()
+        self.state = {"state": "cold", "bundleId": None, "error": None}
+
+    def snapshot(self, bundle_id):
+        with self.guard:
+            if self.state["bundleId"] == bundle_id:
+                return dict(self.state)
+            return {"state": "cold", "bundleId": bundle_id, "error": None}
+
+    def mark_ready(self, bundle_id):
+        with self.guard:
+            if self.state["state"] != "warming":
+                self.state = {"state": "ready", "bundleId": bundle_id, "error": None}
+
+    def reset(self):
+        with self.guard:
+            if self.state["state"] != "warming":
+                self.state = {"state": "cold", "bundleId": None, "error": None}
+
+    def start(self, bundle_id, runner, jobs):
+        with self.guard:
+            if self.state["bundleId"] == bundle_id and self.state["state"] in ("warming", "ready"):
+                return dict(self.state)
+            self.state = {"state": "warming", "bundleId": bundle_id, "error": None}
+
+        def work():
+            state, error = "ready", None
+            try:
+                runner.time_ifc_matrix(jobs, runs=0)
+            except DemoError as failure:
+                # Busy means another run or a memory measurement holds the GPU; that run warms up on its own.
+                state, error = ("cold", None) if failure.status_code == 409 else ("error", str(failure))
+            except Exception as failure:  # noqa: BLE001 - the page must never wait on a dead job
+                state, error = "error", f"Unexpected failure: {failure}"
+            with self.guard:
+                self.state = {"state": state, "bundleId": bundle_id, "error": error}
+
+        threading.Thread(target=work, daemon=True, name="ifc-warmup").start()
+        return self.snapshot(bundle_id)
+
+
+warm_job = WarmJob()
+
+
+@router.get("/{bundle_id}/live/state")
+def live_state(bundle_id: str):
+    matrix_bundle(bundle_id)
+    return warm_job.snapshot(bundle_id)
+
+
+@router.post("/{bundle_id}/live/prepare")
+def prepare_live(bundle_id: str, request: Request):
+    directory, manifest = matrix_bundle(bundle_id)
+    jobs = [live_cell(bundle_id, directory, manifest, entry) for entry in manifest["cells"]]
+    return warm_job.start(bundle_id, request.app.state.pierce_runner, jobs)
 
 
 class MemoryJob:

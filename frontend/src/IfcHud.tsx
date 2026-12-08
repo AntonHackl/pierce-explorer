@@ -48,10 +48,10 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
 export type CellStats = { crossings: number }
 
 /** The clash matrix: one cell per discipline pair, showing its surface crossings and query time; clicking a cell inspects it. */
-export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun, memory, memoryJob, memoryOpen,
+export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warming, error, lastRun, memory, memoryJob, memoryOpen,
   onSelect, onRun, onRunJoin, onLog, onMemory }: {
-  bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; active: CellId
-  busy: false | 'join' | 'matrix' | 'unload'; error: string; lastRun?: MatrixRun
+  bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; recorded?: MatrixRun
+  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; warming: boolean; error: string; lastRun?: MatrixRun
   memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
   onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
@@ -60,7 +60,13 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
   const activeCell = bundle.cells.find(cell => cellId(cell.a, cell.b) === active) ?? bundle.cells[0]
   const activePair: [Discipline, Discipline] = [activeCell.a, activeCell.b]
   const activeRun = live[active]
+  // Recorded query times (backend/ifc_timing.py) stand in for cells that have not run live in this session.
+  const recordedMs = new Map(recorded?.cells.map(cell => [cellId(cell.a, cell.b), cell.queryExecutionMs]) ?? [])
+  const activeRecorded = recordedMs.get(active)
   const measuring = Boolean(memoryJob?.running)
+  const blocked = Boolean(busy) || measuring || warming
+  const blockedTitle = warming ? 'The GPU is getting ready; the joins can run in a moment'
+    : measuring ? 'Wait for the memory measurement to finish' : undefined
   const order = bundle.disciplines
   const cells = new Map(bundle.cells.map(cell => [cellId(cell.a, cell.b), cell]))
   const peak = Math.max(1, ...Object.values(stats).map(value => value?.crossings ?? 0))
@@ -86,10 +92,13 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
               onMouseEnter={() => setHovered([row, column])} onMouseLeave={() => setHovered(undefined)}
               onFocus={() => setHovered([row, column])} onBlur={() => setHovered(undefined)}
               title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.crossings.toLocaleString() + ' surface crossings' : '')
-                + (run ? ' · query ' + ms(run.queryExecutionMs) : ' · run the matrix to time this join')}
+                + (run ? ' · live query ' + ms(run.queryExecutionMs)
+                  : recordedMs.has(id) ? ' · recorded query ' + ms(recordedMs.get(id)!) + ' (median); run the matrix to time it live'
+                  : ' · run the matrix to time this join')}
               style={{ '--heat': value ? Math.sqrt(value.crossings / peak).toFixed(3) : 0 } as React.CSSProperties}>
               <strong>{value ? value.crossings.toLocaleString() : '…'}</strong>
-              <small>{busy ? '…' : run ? ms(run.queryExecutionMs) : '–'}</small>
+              <small data-source={run ? 'live' : recordedMs.has(id) ? 'recorded' : undefined}>
+                {busy ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
             </button>
           </td>
         })}
@@ -99,19 +108,22 @@ export function MatrixPanel({ bundle, stats, live, active, busy, error, lastRun,
       onHoverDataset={setHoveredDataset} />
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
-        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Running ' + cellName(...activePair) + ' on the GPU…'
-          : busy === 'matrix' ? 'Running the matrix on the GPU…' : 'Unloading from the GPU…'}</span>
+        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Warming up the GPU, then timing ' + cellName(...activePair) + '…'
+          : busy === 'matrix' ? 'Warming up the GPU, then timing the matrix…' : 'Unloading from the GPU…'}</span>
+          : warming ? <span className="ifc-pulse" title="The backend loads the building onto the GPU and runs the joins untimed until the GPU clock has ramped up">
+            Getting the GPU ready · the joins can run in a moment</span>
           : activeRun ? <><strong>{activeRun.resultCount.toLocaleString()}</strong> crossing pairs
             <span className="ifc-chip-meta">{cellName(...activePair)} · live · {ms(activeRun.queryExecutionMs)}</span></>
-          : <><span>{cellName(...activePair)}</span><span className="ifc-chip-meta">recorded run{lastRun ? ' · run log' : ''}</span></>}
+          : <>{stats[active] && <><strong>{stats[active]!.crossings.toLocaleString()}</strong> crossing pairs</>}
+            <span className="ifc-chip-meta">{cellName(...activePair)} · recorded{activeRecorded !== undefined ? ' · ' + ms(activeRecorded) : ''}</span></>}
       </button>
       <div className="ifc-run-actions">
-        <button className="ifc-run" disabled={Boolean(busy) || measuring} onClick={onRun}
-          title={measuring ? 'Wait for the memory measurement to finish' : 'Run all ' + bundle.cells.length + ' joins in turn'}>
+        <button className="ifc-run" disabled={blocked} onClick={onRun}
+          title={blockedTitle ?? 'Warm the GPU up, then time all ' + bundle.cells.length + ' joins five times and show the median'}>
           <Icon path={icons.play} />Run all {bundle.cells.length} joins
         </button>
-        <button className="ifc-run-one" disabled={Boolean(busy) || measuring} onClick={onRunJoin}
-          title={measuring ? 'Wait for the memory measurement to finish' : 'Run only ' + cellName(...activePair) + ' and show its details'}>
+        <button className="ifc-run-one" disabled={blocked} onClick={onRunJoin}
+          title={blockedTitle ?? 'Warm the GPU up, then time only ' + cellName(...activePair) + ' five times and show its details'}>
           Run this join
         </button>
       </div>
