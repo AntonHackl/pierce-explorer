@@ -144,7 +144,8 @@ class ApiTests(unittest.TestCase):
 
     def test_live_cell_and_matrix_use_the_runner(self):
         runner = Mock()
-        runner.run_ifc_matrix.side_effect = lambda jobs: [{"pairs": [[0, 1]], "resultCount": 1} for _ in jobs]
+        runner.time_ifc_matrix.side_effect = lambda jobs, runs=5, warmup_jobs=None: (
+            [{"pairs": [[0, 1]], "resultCount": 1} for _ in jobs], {"passes": 3})
         with tempfile.TemporaryDirectory() as path:
             client = self.client(path, runner)
             bundle_id = "b" * 32
@@ -152,15 +153,43 @@ class ApiTests(unittest.TestCase):
             directory = self.bundle(path, bundle_id, elements, [
                 ("structure", "ventilation", []), ("structure", "electrical", []), ("ventilation", "electrical", [])])
             result = client.post(f"/api/ifc/{bundle_id}/live/ventilation/electrical").json()
-            self.assertEqual(result, {"a": "ventilation", "b": "electrical", "pairs": [[0, 1]], "resultCount": 1})
-            runner.run_ifc_matrix.assert_called_once_with([(
+            self.assertEqual(result, {"a": "ventilation", "b": "electrical", "pairs": [[0, 1]], "resultCount": 1,
+                                      "warmup": {"passes": 3}})
+            self.assertEqual(runner.time_ifc_matrix.call_args.args[0], [(
                 f"ifc-{bundle_id}-ventilation-electrical",
                 (directory / "ventilation.pre", directory / "electrical.pre"), (1, 2), None)])
+            # One join warms the GPU up with the whole matrix.
+            self.assertEqual(len(runner.time_ifc_matrix.call_args.kwargs["warmup_jobs"]), 3)
             self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/electrical/ventilation").status_code, 404)
             matrix = client.post(f"/api/ifc/{bundle_id}/live/matrix").json()["cells"]
             self.assertEqual([(cell["a"], cell["b"]) for cell in matrix], [
                 ("structure", "ventilation"), ("structure", "electrical"), ("ventilation", "electrical")])
-            self.assertEqual(len(runner.run_ifc_matrix.call_args.args[0]), 3)
+            self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 3)
+
+    def test_warmup_runs_in_the_background_once(self):
+        import threading
+        runner = Mock()
+        release = threading.Event()
+        runner.time_ifc_matrix.side_effect = lambda jobs, runs=5: (release.wait(5), ([], {"passes": 3}))[1]
+        ifc_api.warm_job.state = {"state": "cold", "bundleId": None, "error": None}
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path, runner)
+            bundle_id = "e" * 32
+            self.bundle(path, bundle_id, {"structure": [{}], "plumbing": [{}]}, [("structure", "plumbing", [])])
+            self.assertEqual(client.get(f"/api/ifc/{bundle_id}/live/state").json()["state"], "cold")
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/prepare").json()["state"], "warming")
+            # A second page load while warming does not start a second warm-up.
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/live/prepare").json()["state"], "warming")
+            release.set()
+            for _ in range(100):
+                if client.get(f"/api/ifc/{bundle_id}/live/state").json()["state"] != "warming":
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(client.get(f"/api/ifc/{bundle_id}/live/state").json()["state"], "ready")
+            runner.time_ifc_matrix.assert_called_once()
+            self.assertEqual(runner.time_ifc_matrix.call_args.kwargs, {"runs": 0})
+            client.post("/api/ifc/live/reset")
+            self.assertEqual(client.get(f"/api/ifc/{bundle_id}/live/state").json()["state"], "cold")
 
     def test_memory_measurement_runs_in_the_background_under_the_runner_lock(self):
         import threading

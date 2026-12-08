@@ -2,11 +2,11 @@ import { ExplorerHeader } from './ExplorerHeader'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { IfcScene } from './IfcScene'
 import type { Presentation } from './IfcScene'
-import { RunLog, runJoin, runMatrix, unloadLive } from './IfcLive'
+import { prepareLive, recordedRun, RunLog, runJoin, runMatrix, unloadLive, warmState } from './IfcLive'
 import { IfcLoader, megabytes } from './IfcLoader'
 import type { LoadStep } from './IfcLoader'
 import { MemoryPanel, useMemory } from './IfcMemory'
-import type { LiveRun, MatrixRun } from './IfcLive'
+import type { LiveRun, MatrixRun, WarmState } from './IfcLive'
 import type { DirectionCounts } from './ifcCrossing'
 import { CrossingList, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
@@ -113,6 +113,7 @@ export function IfcPilot() {
   const [history, setHistory] = useState<MatrixRun[]>([])
   const [busy, setBusy] = useState<false | 'join' | 'matrix' | 'unload'>(false)
   const [liveError, setLiveError] = useState('')
+  const [warm, setWarm] = useState<WarmState>({ state: 'cold', error: null })
   const [lens, setLens] = useState<Lens>('crossings')
   const [direction, setDirection] = useState<DirectionFilter>('both')
   const [refineStep, setRefineStep] = useState<RefineStep>('candidates')
@@ -160,6 +161,22 @@ export function IfcPilot() {
         .catch(error => { if (!abort.signal.aborted) setLiveError(error.message) })
     }
     return () => abort.abort()
+  }, [bundle])
+
+  // Once the building is known, the backend loads the matrix and warms the GPU up in the background, so the
+  // first live run is not timed on an idle, slow-clocked GPU. The run buttons wait while it is warming.
+  useEffect(() => {
+    if (!bundle) return
+    let stopped = false
+    let timer = 0
+    const failed = (error: Error) => { if (!stopped) setWarm({ state: 'error', error: error.message }) }
+    const follow = (state: WarmState) => {
+      if (stopped) return
+      setWarm(state)
+      if (state.state === 'warming') timer = window.setTimeout(() => warmState(bundle.id).then(follow).catch(failed), 500)
+    }
+    prepareLive(bundle.id).then(follow).catch(failed)
+    return () => { stopped = true; window.clearTimeout(timer) }
   }, [bundle])
 
   const cell = bundle?.cells.find(entry => cellId(entry.a, entry.b) === active)
@@ -245,6 +262,7 @@ export function IfcPilot() {
     detail: bundle ? elementCount.toLocaleString('en-US') + ' elements · ' + bundle.floors.length + ' floors' : undefined,
   }]
   const lastRun = history.at(-1)
+  const recordedTiming = useMemo(() => bundle && recordedRun(bundle.id), [bundle])
 
   // Deselecting never moves the camera or changes the floor section.
   const clear = useCallback(() => {
@@ -380,6 +398,7 @@ export function IfcPilot() {
       await unloadLive()
       setLiveRuns({})
       setHistory([])
+      setWarm({ state: 'cold', error: null })
     } catch (error) {
       setLiveError((error as Error).message)
     } finally {
@@ -409,7 +428,8 @@ export function IfcPilot() {
         onBackgroundClick={clear}
         onOverviewPick={key => { const crossing = shown.find(item => item.key === key); if (crossing) select(crossing) }} />
       <div className="ifc-hud-column">
-        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} active={active} busy={busy} error={liveError} lastRun={lastRun}
+        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy}
+          warming={warm.state === 'warming'} error={liveError || (warm.state === 'error' ? 'GPU warm-up failed: ' + warm.error : '')} lastRun={lastRun}
           memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
@@ -424,7 +444,7 @@ export function IfcPilot() {
         contacts={contactFloors} onChoose={chooseFloor} />}
       {drawer && <Drawer title={drawer === 'log' ? 'Run log' : drawer === 'info' ? 'About this data' : drawer === 'memory' ? 'GPU memory' : 'Results'}
         onClose={() => setDrawer(null)}>
-        {drawer === 'log' && <RunLog history={history} busy={Boolean(busy)} active={active} onSelect={changeCell}
+        {drawer === 'log' && <RunLog history={history} recorded={recordedTiming} busy={Boolean(busy)} active={active} onSelect={changeCell}
           onUnload={() => void unload()} />}
         {drawer === 'memory' && <MemoryPanel measurement={memory.measurement} source={memory.source} bundleId={bundle.id}
           job={memory.job} error={memory.error} busy={Boolean(busy)}
