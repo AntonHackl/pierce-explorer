@@ -151,28 +151,48 @@ def pack_tdbase(point, objs, expected):
     return {"packedSeconds": round(time.time() - started, 1)}
 
 
-def timed_runs(command, parse, runs, timeout):
-    """One warm-up (kept if slower than WARMUP_LIMIT_S), then `runs` measured runs."""
-    measured = []
+def timed_runs(command, parse, count, runs, timeout, cwd):
+    """One warm-up (kept if slower than WARMUP_LIMIT_S), then `runs` measured runs.
+
+    `parse` reads the query time and `count` the number of result pairs the system reports.
+    Runs in `cwd` because Face and TOUCH write their result CSV to the working directory.
+    """
+    measured, pairs = [], []
     for attempt in range(runs + 1):
         started = time.time()
         try:
-            result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout)
+            result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
-            return {"status": "timeout", "timeoutS": timeout, "runsMs": measured}
+            return {"status": "timeout", "timeoutS": timeout, "runsMs": measured, "pairsRuns": pairs}
         if result.returncode:
             raise RuntimeError(f"{Path(command[0]).name} exited with {result.returncode}: "
                                f"{(result.stderr or result.stdout)[-400:]}")
-        value = parse(result.stdout + "\n" + result.stderr)
+        text = result.stdout + "\n" + result.stderr
+        try:
+            value, found = parse(text), count(text)
+        except (AttributeError, RuntimeError) as error:
+            failed = Path(cwd) / f"unparsed-{Path(command[0]).name}-{int(started)}.txt"
+            failed.write_text(f"=== STDOUT\n{result.stdout}\n=== STDERR\n{result.stderr}")
+            raise RuntimeError(f"{error}; full output in {failed}") from error
         if attempt > 0 or time.time() - started > WARMUP_LIMIT_S:
             measured.append(value)
+            pairs.append(found)
         if len(measured) == runs:
             break
-    return {"status": "measured", "medianMs": statistics.median(measured), "runsMs": measured}
+    return {"status": "measured", "medianMs": statistics.median(measured), "runsMs": measured, "pairsRuns": pairs}
 
 
 def face_ms(text):
     return int(re.search(r"Query Time: (\d+) us", text).group(1)) / 1000
+
+
+def face_pairs(text):
+    """Face and TOUCH: distinct (A, B) object pairs whose surfaces intersect."""
+    return int(re.search(r"Total Overlaps: (\d+)", text).group(1))
+
+
+def tdbase_pairs(text):
+    return int(re.search(r"results:\s*(\d+)", text).group(1))
 
 
 def tdbase_ms(text):
@@ -190,14 +210,14 @@ def run_system(system, point, runs, timeout):
     data = HOME / point
     if system in ("face", "touch"):
         exe = FACE_BUILD / f"{system}_overlap"
-        return timed_runs([str(exe), str(data / "a.pre"), str(data / "b.pre")], face_ms, runs, timeout)
+        return timed_runs([str(exe), str(data / "a.pre"), str(data / "b.pre")], face_ms, face_pairs, runs, timeout, data)
     if system == "tdbase":
         if not (data / "a.compressed.dt").is_file():
             return {"status": "not-prepared"}
         command = [str(TDBASE_BUILD / "tdbase"), "join", "-q", "intersect",
                    "--tile1", str(data / "a.compressed.dt"), "--tile2", str(data / "b.compressed.dt"),
                    "--cn", "1", "-l", "20", "-l", "40", "-l", "60", "-l", "80", "-l", "100", "-g"]
-        return timed_runs(command, tdbase_ms, runs, timeout)
+        return timed_runs(command, tdbase_ms, tdbase_pairs, runs, timeout, data)
     raise ValueError(system)
 
 

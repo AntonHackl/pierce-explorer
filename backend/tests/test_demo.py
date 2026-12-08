@@ -182,6 +182,26 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(self.runner.time_ifc_matrix(jobs, runs=0)[0], [])
         self.assertFalse(self.runner.lock.locked())
 
+    def test_repeat_query_records_completion_times_and_unloads(self):
+        self.prepare()
+        files = [self.runner.data_dir / f"{name}.pre" for name in ("a", "b")]
+        for path in files:
+            path.touch()
+        with self.worker():
+            loop = self.runner.repeat_query("scale-test", files, (2, 2), window_ms=60, warmup_s=0.01)
+            self.assertGreater(loop["warmupQueries"], 0)
+            self.assertTrue(loop["completedMs"])
+            self.assertEqual(loop["completedMs"], sorted(loop["completedMs"]))
+            self.assertLessEqual(loop["completedMs"][-1], 60)
+            self.assertEqual(len(loop["nativeMs"]), len(loop["completedMs"]))
+            # The clock is the sum of the native query times (2.5 ms each in the fake worker), not wall time.
+            self.assertEqual(loop["completedMs"], [2.5 * (i + 1) for i in range(24)])
+            self.assertGreater(loop["resultCount"], 0)
+            # The pair is gone from the worker and from the runner's registry.
+            self.assertNotIn("scale-test", self.runner.resident)
+            self.assertNotIn("scale-test", self.runner.ifc_counts)
+        self.assertFalse(self.runner.lock.locked())
+
     def test_missing_ptx(self):
         self.prepare()
         self.runner.ptx_path().unlink()
