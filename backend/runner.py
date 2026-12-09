@@ -290,10 +290,14 @@ class PierceRunner:
                     raise ValueError("Invalid query phase timings")
                 phase_timings = {name: self._number(phases, name, integer=True) / 1000
                                  for name in ("estimation", "trace", "compaction", "download")}
+                # Workers built before the trace was split by direction report only its total.
+                trace_directions = None
+                if "traceAToB" in phases or "traceBToA" in phases:
+                    trace_directions = [self._number(phases, name, integer=True) / 1000 for name in ("traceAToB", "traceBToA")]
                 counts = self.ifc_counts[key] if key in self.ifc_counts else (CATALOG[key]["countA"], CATALOG[key]["countB"])
                 result = {"workloadId": key, "queryExecutionMs": self._number(result, "queryExecutionUs") / 1000,
                           "benchmarkPhaseSumMs": self._number(result, "benchmarkPhaseSumUs") / 1000,
-                          "phaseTimingsMs": phase_timings,
+                          "phaseTimingsMs": phase_timings, "traceDirectionsMs": trace_directions,
                           "resultCount": result_count, "completedQueries": count,
                           "actualSelectivity": result_count / (counts[0] * counts[1]),
                           "rawHitCount": self._number(result, "rawHitCount", integer=True),

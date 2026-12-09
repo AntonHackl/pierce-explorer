@@ -23,14 +23,11 @@ export type Crossing = {
   key: string; pair: Pair; a: Element; b: Element; disciplines: [Discipline, Discipline]
   floor: number | null; center: Point; label: string; confirmed: boolean
 }
-export type Lens = 'crossings' | 'directions' | 'refine'
+export type Lens = 'crossings' | 'directions' | 'compare'
 export type DirectionFilter = 'both' | 'forward' | 'reverse'
-export type RefineStep = 'candidates' | 'refined'
-export type OverviewItem = {
-  key: string; position: Point; color: string; split?: string; box?: [Point, Point]; faded?: boolean
-  /** Relative dot size. */
-  scale?: number
-}
+/** Compare lens: TOUCH finding candidates, TOUCH checking them, or Pierce. */
+export type CompareStep = 'find' | 'check' | 'pierce'
+export type OverviewItem = { key: string; position: Point; color: string; split?: string; box?: [Point, Point]; faded?: boolean }
 
 export const cellId = (a: Discipline, b: Discipline): CellId => `${a}-${b}`
 export const labels: Record<Discipline, string> = {
@@ -124,6 +121,9 @@ export function makeCrossing(pair: Pair, a: Element, b: Element, cell: Cell, flo
     label: kindOf(a) + ' × ' + kindOf(b).toLowerCase(),
   }
 }
+
+/** The Directions lens and Pierce's side of the Compare lens both show which mesh's edges pierce the other. */
+export const showsDirections = (lens: Lens, step: CompareStep) => lens === 'directions' || (lens === 'compare' && step === 'pierce')
 
 export function matchesDirection(counts: DirectionCounts | null | undefined, filter: DirectionFilter) {
   if (filter === 'both') return true

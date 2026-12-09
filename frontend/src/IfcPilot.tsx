@@ -8,10 +8,11 @@ import type { LoadStep } from './IfcLoader'
 import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun, WarmState } from './IfcLive'
 import type { DirectionCounts } from './ifcCrossing'
-import { CrossingList, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
+import { CrossingList, DirectionStatus, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
-import type { Bundle, Cell, CellId, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, RefineStep, Selection } from './ifcModel'
-import { cellId, directionColor, disciplines, makeCrossing, matchesDirection } from './ifcModel'
+import { ComparePanel, boxTests, useBaselines, useTouchWork } from './IfcCompare'
+import type { Bundle, Cell, CellId, CompareStep, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, Selection } from './ifcModel'
+import { cellId, directionColor, disciplines, makeCrossing, matchesDirection, showsDirections } from './ifcModel'
 import './ifc.css'
 
 type Candidate = { pair: Pair; confirmed: boolean }
@@ -106,17 +107,17 @@ export function IfcPilot() {
   const [error, setError] = useState('')
   const [dataLoad, setDataLoad] = useState<DataLoad>({ stage: 'connect', received: 0, total: 0 })
   const [recorded, setRecorded] = useState<Partial<Record<CellId, Pair[]>>>({})
-  const [candidates, setCandidates] = useState<Partial<Record<CellId, Candidate[]>>>({})
-  const [candidateError, setCandidateError] = useState('')
   const [active, setActive] = useState<CellId>(preferredCell)
   const [liveRuns, setLiveRuns] = useState<Partial<Record<CellId, LiveRun>>>({})
   const [history, setHistory] = useState<MatrixRun[]>([])
   const [busy, setBusy] = useState<false | 'join' | 'matrix' | 'unload'>(false)
+  // The cell a single join is timing; the user may select another cell meanwhile.
+  const [runningJoin, setRunningJoin] = useState<CellId>()
   const [liveError, setLiveError] = useState('')
   const [warm, setWarm] = useState<WarmState>({ state: 'cold', error: null })
   const [lens, setLens] = useState<Lens>('crossings')
   const [direction, setDirection] = useState<DirectionFilter>('both')
-  const [refineStep, setRefineStep] = useState<RefineStep>('candidates')
+  const [compareStep, setCompareStep] = useState<CompareStep>('find')
   const [directionCounts, setDirectionCounts] = useState<Record<string, DirectionCounts | null>>({})
   const [directionUnavailable, setDirectionUnavailable] = useState(false)
   const [floorFilter, setFloorFilter] = useState<number | null>(null)
@@ -180,16 +181,8 @@ export function IfcPilot() {
   }, [bundle])
 
   const cell = bundle?.cells.find(entry => cellId(entry.a, entry.b) === active)
-  const needCandidates = Boolean(bundle && cell && lens === 'refine' && !candidates[active])
-  useEffect(() => {
-    if (!bundle || !cell || !needCandidates) return
-    const abort = new AbortController()
-    setCandidateError('')
-    getAll<Candidate>('/api/ifc/' + bundle.id + '/candidates/' + cell.a + '/' + cell.b, abort.signal)
-      .then(result => { if (!abort.signal.aborted) setCandidates(previous => ({ ...previous, [active]: result })) })
-      .catch(error => { if (!abort.signal.aborted) setCandidateError(error.message) })
-    return () => abort.abort()
-  }, [bundle, cell, active, needCandidates])
+  const { baselines, error: baselinesError } = useBaselines(bundle?.id)
+  const { work, error: workError } = useTouchWork(bundle?.id, cell, lens === 'compare' && Boolean(baselines))
 
   const stats = useMemo(() => {
     const result: Partial<Record<CellId, CellStats>> = {}
@@ -205,16 +198,21 @@ export function IfcPilot() {
   const pairs = live?.pairs ?? recorded[active]
   const crossings = useMemo(() => bundle && cell && pairs
     ? crossingsFrom(bundle, cell, pairs.map(pair => ({ pair, confirmed: true }))) : [], [bundle, cell, pairs])
-  const cellCandidates = candidates[active]
+  // TOUCH's own candidate pairs: every pair whose bounding boxes overlap, and whether its surfaces cross.
+  const cellCandidates = useMemo(() => work?.candidates.map(([a, b, crosses]): Candidate => ({ pair: [a, b], confirmed: crosses > 0 })), [work])
   const candidateCrossings = useMemo(() => bundle && cell && cellCandidates
     ? crossingsFrom(bundle, cell, cellCandidates) : [], [bundle, cell, cellCandidates])
-  const confirmedCandidates = useMemo(() => candidateCrossings.filter(crossing => crossing.confirmed), [candidateCrossings])
-  // Filter step: every box-overlap candidate. Refine step: only the pairs that really cross.
-  const lensSet = lens !== 'refine' ? crossings
-    : refineStep === 'refined' ? confirmedCandidates : candidateCrossings
-  const directional = useMemo(() => lens === 'directions'
+  const triangleTests = useMemo(() => new Map(work?.candidates.map(([a, b, , tests]) =>
+    [cellId(work.a, work.b) + ':' + a + ':' + b, tests])), [work])
+  // Finding shows all of TOUCH's candidates, true and false positives; checking keeps the ones that cross.
+  const checkedCrossings = useMemo(() => candidateCrossings.filter(crossing => crossing.confirmed), [candidateCrossings])
+  const findStep = lens === 'compare' && compareStep === 'find'
+  const touchStep = lens === 'compare' && compareStep !== 'pierce'
+  const lensSet = !touchStep ? crossings : findStep ? candidateCrossings : checkedCrossings
+  const directions = showsDirections(lens, compareStep)
+  const directional = useMemo(() => directions
     ? lensSet.filter(crossing => matchesDirection(directionCounts[crossing.key], direction)) : lensSet,
-  [lens, lensSet, directionCounts, direction])
+  [directions, lensSet, directionCounts, direction])
   const kinds = useMemo(() => {
     const counts = new Map<string, number>()
     for (const crossing of directional) {
@@ -232,20 +230,19 @@ export function IfcPilot() {
   const activeIndex = shown.findIndex(crossing => crossing.key === activeKey)
   const selected = activeKey ? lensSet.find(crossing => crossing.key === activeKey) : undefined
   const overview = useMemo((): OverviewItem[] => shown.map(crossing => {
-    if (lens === 'directions') return directionItem(crossing, directionCounts[crossing.key], direction)
-    if (lens === 'refine') {
-      const base = { key: crossing.key, position: crossing.center, scale: 0.7 }
-      if (refineStep === 'refined') return { ...base, color: lensColors.confirmed }
-      // Filter step: candidates that also have a surface crossing are half orange, half green.
-      return { ...base, color: lensColors.candidate, split: crossing.confirmed ? lensColors.confirmed : undefined }
+    if (directions) return directionItem(crossing, directionCounts[crossing.key], direction)
+    if (findStep) {
+      // Candidates whose surfaces also cross are half yellow, half purple.
+      return { key: crossing.key, position: crossing.center, color: lensColors.candidate,
+        split: crossing.confirmed ? lensColors.confirmed : undefined }
     }
     return { key: crossing.key, position: crossing.center, color: lensColors.crossing }
-  }), [shown, lens, directionCounts, direction, refineStep])
-  const presentation: Presentation = lens === 'refine' ? refineStep : lens === 'directions'
+  }), [shown, directions, directionCounts, direction, findStep])
+  const presentation: Presentation = findStep ? 'candidates' : directions
     ? direction === 'both' ? 'combined' : direction : 'plain'
   const directionCell = useMemo((): [Discipline, Discipline] => cell ? [cell.a, cell.b] : ['structure', 'ventilation'], [cell])
-  const directionPairs = useMemo((): [Element, Element][] => lens === 'directions'
-    ? crossings.map(crossing => [crossing.a, crossing.b]) : [], [lens, crossings])
+  const directionPairs = useMemo((): [Element, Element][] => directions
+    ? crossings.map(crossing => [crossing.a, crossing.b]) : [], [directions, crossings])
   const measured = useMemo(() => crossings.filter(crossing => directionCounts[crossing.key] !== undefined).length,
     [crossings, directionCounts])
   const loadDisciplines = useMemo(() => disciplines.filter(discipline => visible[discipline]), [visible])
@@ -287,8 +284,8 @@ export function IfcPilot() {
   }, [])
 
   // Drop the selection only once the current view's data has loaded and no longer contains the crossing,
-  // e.g. a rejected candidate after switching to the refined step.
-  const lensReady = lens === 'refine' ? cellCandidates !== undefined : pairs !== undefined
+  // e.g. a candidate that doesn't cross after switching to Pierce.
+  const lensReady = touchStep ? cellCandidates !== undefined : pairs !== undefined
   useEffect(() => {
     if (activeKey && lensReady && !selected) clear()
   }, [activeKey, lensReady, selected, clear])
@@ -341,7 +338,7 @@ export function IfcPilot() {
     if (!keep) clear()
   }
 
-  // The selected crossing stays selected across lenses, directions, refine steps and type filters.
+  // The selected crossing stays selected across lenses, directions, compare steps and type filters.
   function changeLens(next: Lens) {
     if (next === lens) return
     setKind(null)
@@ -378,6 +375,7 @@ export function IfcPilot() {
   async function runOne() {
     if (!bundle || !cell) return
     setBusy('join')
+    setRunningJoin(cellId(cell.a, cell.b))
     setLiveError('')
     try {
       const { run, summary } = await runJoin(bundle.id, cell.a, cell.b)
@@ -388,6 +386,7 @@ export function IfcPilot() {
       setLiveError((error as Error).message)
     } finally {
       setBusy(false)
+      setRunningJoin(undefined)
     }
   }
 
@@ -406,8 +405,10 @@ export function IfcPilot() {
     }
   }
 
+  const directionStatus = <DirectionStatus measured={measured} total={crossings.length} unavailable={directionUnavailable} />
   const card = bundle && selected ? <InspectCard
-    crossing={selected} lens={lens} refineStep={refineStep}
+    crossing={selected} lens={lens} compareStep={compareStep} triangleTests={triangleTests.get(selected.key)}
+    probe={work && findStep ? { discipline: work.probeSide, tests: boxTests(work, (work.probeSide === work.a ? selected.a : selected.b).id) } : undefined}
     counts={selected ? directionCounts[selected.key] : undefined} contacts={contacts} floors={bundle.floors}
     contactFloors={contactFloors} zoomed={zoomed} onZoom={zoomed ? zoomOut : zoomIn} onClose={clear} /> : null
 
@@ -428,17 +429,16 @@ export function IfcPilot() {
         onBackgroundClick={clear}
         onOverviewPick={key => { const crossing = shown.find(item => item.key === key); if (crossing) select(crossing) }} />
       <div className="ifc-hud-column">
-        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy}
+        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy} runningJoin={runningJoin}
           warming={warm.state === 'warming'} error={liveError || (warm.state === 'error' ? 'GPU warm-up failed: ' + warm.error : '')} lastRun={lastRun}
           memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
-          direction={direction} onDirection={setDirection}
-          measured={measured} measureTotal={crossings.length} directionUnavailable={directionUnavailable}
-          refineStep={refineStep} onRefineStep={setRefineStep}
-          candidates={cellCandidates?.length} confirmed={confirmedCandidates.length || cell.pairCount}
-          candidateError={candidateError} />
+          direction={direction} onDirection={setDirection} directionStatus={directionStatus}
+          compare={<ComparePanel bundle={bundle} cell={cell} baselines={baselines} baselinesError={baselinesError}
+            work={work} workError={workError} step={compareStep} onStep={setCompareStep}
+            direction={direction} onDirection={setDirection} directionStatus={directionStatus} />} />
       </div>
       {!drawer && <FloorRail floors={bundle.floors} counts={floorCounts} filter={floorFilter}
         contacts={contactFloors} onChoose={chooseFloor} />}
@@ -451,7 +451,7 @@ export function IfcPilot() {
           onMeasure={() => void memory.measure()} />}
         {drawer === 'info' && <InfoPanel bundle={bundle} showStats={showStats} onStats={setShowStats} />}
         {drawer === 'list' && <CrossingList crossings={shown} kinds={kinds} kind={kind} activeKey={activeKey} floors={bundle.floors}
-          lens={lens} counts={directionCounts} onKind={setKind} onSelect={crossing => select(crossing, zoomed)} />}
+          lens={lens} compareStep={compareStep} counts={directionCounts} onKind={setKind} onSelect={crossing => select(crossing, zoomed)} />}
       </Drawer>}
       <div className="ifc-hud-bottom">
         <LayerDock layers={bundle.disciplines} visible={visible} opacity={opacity}

@@ -57,6 +57,7 @@ for line in sys.stdin:
                                   'phaseTimingsUs': {
                                       'estimation': -1 if mode == 'negative_phase' else 500,
                                       'trace': 1200, 'compaction': 250, 'download': 50,
+                                      **({} if mode == 'undirected_trace' else {'traceAToB': 700, 'traceBToA': 480}),
                                   }}
     elif command == 'unload':
         if mode != 'bad_unload':

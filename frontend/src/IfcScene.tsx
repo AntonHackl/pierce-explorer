@@ -12,7 +12,7 @@ import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
 type ChunkMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>
 type LoadedChunk = { descriptor: Chunk; mesh: ChunkMesh }
 type ElementSource = { mesh: LoadedChunk['mesh']; range: Chunk['ranges'][number] }
-export type Presentation = 'plain' | 'combined' | Direction | 'candidates' | 'refined'
+export type Presentation = 'plain' | 'combined' | Direction | 'candidates'
 type PartProgress = { done: number; total: number }
 /** Geometry loading: bytes per discipline, then a short step that builds the view once everything has arrived. */
 type Loading = { initial: boolean; since: number; stage: 'geometry' | 'view'; parts: Partial<Record<Discipline, PartProgress>> }
@@ -132,19 +132,16 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
   const tints = new Float32Array(items.length * 3)
   const splits = new Float32Array(items.length * 3)
   const alphas = new Float32Array(items.length)
-  const scales = new Float32Array(items.length)
   items.forEach((item, index) => {
     positions.set(item.position, index * 3)
     color.set(item.color).toArray(tints, index * 3)
     color.set(item.split ?? item.color).toArray(splits, index * 3)
     alphas[index] = item.faded ? 0.4 : 1
-    scales[index] = item.scale ?? 1
   })
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3))
   geometry.setAttribute('split', new THREE.BufferAttribute(splits, 3))
   geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1))
-  geometry.setAttribute('scale', new THREE.BufferAttribute(scales, 1))
   const dots = new THREE.Points(geometry, new THREE.ShaderMaterial({
     uniforms: {
       size: { value: 10 * pixelRatio }, dim: { value: dim },
@@ -153,7 +150,6 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
       attribute vec3 tint;
       attribute vec3 split;
       attribute float alpha;
-      attribute float scale;
       uniform float size;
       uniform float dim;
       varying vec3 left;
@@ -163,7 +159,7 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
         left = tint;
         right = split;
         opacity = alpha * dim;
-        gl_PointSize = size * scale;
+        gl_PointSize = size;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
@@ -577,11 +573,10 @@ export function IfcScene(props: Props) {
       if (findFloor && next.selection.started !== undefined) inspectStart = next.selection.started
       const pairSelected = next.selection.elements.length === 2
       const boxesOnly = next.presentation === 'candidates' && pairSelected
-      const refinement = next.presentation === 'refined'
       const crossingSelected = pairSelected && !next.selection.rejected && !boxesOnly
       const showDirections = next.presentation === 'combined' || next.presentation === 'forward' || next.presentation === 'reverse'
       const direction = next.presentation === 'forward' || next.presentation === 'reverse' ? next.presentation : undefined
-      const contextOpacity = boxesOnly ? 0.08 : crossingSelected || (refinement && pairSelected) ? 0.22 : 1
+      const contextOpacity = boxesOnly ? 0.08 : crossingSelected ? 0.22 : 1
       for (const discipline of Object.keys(materials) as Discipline[]) {
         setMaterialOpacity(materials[discipline], next.opacity[discipline] * contextOpacity)
       }
@@ -602,19 +597,14 @@ export function IfcScene(props: Props) {
         if (next.visible[discipline] && boxesOnly) {
           overlay.add(faintBox(box(element), palette[discipline]))
         } else if (next.visible[discipline] && next.selection.rejected) {
-          const helper = new THREE.Box3Helper(box(element), refinement ? candidateColor : selectedPalette[discipline])
-          if (refinement && next.selection.rejected && !Array.isArray(helper.material)) {
-            helper.material.transparent = true
-            helper.material.opacity = 0.45
-          }
-          overlay.add(helper)
+          overlay.add(new THREE.Box3Helper(box(element), selectedPalette[discipline]))
         }
         const source = elementChunks.get(discipline + ':' + element.id)
         if (source) {
           selectedSources.push(source)
           const highlight = highlights[discipline]
-          // Candidate and refine steps keep discipline colours so the meshes stay distinct from the orange boxes.
-          highlight.color.setHex(showDirections || refinement || boxesOnly ? palette[discipline] : selectedPalette[discipline])
+          // The candidate step keeps discipline colours so the meshes stay distinct from the yellow boxes.
+          highlight.color.setHex(showDirections || boxesOnly ? palette[discipline] : selectedPalette[discipline])
           setMaterialOpacity(highlight, next.opacity[discipline])
           highlightRange(source, materials[discipline], highlight)
           highlightedChunks.set(source.mesh, materials[discipline])
@@ -709,7 +699,7 @@ export function IfcScene(props: Props) {
       }
       activePoints = [...(markers.length && showMarkers ? markers.map(({ point }) => point) : []), ...(anchorPoint ? [anchorPoint] : [])]
       if (fit) {
-        const focused = hasContacts ? contactBox.expandByScalar(0.18) : crossingSelected && !refinement ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
+        const focused = hasContacts ? contactBox.expandByScalar(0.18) : crossingSelected ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
           ? overlapBounds.expandByScalar(0.5) : selectionBounds
         focused.min.z = Math.max(zMin, focused.min.z)
         focused.max.z = Math.min(zMax, focused.max.z)

@@ -2,8 +2,8 @@ import { useState } from 'react'
 import type React from 'react'
 import type { ReactNode } from 'react'
 import type { DirectionCounts } from './ifcCrossing'
-import type { Bundle, CellId, Crossing, DirectionFilter, Discipline, Floor, Lens, Point, RefineStep } from './ifcModel'
-import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, signalColors } from './ifcModel'
+import type { Bundle, CellId, CompareStep, Crossing, DirectionFilter, Discipline, Floor, Lens, Point } from './ifcModel'
+import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, showsDirections, signalColors } from './ifcModel'
 import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { MemorySection } from './IfcMemory'
@@ -48,10 +48,10 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
 export type CellStats = { crossings: number }
 
 /** The clash matrix: one cell per discipline pair, showing its surface crossings and query time; clicking a cell inspects it. */
-export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warming, error, lastRun, memory, memoryJob, memoryOpen,
+export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runningJoin, warming, error, lastRun, memory, memoryJob, memoryOpen,
   onSelect, onRun, onRunJoin, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; recorded?: MatrixRun
-  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; warming: boolean; error: string; lastRun?: MatrixRun
+  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; runningJoin?: CellId; warming: boolean; error: string; lastRun?: MatrixRun
   memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
   onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
@@ -60,6 +60,9 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
   const activeCell = bundle.cells.find(cell => cellId(cell.a, cell.b) === active) ?? bundle.cells[0]
   const activePair: [Discipline, Discipline] = [activeCell.a, activeCell.b]
   const activeRun = live[active]
+  // Only the cells being timed wait for a new number: every cell for the matrix, one for a single join.
+  const timing = (id: CellId) => busy === 'matrix' || (busy === 'join' && id === runningJoin)
+  const runningCell = runningJoin ? bundle.cells.find(cell => cellId(cell.a, cell.b) === runningJoin) : undefined
   // Recorded query times (backend/ifc_timing.py) stand in for cells that have not run live in this session.
   const recordedMs = new Map(recorded?.cells.map(cell => [cellId(cell.a, cell.b), cell.queryExecutionMs]) ?? [])
   const activeRecorded = recordedMs.get(active)
@@ -98,7 +101,7 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
               style={{ '--heat': value ? Math.sqrt(value.crossings / peak).toFixed(3) : 0 } as React.CSSProperties}>
               <strong>{value ? value.crossings.toLocaleString() : '…'}</strong>
               <small data-source={run ? 'live' : recordedMs.has(id) ? 'recorded' : undefined}>
-                {busy ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
+                {timing(id) ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
             </button>
           </td>
         })}
@@ -108,7 +111,7 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
       onHoverDataset={setHoveredDataset} />
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
-        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Warming up the GPU, then timing ' + cellName(...activePair) + '…'
+        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Warming up the GPU, then timing ' + (runningCell ? cellName(runningCell.a, runningCell.b) : cellName(...activePair)) + '…'
           : busy === 'matrix' ? 'Warming up the GPU, then timing the matrix…' : 'Unloading from the GPU…'}</span>
           : warming ? <span className="ifc-pulse" title="The backend loads the building onto the GPU and runs the joins untimed until the GPU clock has ramped up">
             Getting the GPU ready · the joins can run in a moment</span>
@@ -132,32 +135,29 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
   </section>
 }
 
-function RefineFunnel({ candidates, confirmed }: { candidates: number; confirmed: number }) {
-  const rejected = candidates - confirmed
-  return <div className="ifc-funnel">
-    <div className="ifc-funnel-bar" aria-hidden="true"><span style={{ width: 100 * confirmed / Math.max(candidates, 1) + '%' }} /></div>
-    <div className="ifc-funnel-legend">
-      <span data-kind="confirmed">{confirmed.toLocaleString()} surface crossings</span>
-      <span data-kind="rejected">{rejected.toLocaleString()} box overlap only
-        {' '}({(rejected / Math.max(candidates, 1)).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 0 })})</span>
-    </div>
-  </div>
+/** Progress of measuring each crossing's direction in the 3D view, wherever directions are shown. */
+export function DirectionStatus({ measured, total, unavailable }: { measured: number; total: number; unavailable: boolean }) {
+  return unavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
+    : measured < total ? <div className="ifc-progress" role="status">
+      <span>Measuring directions · {measured.toLocaleString()} / {total.toLocaleString()}</span>
+      <div><i style={{ width: 100 * measured / Math.max(total, 1) + '%' }} /></div>
+    </div> : null
 }
 
-export function LensBar({ lens, cell, onLens, direction, onDirection, measured, measureTotal,
-  directionUnavailable, refineStep, onRefineStep, candidates, confirmed, candidateError }: {
+export function LensBar({ lens, cell, onLens, direction, onDirection, directionStatus, compare }: {
   lens: Lens; cell: [Discipline, Discipline]; onLens: (lens: Lens) => void
   direction: DirectionFilter; onDirection: (filter: DirectionFilter) => void
-  measured: number; measureTotal: number; directionUnavailable: boolean
-  refineStep: RefineStep; onRefineStep: (step: RefineStep) => void
-  candidates?: number; confirmed: number; candidateError: string
+  /** A DirectionStatus, shared with the compare lens. */
+  directionStatus: ReactNode
+  /** The compare lens's content: TOUCH and Pierce on this cell. */
+  compare: ReactNode
 }) {
   const [a, b] = cell
   return <section className="ifc-hud ifc-lens" aria-label="Lens">
     <Segmented label="Lens" value={lens} onChange={onLens} options={[
       { value: 'crossings', label: 'Crossings' },
       { value: 'directions', label: 'Directions' },
-      { value: 'refine', label: 'Filter & refine' },
+      { value: 'compare', label: 'Compare', title: 'How TOUCH and Pierce spend their work on this join' },
     ]} />
     {lens === 'crossings' && <>
       <p className="ifc-lens-copy">Each dot marks a place where {labels[a].toLowerCase()} and {labels[b].toLowerCase()} surfaces cross. Click a dot to inspect it.</p>
@@ -169,26 +169,9 @@ export function LensBar({ lens, cell, onLens, direction, onDirection, measured, 
         { value: 'forward', label: <><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges</>, title: labels[a] + ' edges through ' + labels[b].toLowerCase() + ' faces' },
         { value: 'reverse', label: <><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges</>, title: labels[b] + ' edges through ' + labels[a].toLowerCase() + ' faces' },
       ]} />
-      {directionUnavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
-        : measured < measureTotal && <div className="ifc-progress" role="status">
-          <span>Measuring directions · {measured.toLocaleString()} / {measureTotal.toLocaleString()}</span>
-          <div><i style={{ width: 100 * measured / Math.max(measureTotal, 1) + '%' }} /></div>
-        </div>}
+      {directionStatus}
     </>}
-    {lens === 'refine' && <>
-      <ol className="ifc-steps">
-        <li><button aria-pressed={refineStep === 'candidates'} onClick={() => onRefineStep('candidates')}>
-          <small>1 · Filter</small><strong>{candidates?.toLocaleString() ?? '…'}</strong> box overlaps</button></li>
-        <li><button aria-pressed={refineStep === 'refined'} onClick={() => onRefineStep('refined')}>
-          <small>2 · Refine</small><strong>{confirmed.toLocaleString()}</strong>
-          surface crossings</button></li>
-      </ol>
-      <p className="ifc-lens-copy">{refineStep === 'candidates'
-        ? 'Every dot is a pair whose bounding boxes overlap. Half-green dots also have a real surface crossing; plain orange ones never touch.'
-        : 'The surface test keeps only the pairs whose meshes really cross.'}</p>
-      {candidates !== undefined && refineStep === 'refined' && <RefineFunnel candidates={candidates} confirmed={confirmed} />}
-      {candidateError && <p className="ifc-error" role="alert">{candidateError}</p>}
-    </>}
+    {lens === 'compare' && compare}
   </section>
 }
 
@@ -279,8 +262,12 @@ function overlapSize([aLow, aHigh]: [Point, Point], [bLow, bHigh]: [Point, Point
   return [0, 1, 2].map(k => length(Math.max(0, Math.min(aHigh[k], bHigh[k]) - Math.max(aLow[k], bLow[k])))).join(' × ')
 }
 
-export function InspectCard({ crossing, lens, refineStep, counts, contacts, floors, contactFloors, zoomed, onZoom, onClose }: {
-  crossing?: Crossing; lens: Lens; refineStep: RefineStep
+export function InspectCard({ crossing, lens, compareStep, triangleTests, probe, counts, contacts, floors, contactFloors, zoomed, onZoom, onClose }: {
+  crossing?: Crossing; lens: Lens; compareStep: CompareStep
+  /** TOUCH's triangle tests for this candidate pair, in the compare lens's check step. */
+  triangleTests?: number
+  /** Box tests TOUCH spent on the candidate's element from the probing discipline, in the find step. */
+  probe?: { discipline: Discipline; tests: number }
   counts?: DirectionCounts | null; contacts: number | null; floors: Floor[]; contactFloors: number[]; zoomed: boolean; onZoom: () => void; onClose: () => void
 }) {
   let title: string
@@ -292,16 +279,22 @@ export function InspectCard({ crossing, lens, refineStep, counts, contacts, floo
     const names = shown.map(index => floorShort(floors[index], index))
     place = names.length > 1 ? 'Spans floors ' + names.slice(0, -1).join(', ') + ' and ' + names.at(-1)
       : shown.length ? floorLabel(floors[shown[0]]) : 'Outside the storey sections'
-    if (lens === 'refine' && refineStep === 'candidates') {
-      body = <><p className="ifc-verdict" data-kind="candidate">Bounding boxes overlap</p>
-        <p className="ifc-card-metric">Overlap <strong>{overlapSize(crossing.a.bounds, crossing.b.bounds)}</strong></p>
-        <p className="ifc-muted">{crossing.confirmed ? 'The surfaces also cross, so this pair survives refinement.'
-          : 'The surfaces never touch, so refinement drops this pair.'}</p></>
-    } else if (lens === 'refine') {
-      body = crossing.confirmed
-        ? <p className="ifc-verdict" data-kind="confirmed">Surface crossing confirmed</p>
-        : <><p className="ifc-verdict" data-kind="rejected">Rejected</p><p className="ifc-muted">The boxes overlap, but the surfaces never touch.</p></>
-    } else if (lens === 'directions') {
+    if (lens === 'compare' && compareStep === 'find') {
+      body = <><p className="ifc-verdict" data-kind={crossing.confirmed ? 'confirmed' : 'candidate'}>
+        {crossing.confirmed ? 'Candidate · surfaces cross' : 'Candidate · only the boxes overlap'}</p>
+        <p className="ifc-card-metric">Box overlap <strong>{overlapSize(crossing.a.bounds, crossing.b.bounds)}</strong></p>
+        {probe && <p className="ifc-muted">Finding the candidates of this {labels[probe.discipline].toLowerCase()} element
+          took {probe.tests.toLocaleString()} box {probe.tests === 1 ? 'comparison' : 'comparisons'}.</p>}
+        {triangleTests !== undefined && <p className="ifc-muted">{crossing.confirmed
+          ? `Checking finds the crossing after ${triangleTests.toLocaleString()} triangle ${triangleTests === 1 ? 'test' : 'tests'}.`
+          : `Checking tests all ${triangleTests.toLocaleString()} triangles before dropping the pair.`}</p>}</>
+    } else if (lens === 'compare' && compareStep === 'check') {
+      const tests = triangleTests ?? 0
+      body = <><p className="ifc-verdict" data-kind="confirmed">Crossing · kept after checking</p>
+        {triangleTests !== undefined && <p className="ifc-card-metric">Found after <strong>{tests.toLocaleString()}</strong> triangle {tests === 1 ? 'test' : 'tests'}</p>}
+        {contacts !== null && <p className="ifc-card-metric">{contacts ? <><strong>{contacts}</strong> contact {contacts === 1 ? 'point' : 'points'}</>
+          : 'No contact point in this floor section'}</p>}</>
+    } else if (showsDirections(lens, compareStep)) {
       body = <DirectionSplit counts={counts} cell={crossing.disciplines} />
     } else {
       body = <>
@@ -322,8 +315,10 @@ export function InspectCard({ crossing, lens, refineStep, counts, contacts, floo
   </div>
 }
 
-export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, counts, onKind, onSelect }: {
+export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, compareStep, counts, onKind, onSelect }: {
   crossings: Crossing[]; kinds: [string, number][]; kind: string | null; activeKey: string; floors: Floor[]; lens: Lens
+  /** The find step marks which candidates cross; later steps list only crossings. */
+  compareStep: CompareStep
   counts: Record<string, DirectionCounts | null>; onKind: (kind: string | null) => void; onSelect: (crossing: Crossing) => void
 }) {
   const [limit, setLimit] = useState(200)
@@ -340,13 +335,14 @@ export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, 
           <button aria-pressed={crossing.key === activeKey} onClick={() => onSelect(crossing)}>
             <span>{crossing.label}</span>
             <small>{crossing.floor === null ? '–' : floorLabel(floors[crossing.floor])}</small>
-            {lens === 'directions' && direction && <i className="ifc-badge" style={{
+            {showsDirections(lens, compareStep) && direction && <i className="ifc-badge" style={{
               background: direction.forward + direction.reverse
                 ? `linear-gradient(to right, ${directionColor(crossing.disciplines, 'forward')} ${100 * direction.forward / (direction.forward + direction.reverse)}%, ${directionColor(crossing.disciplines, 'reverse')} 0)`
                 : lensColors.pending,
             }} />}
-            {lens === 'refine' && <i className="ifc-badge" style={{ background: crossing.confirmed ? lensColors.confirmed : lensColors.candidate }}
-              title={crossing.confirmed ? 'Confirmed' : 'Rejected'} />}
+            {lens === 'compare' && compareStep === 'find' && <i className="ifc-badge" style={{
+              background: crossing.confirmed ? `linear-gradient(to right, ${lensColors.candidate} 50%, ${lensColors.confirmed} 0)` : lensColors.candidate,
+            }} title={crossing.confirmed ? 'Surfaces cross' : 'Only the boxes overlap'} />}
           </button>
         </li>
       })}
