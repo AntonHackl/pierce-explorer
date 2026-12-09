@@ -3,7 +3,7 @@ import type React from 'react'
 import type { ReactNode } from 'react'
 import type { DirectionCounts } from './ifcCrossing'
 import type { Bundle, CellId, CompareStep, Crossing, DirectionFilter, Discipline, Floor, Lens, Point } from './ifcModel'
-import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, signalColors } from './ifcModel'
+import { cellId, directionColor, floorLabel, floorShort, labels, layerColors, showsDirections, signalColors } from './ifcModel'
 import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { MemorySection } from './IfcMemory'
@@ -48,10 +48,10 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
 export type CellStats = { crossings: number }
 
 /** The clash matrix: one cell per discipline pair, showing its surface crossings and query time; clicking a cell inspects it. */
-export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warming, error, lastRun, memory, memoryJob, memoryOpen,
+export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runningJoin, warming, error, lastRun, memory, memoryJob, memoryOpen,
   onSelect, onRun, onRunJoin, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; recorded?: MatrixRun
-  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; warming: boolean; error: string; lastRun?: MatrixRun
+  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; runningJoin?: CellId; warming: boolean; error: string; lastRun?: MatrixRun
   memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
   onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
@@ -60,6 +60,9 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
   const activeCell = bundle.cells.find(cell => cellId(cell.a, cell.b) === active) ?? bundle.cells[0]
   const activePair: [Discipline, Discipline] = [activeCell.a, activeCell.b]
   const activeRun = live[active]
+  // Only the cells being timed wait for a new number: every cell for the matrix, one for a single join.
+  const timing = (id: CellId) => busy === 'matrix' || (busy === 'join' && id === runningJoin)
+  const runningCell = runningJoin ? bundle.cells.find(cell => cellId(cell.a, cell.b) === runningJoin) : undefined
   // Recorded query times (backend/ifc_timing.py) stand in for cells that have not run live in this session.
   const recordedMs = new Map(recorded?.cells.map(cell => [cellId(cell.a, cell.b), cell.queryExecutionMs]) ?? [])
   const activeRecorded = recordedMs.get(active)
@@ -98,7 +101,7 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
               style={{ '--heat': value ? Math.sqrt(value.crossings / peak).toFixed(3) : 0 } as React.CSSProperties}>
               <strong>{value ? value.crossings.toLocaleString() : '…'}</strong>
               <small data-source={run ? 'live' : recordedMs.has(id) ? 'recorded' : undefined}>
-                {busy ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
+                {timing(id) ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
             </button>
           </td>
         })}
@@ -108,7 +111,7 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
       onHoverDataset={setHoveredDataset} />
     <div className="ifc-query-result">
       <button className="ifc-result-chip" onClick={onLog} title="Open the run log with this join's details">
-        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Warming up the GPU, then timing ' + cellName(...activePair) + '…'
+        {busy ? <span className="ifc-pulse">{busy === 'join' ? 'Warming up the GPU, then timing ' + (runningCell ? cellName(runningCell.a, runningCell.b) : cellName(...activePair)) + '…'
           : busy === 'matrix' ? 'Warming up the GPU, then timing the matrix…' : 'Unloading from the GPU…'}</span>
           : warming ? <span className="ifc-pulse" title="The backend loads the building onto the GPU and runs the joins untimed until the GPU clock has ramped up">
             Getting the GPU ready · the joins can run in a moment</span>
@@ -132,11 +135,20 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, warmi
   </section>
 }
 
-export function LensBar({ lens, cell, onLens, direction, onDirection, measured, measureTotal,
-  directionUnavailable, compare }: {
+/** Progress of measuring each crossing's direction in the 3D view, wherever directions are shown. */
+export function DirectionStatus({ measured, total, unavailable }: { measured: number; total: number; unavailable: boolean }) {
+  return unavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
+    : measured < total ? <div className="ifc-progress" role="status">
+      <span>Measuring directions · {measured.toLocaleString()} / {total.toLocaleString()}</span>
+      <div><i style={{ width: 100 * measured / Math.max(total, 1) + '%' }} /></div>
+    </div> : null
+}
+
+export function LensBar({ lens, cell, onLens, direction, onDirection, directionStatus, compare }: {
   lens: Lens; cell: [Discipline, Discipline]; onLens: (lens: Lens) => void
   direction: DirectionFilter; onDirection: (filter: DirectionFilter) => void
-  measured: number; measureTotal: number; directionUnavailable: boolean
+  /** A DirectionStatus, shared with the compare lens. */
+  directionStatus: ReactNode
   /** The compare lens's content: TOUCH and Pierce on this cell. */
   compare: ReactNode
 }) {
@@ -157,11 +169,7 @@ export function LensBar({ lens, cell, onLens, direction, onDirection, measured, 
         { value: 'forward', label: <><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges</>, title: labels[a] + ' edges through ' + labels[b].toLowerCase() + ' faces' },
         { value: 'reverse', label: <><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges</>, title: labels[b] + ' edges through ' + labels[a].toLowerCase() + ' faces' },
       ]} />
-      {directionUnavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
-        : measured < measureTotal && <div className="ifc-progress" role="status">
-          <span>Measuring directions · {measured.toLocaleString()} / {measureTotal.toLocaleString()}</span>
-          <div><i style={{ width: 100 * measured / Math.max(measureTotal, 1) + '%' }} /></div>
-        </div>}
+      {directionStatus}
     </>}
     {lens === 'compare' && compare}
   </section>
@@ -286,7 +294,7 @@ export function InspectCard({ crossing, lens, compareStep, triangleTests, probe,
         {triangleTests !== undefined && <p className="ifc-card-metric">Found after <strong>{tests.toLocaleString()}</strong> triangle {tests === 1 ? 'test' : 'tests'}</p>}
         {contacts !== null && <p className="ifc-card-metric">{contacts ? <><strong>{contacts}</strong> contact {contacts === 1 ? 'point' : 'points'}</>
           : 'No contact point in this floor section'}</p>}</>
-    } else if (lens === 'directions') {
+    } else if (showsDirections(lens, compareStep)) {
       body = <DirectionSplit counts={counts} cell={crossing.disciplines} />
     } else {
       body = <>
@@ -327,7 +335,7 @@ export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, 
           <button aria-pressed={crossing.key === activeKey} onClick={() => onSelect(crossing)}>
             <span>{crossing.label}</span>
             <small>{crossing.floor === null ? '–' : floorLabel(floors[crossing.floor])}</small>
-            {lens === 'directions' && direction && <i className="ifc-badge" style={{
+            {showsDirections(lens, compareStep) && direction && <i className="ifc-badge" style={{
               background: direction.forward + direction.reverse
                 ? `linear-gradient(to right, ${directionColor(crossing.disciplines, 'forward')} ${100 * direction.forward / (direction.forward + direction.reverse)}%, ${directionColor(crossing.disciplines, 'reverse')} 0)`
                 : lensColors.pending,

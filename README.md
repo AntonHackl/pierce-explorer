@@ -118,7 +118,7 @@ All POST endpoints require JSON `{ "workloadId": "small" }` or `{ "workloadId": 
 
 **Query execution time** is synchronized native elapsed time including fresh parameters, selectivity estimation, ray tracing with hash insertion, compaction, download, and temporary buffer management. It excludes HTTP, worker communication, and log output. The first query can be slower due to lazy CUDA/driver initialization; no warmup is hidden.
 
-**Query phase breakdown** reports selectivity estimation from grid statistics, tracing and hash insertion in both directions, hash compaction, and download of unique pairs and hit counts. `phaseTimingsMs` contains `estimation`, `trace`, `compaction`, and `download` in milliseconds. Estimated pairs size the initial hash table. When insertions fail, the worker grows the table and retries the hash query.
+**Query phase breakdown** reports selectivity estimation from grid statistics, tracing and hash insertion in both directions, hash compaction, and download of unique pairs and hit counts. `phaseTimingsMs` contains `estimation`, `trace`, `compaction`, and `download` in milliseconds; `traceDirectionsMs` splits `trace` into its two launches, edges of A against B and edges of B against A (`null` from workers built before that split). Estimated pairs size the initial hash table. When insertions fail, the worker grows the table and retries the hash query.
 
 **Benchmark phase sum** adds the four reported phases. Complete query latency includes additional runtime work such as buffer allocation and release. The separate two-pass benchmark CLI retains its arguments, phase names, CSV export, and timing format.
 
@@ -272,15 +272,8 @@ lens colours contacts by which mesh's edges pierce the other. Floor and layer
 controls affect only the view; live queries always cover the whole building.
 
 The Compare lens shows where TOUCH and Pierce spend their work on the selected
-join, with Face's time alongside. *Race* splits the view and plays TOUCH (left)
-and Pierce (right) on one slowed clock: TOUCH's leaf boxes light up and its
-candidates appear and get checked, while Pierce's crossings appear at its
-measured time. Only the end times and TOUCH's switch from finding to checking
-are measured; the order within each phase is illustrative. Clicking an element
-of TOUCH's probing discipline during the race draws, on the left, the leaf boxes
-TOUCH compared it with (those holding its candidates in yellow) and, on the
-right, its edges as the rays Pierce traces, with the hit points. Outside the
-race, TOUCH's *find* step shows all candidate pairs, marking those whose
+join, with Face's time alongside. TOUCH's *find* step shows all candidate pairs,
+marking those whose
 surfaces cross; the *check* step keeps only those, with the triangle tests each
 took. The numbers come
 from `python -m backend.ifc_baselines`, which runs TOUCH and Face in WSL (as the
@@ -288,11 +281,13 @@ scale experiment does) and Pierce through the live runner, fails unless all thre
 return the bundle's pairs, and stores `baselines.json` plus per-cell
 `baselines/<a>-<b>.json` in the bundle. TOUCH is built with
 `backend/baseline_counters.patch`: it adds TOUCH's work counters and per-phase
-timers and writes out its leaf boxes (after the timed query) without changing
-the algorithm. Face is built unchanged. TOUCH builds
+timers without changing the algorithm. Face is built unchanged. TOUCH builds
 its tree on the discipline with fewer elements, which was the faster direction
-or a tie in every cell. Like the memory measurement, it uses the GPU; run it
-only when no other checkout is.
+or a tie in every cell. With `--pierce-only` it times Pierce again and keeps
+the recorded TOUCH and Face results. In the lens, Pierce's side shows its two ray
+directions, each with its own measured time; clicking one shows only the crossings
+its rays found, as the Directions lens does. Like the memory measurement, it uses
+the GPU; run it only when no other checkout is.
 
 All IFC queries use OptiX any-hit collection so that a ray can report multiple
 target elements at the same distance. Rebuild the native query targets before

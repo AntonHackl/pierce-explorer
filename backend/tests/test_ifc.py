@@ -269,24 +269,13 @@ class BaselineRecordingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             candidates, objects = Path(path) / "c.csv", Path(path) / "o.csv"
             candidates.write_text("a,b,accepted,triangle_tests\n1,4,1,3\n0,2,0,12\n")
-            objects.write_text("b,level,descent_tests,leaf_tests,object_tests,first_leaf\n2,1,5,1,3,1\n4,0,3,2,9,0\n")
+            objects.write_text("b,level,descent_tests,leaf_tests,object_tests\n2,1,5,1,3\n4,0,3,2,9\n")
             # TOUCH ran with its tree on structure, the cell's second discipline: pairs come back as (structure, plumbing).
             pairs, work = ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
             self.assertEqual(pairs, [[2, 0, 0, 12], [4, 1, 1, 3]])
             self.assertEqual(work["level"], [-1, -1, 1, -1, 0])
             self.assertEqual(work["leafTests"], [0, 0, 1, 0, 2])
-            self.assertEqual(work["firstLeaf"], [-1, -1, 1, -1, 0])
-            leaves, members = Path(path) / "l.csv", Path(path) / "m.csv"
-            leaves.write_text("leaf,min_x,min_y,min_z,max_x,max_y,max_z\n0,0,0,0,1,1,1\n1,1,0,0,2,1,1\n")
-            members.write_text("a,leaf\n0,1\n1,0\n")
-            tree = ifc_baselines.touch_tree(leaves, members, 2)
-            self.assertEqual(tree["leafOf"], [1, 0])
-            # Plumbing 2 scans leaf 1, which holds structure 0; plumbing 4 scans leaves 0-1, which hold structure 1.
-            ifc_baselines.check_scans(pairs, work, tree, tree_is_a=False)
-            tree["leafOf"] = [0, 0]
-            with self.assertRaises(ifc_baselines.RecordingError):
-                ifc_baselines.check_scans(pairs, work, tree, tree_is_a=False)
-            objects.write_text("b,level,descent_tests,leaf_tests,object_tests,first_leaf\n5,0,1,1,1,0\n")
+            objects.write_text("b,level,descent_tests,leaf_tests,object_tests\n5,0,1,1,1\n")
             with self.assertRaises(ifc_baselines.RecordingError):
                 ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
 

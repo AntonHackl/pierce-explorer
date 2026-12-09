@@ -5,10 +5,6 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
 import { directionColor, disciplines, inSection, labels, layerColors, sectionBias, signalColors } from './ifcModel'
 import { IfcLoader, megabytes } from './IfcLoader'
-import { findColor } from './IfcCompare'
-import type { TouchScan } from './IfcCompare'
-import { raceClock } from './IfcRace'
-import type { RaceSpec } from './IfcRace'
 import type { LoadStep } from './IfcLoader'
 import { countDirections, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
@@ -40,19 +36,6 @@ type Props = {
   /** Disciplines whose geometry should be loaded; others stay unloaded until requested. */
   loadDisciplines: Discipline[]
   overview: OverviewItem[]
-  /** Splits the view: TOUCH's race on the left, Pierce's on the right, same camera. Normal dots are hidden meanwhile. */
-  race: RaceSpec | null
-  /** Overlay drawn over the split view (clocks). */
-  raceHud: ReactNode
-  /** During the race: one element whose edges are drawn on Pierce's side as the rays it traces, with the hits of its crossings. */
-  closeUp: { element: [Discipline, Element]; pairs: [[Discipline, Element], [Discipline, Element]][] } | null
-  /** Unique edges of the close-up element, i.e. the rays Pierce traces for it; null when there is none. */
-  onCloseUpRays: (rays: number | null) => void
-  /** Leaf boxes drawn as outlines: the ones a TOUCH probe element was compared with. */
-  scan: TouchScan | null
-  /** Clicking an element of this discipline (when no dot is near) reports its id through onElementPick. */
-  pickDiscipline: Discipline | null
-  onElementPick: (id: number) => void
   activeKey: string
   reset: number
   restore: number
@@ -74,8 +57,6 @@ const palette = Object.fromEntries(disciplines.map(discipline => [discipline, he
 const selectedPalette = Object.fromEntries(disciplines.map(discipline => [discipline, tint(palette[discipline], 0.45)])) as Record<Discipline, number>
 const crossingColor = hex(signalColors.crossing)
 const candidateColor = hex(signalColors.candidate)
-/** Pierce's rays in the race close-up: a light tint of the crossing colour. */
-const rayColor = tint(hex(signalColors.crossing), 0.55)
 /** Direction marks are drawn on their own discipline's mesh, so they use a much lighter tint of it. */
 const edgeColor = (cell: [Discipline, Discipline], direction: Direction) => tint(hex(directionColor(cell, direction)), 0.6)
 
@@ -151,19 +132,16 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
   const tints = new Float32Array(items.length * 3)
   const splits = new Float32Array(items.length * 3)
   const alphas = new Float32Array(items.length)
-  const scales = new Float32Array(items.length)
   items.forEach((item, index) => {
     positions.set(item.position, index * 3)
     color.set(item.color).toArray(tints, index * 3)
     color.set(item.split ?? item.color).toArray(splits, index * 3)
     alphas[index] = item.faded ? 0.4 : 1
-    scales[index] = item.scale ?? 1
   })
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3))
   geometry.setAttribute('split', new THREE.BufferAttribute(splits, 3))
   geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1))
-  geometry.setAttribute('scale', new THREE.BufferAttribute(scales, 1))
   const dots = new THREE.Points(geometry, new THREE.ShaderMaterial({
     uniforms: {
       size: { value: 10 * pixelRatio }, dim: { value: dim },
@@ -172,7 +150,6 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
       attribute vec3 tint;
       attribute vec3 split;
       attribute float alpha;
-      attribute float scale;
       uniform float size;
       uniform float dim;
       varying vec3 left;
@@ -182,7 +159,7 @@ function overviewDots(items: OverviewItem[], pixelRatio: number, dim: number) {
         left = tint;
         right = split;
         opacity = alpha * dim;
-        gl_PointSize = size * scale;
+        gl_PointSize = size;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: `
@@ -334,67 +311,6 @@ async function loadChunk(bundleId: string, descriptor: Chunk, material: THREE.Me
   return { descriptor, mesh: new THREE.Mesh(geometry, material) }
 }
 
-/** Line-segment vertices outlining boxes [min x, y, z, max x, y, z]: 24 vertices per box. */
-function boxLinePositions(boxes: Float32Array) {
-  const positions = new Float32Array(boxes.length / 6 * boxEdges.length * 6)
-  let offset = 0
-  for (let base = 0; base < boxes.length; base += 6) {
-    for (const edge of boxEdges) {
-      for (const corner of edge) {
-        positions[offset++] = boxes[base + (corner & 1 ? 3 : 0)]
-        positions[offset++] = boxes[base + 1 + (corner & 2 ? 3 : 0)]
-        positions[offset++] = boxes[base + 2 + (corner & 4 ? 3 : 0)]
-      }
-    }
-  }
-  return positions
-}
-
-/** Outlines of many boxes as one line object. */
-function boxLines(boxes: Float32Array, color: number, opacity: number) {
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(boxLinePositions(boxes), 3))
-  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }))
-  lines.renderOrder = 2
-  return lines
-}
-
-/** Each distinct triangle edge of a (non-indexed) element mesh once, as line-segment vertices. */
-function uniqueEdges(geometry: THREE.BufferGeometry) {
-  const position = geometry.getAttribute('position').array
-  const seen = new Set<string>()
-  const segments: number[] = []
-  const key = (i: number) => position[i] + ',' + position[i + 1] + ',' + position[i + 2]
-  for (let triangle = 0; triangle < position.length; triangle += 9) {
-    for (let side = 0; side < 3; side++) {
-      const from = triangle + side * 3
-      const to = triangle + (side + 1) % 3 * 3
-      const a = key(from)
-      const b = key(to)
-      if (a === b) continue
-      const id = a < b ? a + '|' + b : b + '|' + a
-      if (seen.has(id)) continue
-      seen.add(id)
-      segments.push(position[from], position[from + 1], position[from + 2], position[to], position[to + 1], position[to + 2])
-    }
-  }
-  return Float32Array.from(segments)
-}
-
-/** The element whose triangle range holds `triangle`; ranges are sorted by their first triangle. */
-function rangeAt(ranges: Chunk['ranges'], triangle: number) {
-  let low = 0
-  let high = ranges.length - 1
-  while (low <= high) {
-    const middle = (low + high) >> 1
-    const range = ranges[middle]
-    if (triangle < range.first) high = middle - 1
-    else if (triangle >= range.first + range.count) low = middle + 1
-    else return range
-  }
-  return undefined
-}
-
 function clearOverlay(overlay: THREE.Group) {
   for (const child of [...overlay.children]) {
     if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments || child instanceof THREE.Points) {
@@ -408,7 +324,6 @@ function clearOverlay(overlay: THREE.Group) {
 export function IfcScene(props: Props) {
   const { bundleId, chunks, visible, selection, reset, restore, floor, opacity, overview, activeKey, card, showStats } = props
   const target = useRef<HTMLDivElement>(null)
-  const root = useRef<HTMLDivElement>(null)
   const anchor = useRef<HTMLDivElement>(null)
   const current = useRef(props)
   current.current = props
@@ -416,7 +331,7 @@ export function IfcScene(props: Props) {
   const previousFloor = useRef(floor)
   const sceneTools = useRef<{
     update: (fit: boolean, findFloor?: boolean) => void; measureDirections: () => void; restore: () => void
-    request: (wanted: Discipline[]) => void; race: (spec: RaceSpec | null) => void
+    request: (wanted: Discipline[]) => void
   }>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState<Loading | null>({ initial: true, since: 0, stage: 'geometry', parts: {} })
@@ -456,44 +371,6 @@ export function IfcScene(props: Props) {
       [discipline, new THREE.MeshLambertMaterial({ color: palette[discipline] })])) as Record<Discipline, THREE.MeshLambertMaterial>
     const highlights = Object.fromEntries(disciplines.map(discipline =>
       [discipline, new THREE.MeshBasicMaterial()])) as Record<Discipline, THREE.MeshBasicMaterial>
-    // The race draws TOUCH into raceLeft and Pierce into raceRight; each half of the canvas renders one of them.
-    const raceLeft = new THREE.Group()
-    const raceRight = new THREE.Group()
-    const raceLeftAnimation = new THREE.Group()
-    const raceRightAnimation = new THREE.Group()
-    const raceLeftCloseUp = new THREE.Group()
-    const raceRightCloseUp = new THREE.Group()
-    raceLeft.add(raceLeftAnimation, raceLeftCloseUp)
-    raceRight.add(raceRightAnimation, raceRightCloseUp)
-    raceLeft.visible = raceRight.visible = false
-    scene.add(raceLeft, raceRight)
-    let race: {
-      spec: RaceSpec; trail: THREE.LineSegments; front: THREE.LineSegments
-      found: THREE.Points; confirmed: THREE.Points; pierce: THREE.Points; confirmedBefore: Int32Array
-    } | null = null
-    let raceFrame = 0
-    // The two halves split the canvas area left free by the control panel and the floor rail, so neither view hides
-    // under them. Kept in CSS pixels; the overlay reads the divider from --race-divider.
-    let raceLayout = { height: 1, views: [[0, 1], [1, 1]] as [number, number][] }
-    const measureRace = () => {
-      const width = host.clientWidth
-      const height = host.clientHeight
-      const bounds = host.getBoundingClientRect()
-      const stage = host.closest('.ifc-stage')
-      const edge = (selector: string) => stage?.querySelector(selector)?.getBoundingClientRect()
-      const column = edge('.ifc-hud-column')
-      const rail = edge('.ifc-rail')
-      let left = column ? Math.max(0, column.right - bounds.left + 12) : 0
-      let right = rail ? Math.max(0, bounds.right - rail.left + 12) : 0
-      if (width - left - right < width * 0.4) left = right = 0
-      const half = Math.floor((width - left - right) / 2)
-      raceLayout = { height, views: [[left, half], [left + half, width - right - left - half]] }
-      root.current?.style.setProperty('--race-divider', left + half + 'px')
-      root.current?.style.setProperty('--race-left', left + 'px')
-      root.current?.style.setProperty('--race-right', right + 'px')
-      camera.aspect = Math.max(half, 1) / Math.max(height, 1)
-      camera.updateProjectionMatrix()
-    }
     // Disciplines whose chunks have all been loaded; requested ones are queued or loading.
     const ready = new Set<Discipline>()
     const requested = new Set<Discipline>()
@@ -504,7 +381,6 @@ export function IfcScene(props: Props) {
     const depthHalfSize = new THREE.Vector3()
     const viewDirection = new THREE.Vector3()
     const projected = new THREE.Vector3()
-    const raycaster = new THREE.Raycaster()
     const elementChunks = new Map<string, ElementSource>()
     const contactCache = new Map<string, Contact[]>()
     const reportedCounts = new Set<string>()
@@ -620,23 +496,7 @@ export function IfcScene(props: Props) {
       frame = requestAnimationFrame(timestamp => {
         frame = 0
         updateDepthRange()
-        if (race) {
-          const { height, views } = raceLayout
-          renderer.setScissorTest(false)
-          renderer.clear()
-          renderer.setScissorTest(true)
-          views.forEach(([x, width], index) => {
-            raceLeft.visible = index === 0
-            raceRight.visible = index === 1
-            renderer.setViewport(x, 0, width, height)
-            renderer.setScissor(x, 0, width, height)
-            renderer.render(scene, camera)
-          })
-          renderer.setScissorTest(false)
-          renderer.setViewport(0, 0, host.clientWidth, host.clientHeight)
-        } else {
-          renderer.render(scene, camera)
-        }
+        renderer.render(scene, camera)
         placeAnchor()
         if (!loadMs) return
         if (inspectStart !== undefined) {
@@ -720,17 +580,13 @@ export function IfcScene(props: Props) {
       for (const discipline of Object.keys(materials) as Discipline[]) {
         setMaterialOpacity(materials[discipline], next.opacity[discipline] * contextOpacity)
       }
-      const baseMaterial = (discipline: Discipline) => materials[discipline]
       clearOverlay(overlay)
       clearOverlay(overviewGroup)
-      clearOverlay(raceLeftCloseUp)
-      clearOverlay(raceRightCloseUp)
       for (const [mesh, base] of highlightedChunks) {
         mesh.geometry.clearGroups()
         mesh.material = base
       }
       highlightedChunks.clear()
-      for (const item of loaded) item.mesh.material = baseMaterial(item.descriptor.discipline)
       const selectionBounds = new THREE.Box3()
       let overlapBounds: THREE.Box3 | undefined
       const selectedSources: ElementSource[] = []
@@ -740,7 +596,7 @@ export function IfcScene(props: Props) {
         overlapBounds = overlapBounds ? overlapBounds.intersect(elementBounds) : elementBounds.clone()
         if (next.visible[discipline] && boxesOnly) {
           overlay.add(faintBox(box(element), palette[discipline]))
-        } else if (next.visible[discipline] && (next.selection.rejected || next.selection.outline)) {
+        } else if (next.visible[discipline] && next.selection.rejected) {
           overlay.add(new THREE.Box3Helper(box(element), selectedPalette[discipline]))
         }
         const source = elementChunks.get(discipline + ':' + element.id)
@@ -750,50 +606,10 @@ export function IfcScene(props: Props) {
           // The candidate step keeps discipline colours so the meshes stay distinct from the yellow boxes.
           highlight.color.setHex(showDirections || boxesOnly ? palette[discipline] : selectedPalette[discipline])
           setMaterialOpacity(highlight, next.opacity[discipline])
-          highlightRange(source, baseMaterial(discipline), highlight)
-          highlightedChunks.set(source.mesh, baseMaterial(discipline))
+          highlightRange(source, materials[discipline], highlight)
+          highlightedChunks.set(source.mesh, materials[discipline])
         }
       }
-      if (next.scan) {
-        // TOUCH's boxes for one element; in the race they belong to TOUCH's half only.
-        const target = race ? raceLeftCloseUp : overlay
-        if (next.scan.scanned.length) target.add(boxLines(next.scan.scanned, hex(findColor), race ? 0.35 : 0.22))
-        if (next.scan.hits.length) target.add(boxLines(next.scan.hits, candidateColor, 0.95))
-      }
-      let closeUpRays: number | null = null
-      if (race && next.closeUp) {
-        // Pierce's half: the element's own edges, each traced as a ray, and where its crossings were hit.
-        const [discipline, element] = next.closeUp.element
-        const source = elementChunks.get(discipline + ':' + element.id)
-        if (source) {
-          const geometry = elementGeometry(source)
-          const edges = uniqueEdges(geometry)
-          geometry.dispose()
-          closeUpRays = edges.length / 6
-          const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(edges, 3)),
-            new THREE.LineBasicMaterial({ color: rayColor, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false }))
-          lines.renderOrder = 3
-          raceRightCloseUp.add(lines)
-          const points: THREE.Vector3[] = []
-          for (const [[firstDiscipline, first], [secondDiscipline, second]] of next.closeUp.pairs) {
-            const key = firstDiscipline + '-' + secondDiscipline + ':' + first.id + ':' + second.id
-            let found = contactCache.get(key)
-            const left = elementChunks.get(firstDiscipline + ':' + first.id)
-            const right = elementChunks.get(secondDiscipline + ':' + second.id)
-            if (!found && left && right) {
-              const firstMesh = elementGeometry(left)
-              const secondMesh = elementGeometry(right)
-              found = findDirectionalContacts(firstMesh, secondMesh, box(first).intersect(box(second)))
-              firstMesh.dispose()
-              secondMesh.dispose()
-              contactCache.set(key, found)
-            }
-            for (const contact of found ?? []) points.push(contact.point)
-          }
-          if (points.length) raceRightCloseUp.add(crossingMarkers(points))
-        }
-      }
-      next.onCloseUpRays(closeUpRays)
       if (boxesOnly && overlapBounds && !overlapBounds.isEmpty() &&
         next.selection.elements.every(([discipline]) => next.visible[discipline])) {
         const [[firstDiscipline, first], [secondDiscipline, second]] = next.selection.elements
@@ -854,7 +670,7 @@ export function IfcScene(props: Props) {
       }
       next.onContacts(crossingSelected && showMarkers && selectedSources.length === 2 ? markers.length : null)
 
-      const items = race ? [] : next.overview.filter(item => item.key !== next.activeKey &&
+      const items = next.overview.filter(item => item.key !== next.activeKey &&
         item.position[2] >= zMin - 0.05 && item.position[2] <= zMax + 0.05)
       const dim = pairSelected || next.selection.elements.length ? 0.35 : 1
       if (items.length) overviewGroup.add(overviewDots(items, renderer.getPixelRatio(), dim))
@@ -881,7 +697,7 @@ export function IfcScene(props: Props) {
             i & 1 ? focus.max.x : focus.min.x, i & 2 ? focus.max.y : focus.min.y, i & 4 ? focus.max.z : focus.min.z))
         }
       }
-      activePoints = race ? [] : [...(markers.length && showMarkers ? markers.map(({ point }) => point) : []), ...(anchorPoint ? [anchorPoint] : [])]
+      activePoints = [...(markers.length && showMarkers ? markers.map(({ point }) => point) : []), ...(anchorPoint ? [anchorPoint] : [])]
       if (fit) {
         const focused = hasContacts ? contactBox.expandByScalar(0.18) : crossingSelected ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
           ? overlapBounds.expandByScalar(0.5) : selectionBounds
@@ -907,11 +723,8 @@ export function IfcScene(props: Props) {
       const { clientWidth, clientHeight } = host
       if (!clientWidth || !clientHeight) return
       renderer.setSize(clientWidth, clientHeight)
-      if (race) measureRace()
-      else {
-        camera.aspect = clientWidth / clientHeight
-        camera.updateProjectionMatrix()
-      }
+      camera.aspect = clientWidth / clientHeight
+      camera.updateProjectionMatrix()
       invalidate()
     })
     resize.observe(host)
@@ -962,34 +775,18 @@ export function IfcScene(props: Props) {
       const x = event.clientX - rect.left
       const y = event.clientY - rect.top
       camera.getWorldDirection(viewDirection)
-      if (!race) {
-        if (activePoints.some(point => screenDistance(point, rect, x, y) < 24 ** 2)) return
-        let closest: string | undefined
-        let closestDistance = 14 ** 2
-        for (const { key, point } of pickable) {
-          const distance = screenDistance(point, rect, x, y)
-          if (distance < closestDistance) {
-            closest = key
-            closestDistance = distance
-          }
+      if (activePoints.some(point => screenDistance(point, rect, x, y) < 24 ** 2)) return
+      let closest: string | undefined
+      let closestDistance = 14 ** 2
+      for (const { key, point } of pickable) {
+        const distance = screenDistance(point, rect, x, y)
+        if (distance < closestDistance) {
+          closest = key
+          closestDistance = distance
         }
-        if (closest !== undefined) return current.current.onOverviewPick(closest)
       }
-      // While racing, each half is its own view of the same camera.
-      const view = race ? raceLayout.views.find(([left, width]) => x >= left && x < left + width) : [0, rect.width]
-      if (!view) return
-      const discipline = current.current.pickDiscipline
-      if (discipline && current.current.visible[discipline]) {
-        raycaster.setFromCamera(new THREE.Vector2((x - view[0]) / view[1] * 2 - 1, 1 - y / rect.height * 2), camera)
-        const meshes = loaded.filter(item => item.descriptor.discipline === discipline && item.mesh.visible)
-        // Raycasting ignores the floor section's clipping planes, so hits outside the section are skipped.
-        const hit = raycaster.intersectObjects(meshes.map(item => item.mesh), false)
-          .find(entry => entry.point.z >= zMin && entry.point.z <= zMax && entry.faceIndex != null)
-        const chunk = hit && meshes.find(item => item.mesh === hit.object)
-        const range = chunk && rangeAt(chunk.descriptor.ranges, hit.faceIndex!)
-        if (range) return current.current.onElementPick(range.id)
-      }
-      current.current.onBackgroundClick()
+      if (closest !== undefined) current.current.onOverviewPick(closest)
+      else current.current.onBackgroundClick()
     }
     renderer.domElement.addEventListener('pointerdown', start)
     renderer.domElement.addEventListener('pointerup', pick)
@@ -1058,83 +855,7 @@ export function IfcScene(props: Props) {
         setLoading(null)
       }
     }
-    // Draws as much of the race as has happened by `now`; returns whether TOUCH has finished.
-    const advanceRace = (now: number) => {
-      if (!race) return true
-      const { spec, trail, front, found, confirmed, pierce, confirmedBefore } = race
-      const clock = raceClock(spec, now)
-      const leafCount = spec.leaves.length / 6
-      const lit = Math.floor(leafCount * clock.found)
-      const span = Math.max(1, Math.ceil(leafCount * 0.04))
-      trail.geometry.setDrawRange(0, lit * 24)
-      front.geometry.setDrawRange(Math.max(0, lit - span) * 24, clock.found < 1 ? Math.min(span, lit) * 24 : 0)
-      ;(trail.material as THREE.LineBasicMaterial).opacity = 0.22 * (1 - 0.6 * clock.checked)
-      let low = 0
-      let high = spec.candidateLeaf.length
-      while (low < high) {
-        const middle = (low + high) >> 1
-        if (spec.candidateLeaf[middle] < lit) low = middle + 1
-        else high = middle
-      }
-      const resolved = Math.floor(spec.crosses.length * clock.checked)
-      found.geometry.setDrawRange(resolved, Math.max(0, low - resolved))
-      confirmed.geometry.setDrawRange(0, confirmedBefore[resolved])
-      pierce.geometry.setDrawRange(0, clock.pierceDone ? spec.crossings.length / 3 : 0)
-      return clock.done
-    }
-    const setRace = (spec: RaceSpec | null) => {
-      if (race?.spec === spec) return
-      cancelAnimationFrame(raceFrame)
-      raceFrame = 0
-      clearOverlay(raceLeftAnimation)
-      clearOverlay(raceRightAnimation)
-      race = null
-      if (spec) {
-        const positions = new THREE.BufferAttribute(boxLinePositions(spec.leaves), 3)
-        const sweep = (opacity: number) => {
-          const geometry = new THREE.BufferGeometry().setAttribute('position', positions)
-          const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
-            color: hex(findColor), transparent: true, opacity, depthWrite: false,
-          }))
-          lines.renderOrder = 2
-          return lines
-        }
-        const dots = (centres: Float32Array, color: string, scale: number) => {
-          const items: OverviewItem[] = []
-          for (let i = 0; i < centres.length; i += 3) items.push({ key: '', position: [centres[i], centres[i + 1], centres[i + 2]], color, scale })
-          return overviewDots(items, renderer.getPixelRatio(), 1)
-        }
-        const confirmedBefore = new Int32Array(spec.crosses.length + 1)
-        spec.crosses.forEach((crosses, index) => { confirmedBefore[index + 1] = confirmedBefore[index] + crosses })
-        race = {
-          spec, trail: sweep(0.22), front: sweep(0.95),
-          found: dots(spec.candidates, signalColors.candidate, 0.7),
-          confirmed: dots(spec.candidates.filter((_, index) => spec.crosses[Math.floor(index / 3)]), signalColors.crossing, 1),
-          pierce: dots(spec.crossings, signalColors.crossing, 1),
-          confirmedBefore,
-        }
-        raceLeftAnimation.add(race.trail, race.front, race.found, race.confirmed)
-        raceRightAnimation.add(race.pierce)
-        const tick = () => {
-          if (!race) return
-          const done = advanceRace(performance.now())
-          invalidate()
-          raceFrame = done ? 0 : requestAnimationFrame(tick)
-        }
-        tick()
-      }
-      const { clientWidth, clientHeight } = host
-      if (race) measureRace()
-      else if (clientWidth && clientHeight) {
-        camera.aspect = clientWidth / clientHeight
-        camera.updateProjectionMatrix()
-      }
-      overviewGroup.visible = !race
-      raceLeft.visible = raceRight.visible = false
-      update(false)
-      if (loadMs) fitBox(viewBounds.isEmpty() ? sceneBounds : viewBounds)
-    }
-    sceneTools.current = { update, measureDirections, restore, request, race: setRace }
+    sceneTools.current = { update, measureDirections, restore, request }
     request(current.current.loadDisciplines)
     return () => {
       disposed = true
@@ -1154,11 +875,6 @@ export function IfcScene(props: Props) {
       loaded.forEach(disposeChunk)
       Object.values(materials).forEach(material => material.dispose())
       Object.values(highlights).forEach(material => material.dispose())
-      cancelAnimationFrame(raceFrame)
-      clearOverlay(raceLeftAnimation)
-      clearOverlay(raceRightAnimation)
-      clearOverlay(raceLeftCloseUp)
-      clearOverlay(raceRightCloseUp)
       renderer.dispose()
       renderer.domElement.remove()
     }
@@ -1169,20 +885,18 @@ export function IfcScene(props: Props) {
     sceneTools.current?.update((selection.fit && changed) || previousFloor.current !== floor, changed)
     previousSelection.current = selection
     previousFloor.current = floor
-  }, [visible, selection, floor, opacity, props.presentation, overview, props.scan, props.closeUp, activeKey, showStats])
-  useEffect(() => { sceneTools.current?.race(props.race) }, [props.race])
+  }, [visible, selection, floor, opacity, props.presentation, overview, activeKey, showStats])
   useEffect(() => { sceneTools.current?.measureDirections() }, [props.directionPairs])
   useEffect(() => { sceneTools.current?.request(props.loadDisciplines) }, [props.loadDisciplines])
   useEffect(() => { sceneTools.current?.update(true) }, [reset])
   useEffect(() => { if (restore) sceneTools.current?.restore() }, [restore])
 
-  return <div ref={root} className="ifc-scene">
+  return <div className="ifc-scene">
     <div ref={target} className="ifc-canvas" aria-label="Sixty5 3D building view" />
     <div ref={anchor} className="ifc-anchor" style={{ visibility: 'hidden' }}>{card}</div>
     {loading && !error && <IfcLoader {...loaderProps(loading, props.dataSteps)} />}
     {error && <p className="ifc-scene-error" role="alert">{error}</p>}
     {showStats && stats && <p className="ifc-stats">{stats}</p>}
-    {props.race && props.raceHud}
   </div>
 }
 

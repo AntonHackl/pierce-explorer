@@ -8,13 +8,11 @@ import type { LoadStep } from './IfcLoader'
 import { MemoryPanel, useMemory } from './IfcMemory'
 import type { LiveRun, MatrixRun, WarmState } from './IfcLive'
 import type { DirectionCounts } from './ifcCrossing'
-import { CrossingList, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
+import { CrossingList, DirectionStatus, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
-import { ComparePanel, ElementWorkCard, boxTests, touchScan, useBaselines, useTouchWork } from './IfcCompare'
-import { RaceHud, makeRace } from './IfcRace'
-import type { RaceSpec } from './IfcRace'
+import { ComparePanel, boxTests, useBaselines, useTouchWork } from './IfcCompare'
 import type { Bundle, Cell, CellId, CompareStep, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, Selection } from './ifcModel'
-import { cellId, directionColor, disciplines, makeCrossing, matchesDirection } from './ifcModel'
+import { cellId, directionColor, disciplines, makeCrossing, matchesDirection, showsDirections } from './ifcModel'
 import './ifc.css'
 
 type Candidate = { pair: Pair; confirmed: boolean }
@@ -113,16 +111,13 @@ export function IfcPilot() {
   const [liveRuns, setLiveRuns] = useState<Partial<Record<CellId, LiveRun>>>({})
   const [history, setHistory] = useState<MatrixRun[]>([])
   const [busy, setBusy] = useState<false | 'join' | 'matrix' | 'unload'>(false)
+  // The cell a single join is timing; the user may select another cell meanwhile.
+  const [runningJoin, setRunningJoin] = useState<CellId>()
   const [liveError, setLiveError] = useState('')
   const [warm, setWarm] = useState<WarmState>({ state: 'cold', error: null })
   const [lens, setLens] = useState<Lens>('crossings')
   const [direction, setDirection] = useState<DirectionFilter>('both')
   const [compareStep, setCompareStep] = useState<CompareStep>('find')
-  // The race splits the view: TOUCH left, Pierce right. closeUpRays comes back from the scene for the clicked element.
-  const [race, setRace] = useState<RaceSpec | null>(null)
-  const [closeUpRays, setCloseUpRays] = useState<number | null>(null)
-  // An element inspected in TOUCH's find step; crossings and candidates use `activeKey` instead.
-  const [focusElement, setFocusElement] = useState<Element | null>(null)
   const [directionCounts, setDirectionCounts] = useState<Record<string, DirectionCounts | null>>({})
   const [directionUnavailable, setDirectionUnavailable] = useState(false)
   const [floorFilter, setFloorFilter] = useState<number | null>(null)
@@ -214,9 +209,10 @@ export function IfcPilot() {
   const findStep = lens === 'compare' && compareStep === 'find'
   const touchStep = lens === 'compare' && compareStep !== 'pierce'
   const lensSet = !touchStep ? crossings : findStep ? candidateCrossings : checkedCrossings
-  const directional = useMemo(() => lens === 'directions'
+  const directions = showsDirections(lens, compareStep)
+  const directional = useMemo(() => directions
     ? lensSet.filter(crossing => matchesDirection(directionCounts[crossing.key], direction)) : lensSet,
-  [lens, lensSet, directionCounts, direction])
+  [directions, lensSet, directionCounts, direction])
   const kinds = useMemo(() => {
     const counts = new Map<string, number>()
     for (const crossing of directional) {
@@ -234,31 +230,19 @@ export function IfcPilot() {
   const activeIndex = shown.findIndex(crossing => crossing.key === activeKey)
   const selected = activeKey ? lensSet.find(crossing => crossing.key === activeKey) : undefined
   const overview = useMemo((): OverviewItem[] => shown.map(crossing => {
-    if (lens === 'directions') return directionItem(crossing, directionCounts[crossing.key], direction)
+    if (directions) return directionItem(crossing, directionCounts[crossing.key], direction)
     if (findStep) {
       // Candidates whose surfaces also cross are half yellow, half purple.
-      return { key: crossing.key, position: crossing.center, scale: 0.7, color: lensColors.candidate,
+      return { key: crossing.key, position: crossing.center, color: lensColors.candidate,
         split: crossing.confirmed ? lensColors.confirmed : undefined }
     }
     return { key: crossing.key, position: crossing.center, color: lensColors.crossing }
-  }), [shown, lens, directionCounts, direction, findStep])
-  const presentation: Presentation = findStep ? 'candidates' : lens === 'directions'
+  }), [shown, directions, directionCounts, direction, findStep])
+  const presentation: Presentation = findStep ? 'candidates' : directions
     ? direction === 'both' ? 'combined' : direction : 'plain'
-  // The small boxes the inspected element was compared with, in TOUCH's find step and in the race.
-  const scan = useMemo(() => (findStep || race) && work && focusElement ? touchScan(work, focusElement.id) : null,
-    [findStep, race, work, focusElement])
-  // In the race, Pierce's side shows the same element's edges as rays and where its crossings were hit.
-  const closeUp = useMemo(() => {
-    if (!race || !work || !focusElement || !cell) return null
-    const probeIsA = work.probeSide === cell.a
-    const pairs = crossings.filter(crossing => (probeIsA ? crossing.a : crossing.b).id === focusElement.id)
-      .map((crossing): [[Discipline, Element], [Discipline, Element]] => [[cell.a, crossing.a], [cell.b, crossing.b]])
-    return { element: [work.probeSide, focusElement] as [Discipline, Element], pairs }
-  }, [race, work, focusElement, cell, crossings])
-  const raceCell = baselines?.cells.find(item => cell && item.a === cell.a && item.b === cell.b)
   const directionCell = useMemo((): [Discipline, Discipline] => cell ? [cell.a, cell.b] : ['structure', 'ventilation'], [cell])
-  const directionPairs = useMemo((): [Element, Element][] => lens === 'directions'
-    ? crossings.map(crossing => [crossing.a, crossing.b]) : [], [lens, crossings])
+  const directionPairs = useMemo((): [Element, Element][] => directions
+    ? crossings.map(crossing => [crossing.a, crossing.b]) : [], [directions, crossings])
   const measured = useMemo(() => crossings.filter(crossing => directionCounts[crossing.key] !== undefined).length,
     [crossings, directionCounts])
   const loadDisciplines = useMemo(() => disciplines.filter(discipline => visible[discipline]), [visible])
@@ -280,7 +264,6 @@ export function IfcPilot() {
   // Deselecting never moves the camera or changes the floor section.
   const clear = useCallback(() => {
     setActiveKey('')
-    setFocusElement(null)
     setSelection(emptySelection)
     setContactFloors([])
     setContacts(null)
@@ -291,7 +274,6 @@ export function IfcPilot() {
   const select = useCallback((crossing: Crossing, zoom = false) => {
     const [a, b] = crossing.disciplines
     setActiveKey(crossing.key)
-    setFocusElement(null)
     setVisible(previous => ({ ...previous, [a]: true, [b]: true }))
     setContactFloors([])
     setZoomed(zoom)
@@ -301,16 +283,6 @@ export function IfcPilot() {
     })
   }, [])
 
-  const startRace = useCallback(() => {
-    if (!raceCell || !work) return
-    clear()
-    setRace(makeRace(raceCell, work, candidateCrossings, crossings))
-  }, [raceCell, work, candidateCrossings, crossings, clear])
-  const stopRace = useCallback(() => {
-    setRace(null)
-    clear()
-  }, [clear])
-
   // Drop the selection only once the current view's data has loaded and no longer contains the crossing,
   // e.g. a candidate that doesn't cross after switching to Pierce.
   const lensReady = lens === 'compare' && compareStep !== 'pierce' ? cellCandidates !== undefined : pairs !== undefined
@@ -318,23 +290,11 @@ export function IfcPilot() {
     if (activeKey && lensReady && !selected) clear()
   }, [activeKey, lensReady, selected, clear])
 
-  // One element of TOUCH's probing discipline: its box outlined, the camera on it.
-  const pickElement = useCallback((element: Element) => {
-    if (!work) return
-    setActiveKey('')
-    setFocusElement(element)
-    setVisible(previous => ({ ...previous, [work.probeSide]: true }))
-    setContactFloors([])
-    // The camera stays put: the scanned leaves usually span the whole building. Zoom in goes to the element.
-    setZoomed(false)
-    setSelection({ elements: [[work.probeSide, element]], rejected: false, outline: true, fit: false, started: performance.now() })
-  }, [work])
-
   const zoomIn = useCallback(() => {
-    if (!activeKey && !focusElement) return
+    if (!activeKey) return
     setZoomed(true)
     setSelection(previous => ({ ...previous, fit: true, started: performance.now() }))
-  }, [activeKey, focusElement])
+  }, [activeKey])
 
   const zoomOut = useCallback(() => {
     setZoomed(false)
@@ -364,14 +324,13 @@ export function IfcPilot() {
         step(event.key === 'ArrowRight' ? 1 : -1)
       } else if (event.key === 'Escape') {
         if (drawer) setDrawer(null)
-        else if (race && !activeKey && !focusElement) setRace(null)
         else clear()
       } else if (event.key === 'f' || event.key === 'F') home()
 
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [step, clear, home, drawer, race, activeKey, focusElement])
+  }, [step, clear, home, drawer])
 
   function chooseFloor(index: number | null) {
     setFloorFilter(index)
@@ -382,22 +341,14 @@ export function IfcPilot() {
   // The selected crossing stays selected across lenses, directions, compare steps and type filters.
   function changeLens(next: Lens) {
     if (next === lens) return
-    if (focusElement) clear()
-    if (next !== 'compare') setRace(null)
     setKind(null)
     setLens(next)
-  }
-
-  function changeCompareStep(next: CompareStep) {
-    if (focusElement && next !== 'find') clear()
-    setCompareStep(next)
   }
 
   function changeCell(next: CellId) {
     const entry = bundle?.cells.find(item => cellId(item.a, item.b) === next)
     if (!entry || next === active) return
     clear()
-    setRace(null)
     setKind(null)
     setActive(next)
     setVisible(layersFor(entry))
@@ -424,6 +375,7 @@ export function IfcPilot() {
   async function runOne() {
     if (!bundle || !cell) return
     setBusy('join')
+    setRunningJoin(cellId(cell.a, cell.b))
     setLiveError('')
     try {
       const { run, summary } = await runJoin(bundle.id, cell.a, cell.b)
@@ -434,6 +386,7 @@ export function IfcPilot() {
       setLiveError((error as Error).message)
     } finally {
       setBusy(false)
+      setRunningJoin(undefined)
     }
   }
 
@@ -452,10 +405,8 @@ export function IfcPilot() {
     }
   }
 
-  const zoomButton = <IconButton icon={zoomed ? 'zoomOut' : 'zoomIn'} label={zoomed ? 'Back to previous view' : 'Zoom in'} onClick={zoomed ? zoomOut : zoomIn} />
-  const card = race ? null : bundle && focusElement && work ? <ElementWorkCard element={focusElement} work={work} hitLeaves={scan?.hitLeaves ?? 0} floors={bundle.floors}
-    zoom={zoomButton} onClose={<IconButton icon="close" label="Close (Esc)" onClick={clear} />} />
-    : bundle && selected ? <InspectCard
+  const directionStatus = <DirectionStatus measured={measured} total={crossings.length} unavailable={directionUnavailable} />
+  const card = bundle && selected ? <InspectCard
     crossing={selected} lens={lens} compareStep={compareStep} triangleTests={triangleTests.get(selected.key)}
     probe={work && findStep ? { discipline: work.probeSide, tests: boxTests(work, (work.probeSide === work.a ? selected.a : selected.b).id) } : undefined}
     counts={selected ? directionCounts[selected.key] : undefined} contacts={contacts} floors={bundle.floors}
@@ -469,11 +420,7 @@ export function IfcPilot() {
     </div> : <div className="ifc-stage">
       <IfcScene bundleId={bundle.id} dataSteps={dataSteps} chunks={chunks} floors={bundle.floors} floor={floorFilter} opacity={opacity} visible={visible}
         selection={selection} presentation={presentation} directionCell={directionCell} directionPairs={directionPairs}
-        loadDisciplines={loadDisciplines} overview={overview} scan={scan}
-        race={race} closeUp={closeUp} onCloseUpRays={setCloseUpRays}
-        raceHud={race && <RaceHud spec={race} closeUp={scan ? { boxes: scan.leaves, rays: closeUpRays ?? undefined } : null} onClose={stopRace} />}
-        pickDiscipline={(findStep || race) && work ? work.probeSide : null}
-        onElementPick={id => { const element = work && bundle.elements[work.probeSide][id]; if (element) pickElement(element) }}
+        loadDisciplines={loadDisciplines} overview={overview}
         activeKey={activeKey} reset={reset} restore={restore} card={card} showStats={showStats}
         onContactFloors={setContactFloors}
         onDirectionCounts={counts => setDirectionCounts(previous => ({ ...previous, ...counts }))}
@@ -482,17 +429,16 @@ export function IfcPilot() {
         onBackgroundClick={clear}
         onOverviewPick={key => { const crossing = shown.find(item => item.key === key); if (crossing) select(crossing) }} />
       <div className="ifc-hud-column">
-        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy}
+        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy} runningJoin={runningJoin}
           warming={warm.state === 'warming'} error={liveError || (warm.state === 'error' ? 'GPU warm-up failed: ' + warm.error : '')} lastRun={lastRun}
           memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
           onMemory={() => setDrawer(drawer === 'memory' ? null : 'memory')} />
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
-          direction={direction} onDirection={setDirection}
-          measured={measured} measureTotal={crossings.length} directionUnavailable={directionUnavailable}
+          direction={direction} onDirection={setDirection} directionStatus={directionStatus}
           compare={<ComparePanel bundle={bundle} cell={cell} baselines={baselines} baselinesError={baselinesError}
-            work={work} workError={workError} step={compareStep} onStep={changeCompareStep}
-            racing={Boolean(race)} onRace={startRace} onStopRace={stopRace} />} />
+            work={work} workError={workError} step={compareStep} onStep={setCompareStep}
+            direction={direction} onDirection={setDirection} directionStatus={directionStatus} />} />
       </div>
       {!drawer && <FloorRail floors={bundle.floors} counts={floorCounts} filter={floorFilter}
         contacts={contactFloors} onChoose={chooseFloor} />}

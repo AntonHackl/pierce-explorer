@@ -5,8 +5,7 @@ export type Discipline = typeof disciplines[number]
 export type Point = [number, number, number]
 export type Element = { id: number; globalId: string; class: string; name: string; storey?: number; bounds: [Point, Point] }
 export type Chunk = { file: string; discipline: Discipline; vertices: number; triangles: number; ranges: { id: number; first: number; count: number }[] }
-/** `outline` draws the selected elements' bounding boxes, e.g. for one element inspected in the TOUCH view. */
-export type Selection = { elements: [Discipline, Element][]; rejected: boolean; fit: boolean; started?: number; outline?: boolean }
+export type Selection = { elements: [Discipline, Element][]; rejected: boolean; fit: boolean; started?: number }
 export type Floor = { name: string; elevation: number; bounds: [number, number] }
 export type Pair = [number, number]
 /** One join of the clash matrix: elements of `a` against elements of `b`. */
@@ -28,11 +27,7 @@ export type Lens = 'crossings' | 'directions' | 'compare'
 export type DirectionFilter = 'both' | 'forward' | 'reverse'
 /** Compare lens: TOUCH finding candidates, TOUCH checking them, or Pierce. */
 export type CompareStep = 'find' | 'check' | 'pierce'
-export type OverviewItem = {
-  key: string; position: Point; color: string; split?: string; box?: [Point, Point]; faded?: boolean
-  /** Relative dot size. */
-  scale?: number
-}
+export type OverviewItem = { key: string; position: Point; color: string; split?: string; box?: [Point, Point]; faded?: boolean }
 
 export const cellId = (a: Discipline, b: Discipline): CellId => `${a}-${b}`
 export const labels: Record<Discipline, string> = {
@@ -126,6 +121,9 @@ export function makeCrossing(pair: Pair, a: Element, b: Element, cell: Cell, flo
     label: kindOf(a) + ' × ' + kindOf(b).toLowerCase(),
   }
 }
+
+/** The Directions lens and Pierce's side of the Compare lens both show which mesh's edges pierce the other. */
+export const showsDirections = (lens: Lens, step: CompareStep) => lens === 'directions' || (lens === 'compare' && step === 'pierce')
 
 export function matchesDirection(counts: DirectionCounts | null | undefined, filter: DirectionFilter) {
   if (filter === 'both') return true

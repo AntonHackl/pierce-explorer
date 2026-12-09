@@ -3,10 +3,9 @@
 Runs under WSL's python3 with the standard library only and prints one JSON object.
 Called by backend/ifc_baselines.py; never imported by the FastAPI process.
 
-Both are built with backend/baseline_counters.patch. It adds exact work counters and timers to TOUCH but
-leaves its algorithm unchanged, and switches both programs' timers from std::chrono::high_resolution_clock,
-which is the wall clock in libstdc++ and jumps when WSL resyncs its clock, to the monotonic steady_clock.
-The build lives apart from the scale experiment's, which keeps the unpatched baselines.
+Both come from one source tree with backend/baseline_counters.patch applied. The patch only changes TOUCH:
+it adds exact work counters and per-phase timers and leaves its algorithm unchanged. The build lives apart
+from the scale experiment's, which keeps the unpatched baselines.
 """
 import hashlib
 import json
@@ -116,7 +115,7 @@ def run_touch(bundle_id, tree, probe, runs, out_dir):
     if not counters:
         raise SystemExit("TOUCH output lacks work counters; is the patch applied?")
     out_dir = Path(out_dir)
-    for kind in ("candidates", "objects", "leaves", "leaf-objects"):
+    for kind in ("candidates", "objects"):
         shutil.copyfile(f"{prefix}-{kind}.csv", out_dir / f"touch-{kind}.csv")
     return {"runs": measured, "counters": {key: int(value) for key, value in
                                            (item.split("=") for item in counters.group(1).split())}}

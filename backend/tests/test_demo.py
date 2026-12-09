@@ -224,6 +224,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(self.runner.workload('small')['lastResult']['phaseTimingsMs'], {
                 'estimation': 0.5, 'trace': 1.2, 'compaction': 0.25, 'download': 0.05,
             })
+            self.assertEqual(self.runner.workload('small')['lastResult']['traceDirectionsMs'], [0.7, 0.48])
             self.assertEqual({key: pair['pairHandle'] for key, pair in self.runner.resident.items()}, handles)
             self.runner.unload('large'); self.runner.unload('large')
             self.assertTrue(self.runner.workload('small')['loaded'])
@@ -255,6 +256,12 @@ class RunnerTests(unittest.TestCase):
         with self.worker('zero'):
             self.runner.load('small')
             self.assertEqual(self.runner.run('small')['resultCount'], 0)
+
+    def test_trace_without_directions_reports_none(self):
+        self.prepare()
+        with self.worker('undirected_trace'):
+            self.runner.load('small')
+            self.assertIsNone(self.runner.run('small')['traceDirectionsMs'])
 
     def test_older_worker_is_rejected(self):
         self.prepare()

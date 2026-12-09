@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { Bundle, Cell, CellId, CompareStep, Discipline, Element, Floor } from './ifcModel'
-import { cellId, floorLabel, kindOf, labels, signalColors } from './ifcModel'
+import type { Bundle, Cell, CellId, CompareStep, DirectionFilter, Discipline } from './ifcModel'
+import { cellId, directionColor, labels, signalColors } from './ifcModel'
 import { ms } from './IfcLive'
 
 type Runs = { medianMs: number; runsMs: number[] }
@@ -20,7 +20,11 @@ export type BaselineCell = {
     treeHeight: number; treeLeaves: number
   }
   face: Runs
-  pierce: Runs & { phasesMs: Record<string, number>; edgesTraced: number; rawHitCount: number }
+  pierce: Runs & {
+    phasesMs: Record<string, number>; edgesTraced: number; rawHitCount: number
+    /** a's edges against b's triangles, then b's against a's; recordings before 2026-12-09 lack them. */
+    directionEdges?: [number, number]; traceDirectionsMs?: [number, number]
+  }
 }
 export type Baselines = {
   bundleId: string; measuredAt: string; hardware: { gpu: string; cpu: string; threads: number }
@@ -29,17 +33,12 @@ export type Baselines = {
 /** TOUCH's work in one cell: per probe element (indexed by element id) and per candidate pair [a, b, crosses, triangle tests]. */
 export type TouchWork = {
   a: Discipline; b: Discipline; treeSide: Discipline; probeSide: Discipline; treeHeight: number
-  /** Per probe element. It scans the `leafTests` leaves from `firstLeaf` on (depth-first order); -1 if it misses the tree. */
-  probe: { level: number[]; descentTests: number[]; leafTests: number[]; objectTests: number[]; firstLeaf: number[] }
-  /** TOUCH's leaf boxes [min x, y, z, max x, y, z] in depth-first order, and the leaf of each tree-side element. */
-  tree: { leaves: number[][]; leafOf: number[] }
+  /** Per probe element: its tree level and the box comparisons it took. */
+  probe: { level: number[]; descentTests: number[]; leafTests: number[]; objectTests: number[] }
   candidates: [number, number, number, number][]
 }
-/** The leaf boxes one probe element was compared with, split by whether they hold one of its candidates. */
-export type TouchScan = { key: string; scanned: Float32Array; hits: Float32Array }
-
 /** TOUCH finding candidates: an orange away from every discipline and signal colour. */
-export const findColor = '#f28a2e'
+const findColor = '#f28a2e'
 const systemColors = { pierce: signalColors.crossing, find: findColor, check: signalColors.candidate, face: '#93a7b0' }
 
 const count = (value: number) => value.toLocaleString('en-US')
@@ -87,25 +86,6 @@ export function useTouchWork(bundleId: string | undefined, cell: Cell | undefine
   return { work: id ? work[id] : undefined, error }
 }
 
-/** The leaves one probe element was compared with; those holding a candidate partner become `hits`. */
-export function touchScan(work: TouchWork, id: number): TouchScan & { leaves: number; hitLeaves: number } {
-  const first = work.probe.firstLeaf[id]
-  const size = first < 0 ? 0 : work.probe.leafTests[id]
-  const treeIsA = work.treeSide === work.a
-  const hit = new Set<number>()
-  for (const [a, b] of work.candidates) {
-    if ((treeIsA ? b : a) === id) hit.add(work.tree.leafOf[treeIsA ? a : b])
-  }
-  const scanned = new Float32Array((size - hit.size) * 6)
-  const hits = new Float32Array(hit.size * 6)
-  let s = 0
-  let h = 0
-  for (let leaf = first; leaf < first + size; leaf++) {
-    if (hit.has(leaf)) { hits.set(work.tree.leaves[leaf], h); h += 6 } else { scanned.set(work.tree.leaves[leaf], s); s += 6 }
-  }
-  return { key: work.a + '-' + work.b + ':' + id, scanned, hits, leaves: size, hitLeaves: hit.size }
-}
-
 /** Query time of the three systems on one shared linear scale; TOUCH split into finding and checking candidates. */
 function TimeBars({ cell }: { cell: BaselineCell }) {
   const scale = Math.max(cell.pierce.medianMs, cell.touch.medianMs, cell.face.medianMs)
@@ -128,10 +108,37 @@ function TimeBars({ cell }: { cell: BaselineCell }) {
   </ol>
 }
 
-export function ComparePanel({ bundle, cell, baselines, baselinesError, work, workError, step, onStep, racing, onRace, onStopRace }: {
+/**
+ * Pierce's two ray directions with their measured times. Each card shows only the crossings its rays found, in that
+ * direction's colour, as the Directions lens does; clicking it again shows both.
+ */
+function PierceSteps({ cell, direction, onDirection }: {
+  cell: BaselineCell; direction: DirectionFilter; onDirection: (direction: DirectionFilter) => void
+}) {
+  const { pierce, a, b } = cell
+  const times = pierce.traceDirectionsMs
+  const card = (side: 'forward' | 'reverse', index: 0 | 1) => {
+    const [from, to] = side === 'forward' ? [a, b] : [b, a]
+    const edges = pierce.directionEdges?.[index]
+    return <li><button aria-pressed={direction === side} onClick={() => onDirection(direction === side ? 'both' : side)}
+      title={'Rays along the edges of ' + labels[from].toLowerCase() + ', tested against the triangles of ' + labels[to].toLowerCase()}>
+      <small><i style={{ background: directionColor([a, b], side) }} /> {labels[from]} edges</small>
+      <strong>{times ? ms(times[index]) : '–'}</strong>
+      <span>{edges === undefined ? '' : count(edges) + ' rays '}→ {labels[to].toLowerCase()}</span></button></li>
+  }
+  return <>
+    <ol className="ifc-steps ifc-compare-steps" data-system="pierce">{card('forward', 0)}{card('reverse', 1)}</ol>
+    <p className="ifc-compare-note">{times && <>+ {ms(pierce.medianMs - times[0] - times[1])} estimating the result size and
+      collecting the pairs · </>}no candidates, nothing to check</p>
+  </>
+}
+
+export function ComparePanel({ bundle, cell, baselines, baselinesError, work, workError, step, onStep, direction, onDirection,
+  directionStatus }: {
   bundle: Bundle; cell: Cell; baselines: Baselines | null | undefined; baselinesError: string
   work?: TouchWork; workError: string; step: CompareStep; onStep: (step: CompareStep) => void
-  racing: boolean; onRace: () => void; onStopRace: () => void
+  /** Pierce's side shows directions like the Directions lens, with the same filter and measuring status. */
+  direction: DirectionFilter; onDirection: (direction: DirectionFilter) => void; directionStatus: ReactNode
 }) {
   if (baselinesError) return <p className="ifc-error" role="alert">{baselinesError}</p>
   if (baselines === undefined) return <p className="ifc-muted">Loading the recorded comparison…</p>
@@ -145,18 +152,13 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
   const triangles = touch.acceptedTriangleTests + touch.rejectedTriangleTests
   const rejected = touch.candidates - touch.accepted
   return <>
-    <div className="ifc-race-actions">
-      <button className="ifc-primary ifc-race-start" disabled={!work} onClick={onRace}>
-        {racing ? '↻ Race again' : '▶ Race'}</button>
-      {racing && <button onClick={onStopRace}>End</button>}
-    </div>
     <TimeBars cell={entry} />
     <div className="ifc-segmented" role="group" aria-label="System">
       <button aria-pressed={step !== 'pierce'} onClick={() => onStep(step === 'pierce' ? 'find' : step)}>TOUCH <small>CPU</small></button>
       <button aria-pressed={step === 'pierce'} onClick={() => onStep('pierce')}>Pierce <small>GPU</small></button>
     </div>
     {workError && <p className="ifc-error" role="alert">{workError}</p>}
-    {step === 'pierce' ? null : <>
+    {step === 'pierce' ? <><PierceSteps cell={entry} direction={direction} onDirection={onDirection} />{directionStatus}</> : <>
       <ol className="ifc-steps ifc-compare-steps">
         <li><button aria-pressed={step === 'find'} onClick={() => onStep('find')}>
           <small>1 · Find candidates</small><strong>{ms(touch.filterMs)}</strong>
@@ -177,14 +179,12 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
     </>}
     <details className="ifc-explain">
       <summary>How it works</summary>
-    <dl className="ifc-methods">
-      <dt>Pierce</dt><dd>our method, on the graphics card: no candidates, it traces rays along the model's edges.</dd>
-      <dt>TOUCH</dt><dd>a published method from research, on the processor: first finds candidate pairs whose bounding
-        boxes overlap, then checks each pair's triangles.</dd>
-      <dt>Face</dt><dd>on the processor: tests triangles against triangles directly, without candidates.</dd>
-    </dl>
-      <p className="ifc-lens-copy">Race plays both on the same slowed clock, TOUCH left and Pierce right. Click
-        a {probe} element during the race: left, the boxes TOUCH compares it with; right, the rays Pierce traces for it.</p>
+      <dl className="ifc-methods">
+        <dt>Pierce</dt><dd>our method, on the graphics card: no candidates, it traces rays along the model's edges.</dd>
+        <dt>TOUCH</dt><dd>a published method from research, on the processor: first finds candidate pairs whose bounding
+          boxes overlap, then checks each pair's triangles.</dd>
+        <dt>Face</dt><dd>on the processor: tests triangles against triangles directly, without candidates.</dd>
+      </dl>
       <p className="ifc-lens-copy">To find candidates, TOUCH puts the {count(bundle.elements[treeSide].length)} {tree} elements
         into {count(touch.treeLeaves)} small boxes and nests those in ever larger boxes. A {probe} element goes down as long
         as it fits inside one box and is compared with every small box below the point where it stops. Checking then tests each candidate pair one triangle at a time; a pair that never crosses costs every
@@ -195,45 +195,7 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
       <p className="ifc-compare-note">Measured {baselines.measuredAt.slice(0, 10)}: TOUCH and Face on {baselines.hardware.threads} threads
         of the {baselines.hardware.cpu}, Pierce on the {baselines.hardware.gpu}. All three return the same {count(entry.pairCount)} pairs.
         TOUCH boxes up the {tree} elements, its faster choice here. Building those boxes
-        ({ms(touch.treeBuildMedianMs + touch.objectTreesMedianMs)}) is not counted, just as Pierce's own setup is not.
-        In the race only the end times and TOUCH's switch from finding to checking are measured; the order
-        within each step is illustrative.</p>
+        ({ms(touch.treeBuildMedianMs + touch.objectTreesMedianMs)}) is not counted, just as Pierce's own setup is not.</p>
     </details>
   </>
-}
-
-/** Card for one probe element in TOUCH's find step: where it stops in the nested boxes and what that cost. */
-export function ElementWorkCard({ element, work, hitLeaves, floors, zoom, onClose }: {
-  element: Element; work: TouchWork
-  /** Scanned leaves that hold one of its candidate partners. */
-  hitLeaves: number
-  floors: Floor[]; zoom: ReactNode; onClose: ReactNode
-}) {
-  const id = element.id
-  const level = work.probe.level[id]
-  const tests = boxTests(work, id)
-  const own = useMemo(() => work.candidates.filter(entry => (work.probeSide === work.a ? entry[0] : entry[1]) === id), [work, id])
-  const crossing = own.filter(entry => entry[2]).length
-  const tree = labels[work.treeSide].toLowerCase()
-  const leaves = work.probe.leafTests[id]
-  const total = work.tree.leaves.length
-  const floor = element.storey === undefined ? undefined : floors.find(item => Math.abs(item.elevation - element.storey!) < 0.05)
-  return <div className="ifc-card" role="dialog" aria-label="Inspected element">
-    <header>
-      <div><h2>{kindOf(element)}</h2><p>{labels[work.probeSide]}{floor ? ' · ' + floorLabel(floor) : ''}</p></div>
-      <div className="ifc-card-actions">{zoom}{onClose}</div>
-    </header>
-    <p className="ifc-card-metric"><strong>{count(tests)}</strong> box comparisons</p>
-    {level < 0 ? <p className="ifc-muted">It lies outside every {tree} box, so TOUCH skips it after one comparison.</p> : <>
-      <p className="ifc-muted">{level === 0 ? 'It already overlaps two boxes at the top'
-        : level < work.treeHeight ? 'It fits inside one box for ' + (level === 1 ? 'one step' : level + ' steps') + ', then overlaps two'
-          : 'It fits all the way down into one small box'}, so TOUCH compares it
-        with {leaves === total ? 'all ' + count(total) : count(leaves) + ' of the ' + count(total)} small {tree} boxes
-        (outlined). {count(hitLeaves)} of them hold one of its candidates (yellow).</p>
-      <p className="ifc-muted">On top come {count(work.probe.objectTests[id])} comparisons with single {tree} elements in
-        the boxes it overlaps, and {count(work.probe.descentTests[id])} on the way down.</p>
-    </>}
-    <p className="ifc-muted">{own.length ? count(own.length) + ' candidate ' + (own.length === 1 ? 'pair' : 'pairs') + ', ' + count(crossing) + ' of them cross.'
-      : 'No candidate pairs.'}</p>
-  </div>
 }
