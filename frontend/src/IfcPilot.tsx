@@ -285,7 +285,7 @@ export function IfcPilot() {
 
   // Drop the selection only once the current view's data has loaded and no longer contains the crossing,
   // e.g. a candidate that doesn't cross after switching to Pierce.
-  const lensReady = lens === 'compare' && compareStep !== 'pierce' ? cellCandidates !== undefined : pairs !== undefined
+  const lensReady = touchStep ? cellCandidates !== undefined : pairs !== undefined
   useEffect(() => {
     if (activeKey && lensReady && !selected) clear()
   }, [activeKey, lensReady, selected, clear])

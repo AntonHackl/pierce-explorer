@@ -135,7 +135,6 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(client.get(endpoint + "/structure/ventilation").json(), {"treeSide": "structure"})
             self.assertEqual(client.get(endpoint + "/ventilation/structure").status_code, 404)
 
-
     def test_live_cell_and_matrix_use_the_runner(self):
         runner = Mock()
         runner.time_ifc_matrix.side_effect = lambda jobs, runs=5, warmup_jobs=None: (
@@ -259,6 +258,7 @@ class MemorySummaryTests(unittest.TestCase):
         with self.assertRaises(MeasurementError):
             summarize([self.run_record(64, 2 ** 21), self.run_record(128, 2 ** 21)])
 
+
 class BaselineRecordingTests(unittest.TestCase):
     def test_tree_goes_on_the_smaller_side_and_candidates_keep_cell_order(self):
         from backend import ifc_baselines
@@ -269,13 +269,13 @@ class BaselineRecordingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             candidates, objects = Path(path) / "c.csv", Path(path) / "o.csv"
             candidates.write_text("a,b,accepted,triangle_tests\n1,4,1,3\n0,2,0,12\n")
-            objects.write_text("b,level,descent_tests,leaf_tests,object_tests\n2,1,5,1,3\n4,0,3,2,9\n")
+            objects.write_text("b,descent_tests,leaf_tests,object_tests\n2,5,1,3\n4,3,2,9\n")
             # TOUCH ran with its tree on structure, the cell's second discipline: pairs come back as (structure, plumbing).
             pairs, work = ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
             self.assertEqual(pairs, [[2, 0, 0, 12], [4, 1, 1, 3]])
-            self.assertEqual(work["level"], [-1, -1, 1, -1, 0])
+            self.assertEqual(work["descentTests"], [0, 0, 5, 0, 3])
             self.assertEqual(work["leafTests"], [0, 0, 1, 0, 2])
-            objects.write_text("b,level,descent_tests,leaf_tests,object_tests\n5,0,1,1,1\n")
+            objects.write_text("b,descent_tests,leaf_tests,object_tests\n5,1,1,1\n")
             with self.assertRaises(ifc_baselines.RecordingError):
                 ifc_baselines.touch_work(candidates, objects, "structure", "plumbing", 5)
 

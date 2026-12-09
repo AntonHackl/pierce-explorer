@@ -17,24 +17,23 @@ export type BaselineCell = {
     candidates: number; accepted: number
     descentTests: number; leafTests: number; objectTests: number
     acceptedTriangleTests: number; rejectedTriangleTests: number
-    treeHeight: number; treeLeaves: number
+    treeLeaves: number
   }
   face: Runs
   pierce: Runs & {
-    phasesMs: Record<string, number>; edgesTraced: number; rawHitCount: number
+    edgesTraced: number; rawHitCount: number
     /** a's edges against b's triangles, then b's against a's; recordings before 2026-12-09 lack them. */
     directionEdges?: [number, number]; traceDirectionsMs?: [number, number]
   }
 }
 export type Baselines = {
-  bundleId: string; measuredAt: string; hardware: { gpu: string; cpu: string; threads: number }
-  method: Record<string, string>; cells: BaselineCell[]
+  bundleId: string; measuredAt: string; hardware: { gpu: string; cpu: string; threads: number }; cells: BaselineCell[]
 }
 /** TOUCH's work in one cell: per probe element (indexed by element id) and per candidate pair [a, b, crosses, triangle tests]. */
 export type TouchWork = {
-  a: Discipline; b: Discipline; treeSide: Discipline; probeSide: Discipline; treeHeight: number
-  /** Per probe element: its tree level and the box comparisons it took. */
-  probe: { level: number[]; descentTests: number[]; leafTests: number[]; objectTests: number[] }
+  a: Discipline; b: Discipline; treeSide: Discipline; probeSide: Discipline
+  /** Box comparisons per probe element: finding its tree node, then leaf boxes and element boxes below it. */
+  probe: { descentTests: number[]; leafTests: number[]; objectTests: number[] }
   candidates: [number, number, number, number][]
 }
 /** TOUCH finding candidates: an orange away from every discipline and signal colour. */
@@ -167,15 +166,13 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
           <small>2 · Check them</small><strong>{ms(touch.refineMs)}</strong>
           <span>{count(triangles)} triangle tests</span></button></li>
       </ol>
-      {step === 'find' ? <>
-        <div className="ifc-funnel">
-          <div className="ifc-funnel-bar" aria-hidden="true"><span style={{ width: 100 * touch.accepted / Math.max(touch.candidates, 1) + '%' }} /></div>
-          <div className="ifc-funnel-legend">
-            <span data-kind="confirmed">{count(touch.accepted)} cross</span>
-            <span data-kind="rejected">{count(rejected)} don't ({share(rejected, touch.candidates)})</span>
-          </div>
+      {step === 'find' && <div className="ifc-funnel">
+        <div className="ifc-funnel-bar" aria-hidden="true"><span style={{ width: 100 * touch.accepted / Math.max(touch.candidates, 1) + '%' }} /></div>
+        <div className="ifc-funnel-legend">
+          <span data-kind="confirmed">{count(touch.accepted)} cross</span>
+          <span data-kind="rejected">{count(rejected)} don't ({share(rejected, touch.candidates)})</span>
         </div>
-      </> : null}
+      </div>}
     </>}
     <details className="ifc-explain">
       <summary>How it works</summary>
@@ -187,8 +184,9 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
       </dl>
       <p className="ifc-lens-copy">To find candidates, TOUCH puts the {count(bundle.elements[treeSide].length)} {tree} elements
         into {count(touch.treeLeaves)} small boxes and nests those in ever larger boxes. A {probe} element goes down as long
-        as it fits inside one box and is compared with every small box below the point where it stops. Checking then tests each candidate pair one triangle at a time; a pair that never crosses costs every
-        triangle ({share(touch.rejectedTriangleTests, triangles)} of them here).</p>
+        as it fits inside one box and is compared with every small box below the point where it stops. Checking then
+        tests each candidate pair one triangle at a time; a pair that never crosses costs every triangle
+        ({share(touch.rejectedTriangleTests, triangles)} of them here).</p>
       <p className="ifc-lens-copy">Pierce has no candidate step: it traces {count(pierce.edgesTraced)} rays, one per
         edge of both meshes, on the graphics card's ray-tracing hardware. Its {count(pierce.rawHitCount)} hits reduce to
         the {count(entry.pairCount)} crossing pairs.</p>

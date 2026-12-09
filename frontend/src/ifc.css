@@ -125,7 +125,6 @@
 .ifc-steps.ifc-compare-steps li:last-child button strong { color: #f0e10f; }
 .ifc-steps.ifc-compare-steps[data-system="pierce"] li button strong { color: #d296ff; }
 .ifc-compare-steps small i { width: 8px; height: 8px; vertical-align: 0; }
-.ifc-lens h3 { margin: .9rem 0 .35rem; }
 .ifc-compare-note { margin: .8rem 0 0; color: var(--hud-muted); font-size: 11px; line-height: 1.45; }
 .ifc-lens code { font-size: 12px; color: var(--hud-text); }
 

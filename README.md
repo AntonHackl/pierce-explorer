@@ -273,21 +273,21 @@ controls affect only the view; live queries always cover the whole building.
 
 The Compare lens shows where TOUCH and Pierce spend their work on the selected
 join, with Face's time alongside. TOUCH's *find* step shows all candidate pairs,
-marking those whose
-surfaces cross; the *check* step keeps only those, with the triangle tests each
-took. The numbers come
-from `python -m backend.ifc_baselines`, which runs TOUCH and Face in WSL (as the
-scale experiment does) and Pierce through the live runner, fails unless all three
-return the bundle's pairs, and stores `baselines.json` plus per-cell
-`baselines/<a>-<b>.json` in the bundle. TOUCH is built with
+marking those whose surfaces cross; the *check* step keeps only those, with the
+triangle tests each took. Pierce's side shows its two ray directions, each with
+its own measured time; clicking one shows only the crossings its rays found, as
+the Directions lens does.
+
+The numbers come from `python -m backend.ifc_baselines`, which runs TOUCH and
+Face in WSL (as the scale experiment does) and Pierce through the live runner,
+fails unless all three return the bundle's pairs, and stores `baselines.json`
+plus per-cell `baselines/<a>-<b>.json` in the bundle. TOUCH is built with
 `backend/baseline_counters.patch`: it adds TOUCH's work counters and per-phase
-timers without changing the algorithm. Face is built unchanged. TOUCH builds
-its tree on the discipline with fewer elements, which was the faster direction
-or a tie in every cell. With `--pierce-only` it times Pierce again and keeps
-the recorded TOUCH and Face results. In the lens, Pierce's side shows its two ray
-directions, each with its own measured time; clicking one shows only the crossings
-its rays found, as the Directions lens does. Like the memory measurement, it uses
-the GPU; run it only when no other checkout is.
+timers without changing the algorithm. Face is built unchanged. TOUCH builds its
+tree on the discipline with fewer elements, which was the faster direction or a
+tie in every cell. With `--pierce-only` it times Pierce again and keeps the
+recorded TOUCH and Face results. Like the memory measurement, it uses the GPU;
+run it only when no other checkout is.
 
 All IFC queries use OptiX any-hit collection so that a ray can report multiple
 target elements at the same distance. Rebuild the native query targets before

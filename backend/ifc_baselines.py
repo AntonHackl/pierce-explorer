@@ -1,6 +1,6 @@
 """Record how TOUCH, Face and Pierce spend their work on every cell of the Sixty5 clash matrix.
 
-    python -m backend.ifc_baselines [--bundle ID]
+    python -m backend.ifc_baselines [--bundle ID] [--pierce-only]
 
 TOUCH and Face run in WSL (as in the scale experiment). TOUCH is built with backend/baseline_counters.patch:
 it counts its box and triangle tests exactly and times each phase, without changing the algorithm. Face is built unchanged. TOUCH builds its tree on the
@@ -57,14 +57,12 @@ def touch_work(candidates_csv, objects_csv, tree, a, probe_count):
             pair = (first, second) if tree == a else (second, first)
             candidates.append([*pair, int(row["accepted"]), int(row["triangle_tests"])])
     candidates.sort()
-    probe = {"level": [-1] * probe_count, "descentTests": [0] * probe_count,
-             "leafTests": [0] * probe_count, "objectTests": [0] * probe_count}
+    probe = {key: [0] * probe_count for key in ("descentTests", "leafTests", "objectTests")}
     with open(objects_csv, newline="") as stream:
         for row in csv.DictReader(stream):
             index = int(row["b"])
             if not 0 <= index < probe_count:
                 raise RecordingError(f"TOUCH reported element {index}, outside 0..{probe_count - 1}.")
-            probe["level"][index] = int(row["level"])
             probe["descentTests"][index] = int(row["descent_tests"])
             probe["leafTests"][index] = int(row["leaf_tests"])
             probe["objectTests"][index] = int(row["object_tests"])
@@ -100,10 +98,9 @@ def record_touch(bundle_id, manifest, cell, recorded, scratch):
         "treeBuildMedianMs": median(run["treeBuildMs"] for run in runs),
         "objectTreesMedianMs": median(run["objectTreesMs"] for run in runs),
         **{key: counters[key] for key in ("candidates", "accepted", "descentTests", "leafTests", "objectTests",
-                                         "acceptedTriangleTests", "rejectedTriangleTests", "treeHeight", "treeLeaves")},
+                                         "acceptedTriangleTests", "rejectedTriangleTests", "treeLeaves")},
     }
-    detail = {"a": a, "b": b, "treeSide": tree, "probeSide": probe, "treeHeight": counters["treeHeight"],
-              "probe": work, "candidates": candidates}
+    detail = {"a": a, "b": b, "treeSide": tree, "probeSide": probe, "probe": work, "candidates": candidates}
     return tree, probe, summary, detail
 
 
