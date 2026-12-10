@@ -27,6 +27,7 @@ CELLS = tuple((a, b) for i, a in enumerate(ORDER) for b in ORDER[i + 1:] if froz
 # One estimator cell size for all disciplines: the estimator matches grid cells across both sides of a join.
 # Kept at the size the published bundle was prepared with; changing it requires preparing the bundle again.
 GRID_CELL_SIZE = 2
+PUBLISHED = {False: "building.json", True: "demo-building.json"}
 
 
 def cell_file(a, b):
@@ -90,7 +91,17 @@ def join_cell(directory, compare, elements, a, b):
     return {"a": a, "b": b, "pairCount": len(pairs), "file": cell_file(a, b)}
 
 
-def complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin):
+def surface_summary(elements):
+    """Per discipline, how many elements enclose a volume; only those can contain another element."""
+    return {discipline: {"closed": sum(item["closed"] for item in items),
+                         "open": sum(not item["closed"] for item in items),
+                         "closedAndConsistent": sum(item["closed"] and item["consistentWinding"] for item in items),
+                         "flatTrianglesRemoved": sum(item.get("flatTrianglesRemoved", 0) for item in items)}
+            for discipline, items in elements.items()}
+
+
+def complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin,
+                      *, include_open=False):
     compare = pierce_executable(ROOT / "Pierce/pierce", "query", "pierce_bvh_compare")
     cells = [join_cell(directory, compare, elements, a, b) for a, b in CELLS]
     zmin = min(bounds[0][2] for bounds in side_bounds.values())
@@ -102,13 +113,15 @@ def complete_building(directory, elements, chunks, side_bounds, exclusions, inpu
         "predicate": "Surface crossings", "origin": origin.tolist(), "inputs": inputs,
         "disciplines": list(ORDER), "elements": elements, "exclusions": exclusions, "chunks": chunks,
         "floors": floors, "cells": cells, "verified": True, "demoReady": True,
+        **({"includesOpenSurfaces": True, "surfaces": surface_summary(elements)} if include_open else {}),
     })
     pending = IFC_ROOT / f"{directory.name}.json"
     write_json(pending, {"id": directory.name})
-    pending.replace(IFC_ROOT / "building.json")
+    # The bundle with open surfaces gets its own pointer, so the published pilot keeps its bundle.
+    pending.replace(IFC_ROOT / PUBLISHED[include_open])
 
 
-def prepare(paths):
+def prepare(paths, *, include_open=False):
     import ifcopenshell
     import numpy as np
 
@@ -137,13 +150,14 @@ def prepare(paths):
         hi = np.max([v.max(axis=0) for raw in raw_sides.values() for _, v, _ in raw], axis=0)
         origin = (lo + hi) / 2
         pre = pierce_executable(ROOT / "Pierce/pierce", "preprocess", "pierce_preprocess")
-        accepted = {discipline: normalize(raw, origin, exclusions[discipline]) for discipline, raw in raw_sides.items()}
+        accepted = {discipline: normalize(raw, origin, exclusions[discipline], include_open=include_open)
+                    for discipline, raw in raw_sides.items()}
         accepted["architecture"] = drop_duplicates(accepted["architecture"], accepted["structure"],
                                                    exclusions["architecture"])
         elements, chunks, side_bounds = {}, [], {}
         for discipline, meshes in accepted.items():
             if not meshes:
-                raise ValueError(f"{discipline} produced no valid closed meshes.")
+                raise ValueError(f"{discipline} produced no valid meshes.")
             for info, vertices, _ in meshes:
                 if info["storey"] is None:
                     z = float(vertices[:, 2].mean()) + origin[2]
@@ -160,7 +174,8 @@ def prepare(paths):
             print(f"Prepared {discipline}: {len(items)} elements, {len(exclusions[discipline])} excluded", flush=True)
         check_alignment(storey_groups, side_bounds)
         write_json(directory / "audit.json", exclusions)
-        complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin)
+        complete_building(directory, elements, chunks, side_bounds, exclusions, inputs, storey_groups, origin,
+                          include_open=include_open)
     except Exception as error:
         write_json(directory / "failure.json", {"error": str(error)})
         raise
@@ -173,8 +188,12 @@ if __name__ == "__main__":
         parser.add_argument(f"--{discipline}", required=True, type=Path)
     parser.add_argument("--skip-memory", action="store_true",
                         help="Skip the GPU memory measurement that the demo shows next to the matrix")
+    parser.add_argument("--include-open", action="store_true",
+                        help="Keep elements whose surfaces are open or non-manifold and publish the bundle as "
+                             "demo-building.json; building.json keeps pointing at the pilot's bundle")
     args = parser.parse_args()
-    bundle_id = prepare([getattr(args, discipline).resolve() for discipline in CLASSES])
+    bundle_id = prepare([getattr(args, discipline).resolve() for discipline in CLASSES],
+                        include_open=args.include_open)
     if not args.skip_memory:
         from .ifc_memory_profile import measure
         result = measure(bundle_id, progress=lambda step, total, label: print(

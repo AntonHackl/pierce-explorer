@@ -67,6 +67,59 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual([info["globalId"] for info, _, _ in kept], ["finish", "door"])
         self.assertEqual(excluded, [{"globalId": "copy", "reason": "duplicates structural element S"}])
 
+    def test_open_surfaces_are_kept_when_asked(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [2, 0, 0]], dtype=float)
+        tetrahedron = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+        flat = np.array([[0, 1, 4]])
+        origin = np.zeros(3)
+        meshes = [
+            ({"globalId": "closed"}, vertices, tetrahedron),
+            ({"globalId": "open"}, vertices, tetrahedron[:3]),
+            ({"globalId": "flipped"}, vertices, np.vstack((tetrahedron[:3], tetrahedron[3:, ::-1]))),
+            ({"globalId": "with-flat"}, vertices, np.vstack((tetrahedron, flat))),
+            ({"globalId": "only-flat"}, vertices, flat),
+        ]
+        excluded = []
+        accepted = prepare_ifc.normalize(meshes, origin, excluded, include_open=True)
+        info = {item["globalId"]: item for item, _, _ in accepted}
+        self.assertEqual(list(info), ["closed", "open", "flipped", "with-flat"])
+        self.assertEqual([(info[k]["closed"], info[k]["consistentWinding"]) for k in info],
+                         [(True, True), (False, True), (True, False), (True, True)])
+        self.assertEqual(info["with-flat"]["flatTrianglesRemoved"], 1)
+        self.assertNotIn("flatTrianglesRemoved", info["closed"])
+        # The flat triangle's only own vertex goes with it, so ids and bounds match the remaining surface.
+        _, positions, faces = accepted[3]
+        self.assertEqual((len(positions), len(faces)), (4, 4))
+        self.assertEqual(info["with-flat"]["bounds"], [[0, 0, 0], [1, 1, 1]])
+        self.assertEqual(excluded, [{"globalId": "only-flat", "reason": "no triangles with area"}])
+        # The default still accepts closed, consistently wound meshes only.
+        excluded = []
+        self.assertEqual([item["globalId"] for item, _, _ in prepare_ifc.normalize(meshes, origin, excluded)],
+                         ["closed"])
+        self.assertEqual([item["reason"] for item in excluded],
+                         ["open or non-manifold edge", "inconsistent winding", "degenerate triangle",
+                          "degenerate triangle"])
+
+    def test_open_copies_of_structure_compare_surface_area(self):
+        def box(low, high):
+            corners = np.array([[x, y, z] for z in (low[2], high[2]) for y in (low[1], high[1]) for x in (low[0], high[0])],
+                               dtype=np.float32)
+            faces = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                              [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]])
+            return corners, faces
+        corners, faces = box((0, 0, 0), (4, 0.2, 3))
+        self.assertAlmostEqual(prepare_ifc.mesh_area(corners, faces), 2 * (0.8 + 12 + 0.6), places=4)
+        structure = [({"globalId": "S", "closed": False}, corners, faces[:-2])]
+        architecture = [
+            ({"globalId": "copy", "closed": True}, corners, faces),
+            ({"globalId": "open-copy", "closed": False}, corners, faces[:-2]),
+            ({"globalId": "half", "closed": False}, corners, faces[:6]),
+        ]
+        excluded = []
+        kept = prepare_ifc.drop_duplicates(architecture, structure, excluded)
+        self.assertEqual([info["globalId"] for info, _, _ in kept], ["half"])
+        self.assertEqual([item["globalId"] for item in excluded], ["copy", "open-copy"])
+
 
 def element(id, low, high):
     return {"id": id, "bounds": [list(low), list(high)]}
