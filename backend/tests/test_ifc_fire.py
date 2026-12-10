@@ -86,6 +86,13 @@ class FireCheckTests(unittest.TestCase):
         outside = points + [0, 0, 1]
         self.assertFalse(fire.in_material(*top_and_bottom, self.frame, outside, False).any())
 
+    def test_axis_angle_tells_crossing_from_running_along(self):
+        normal = np.array([0.0, 1.0, 0.0])
+        self.assertAlmostEqual(fire.axis_angle(box((1, -1, 1), (1.2, 1, 1.2))[0], normal), 0, places=6)
+        self.assertAlmostEqual(fire.axis_angle(box((0, -0.1, 1), (3, 0.3, 1.2))[0], normal), 90, places=6)
+        self.assertTrue(fire.is_damper("VE_Fire Damper_Rectangular_MEPcontent:Solid"))
+        self.assertFalse(fire.is_damper("Rectangular Duct:Luka rechthoekig"))
+
     def test_openings_and_damper_gaps(self):
         planes = fire.halfspaces(*box((1.5, 1.5, -0.1), (2.5, 2.5, 0.3)), 0.001)
         self.assertIsNotNone(planes)

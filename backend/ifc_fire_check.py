@@ -24,8 +24,13 @@ the source data; nothing is estimated and no intent is guessed.
   service openings, only door and window openings.
 - Clean passage: M lies in an opening of a rated structural element without touching it, so Pierce records
   no crossing; found from the opening volumes alone.
-- Fire dampers: ventilation elements named "Fire Damper" in the source. For every duct that passes through a
-  rated wall, the gap between its bounding box and the nearest damper's is reported.
+- Fire dampers: ventilation elements named "Fire Damper" in the source. A damper in a rated element is the
+  provision itself, so dampers are counted on their own and never as passages without an opening.
+- Angle: between a passing element's main axis (its direction of largest spread) and the plate's thin axis.
+  A duct running lengthwise through a recess of a wall has an angle near 90 degrees.
+- Ducts through rated walls: ventilation elements named "Duct" that pass through a rated wall at an angle of
+  at most 45 degrees. For each, the gap between the passage (the box of its cut points) and the nearest
+  damper's bounding box is reported.
 
 Usage: python -m backend.ifc_fire_check [--bundle ID] [--output PATH]
 The bundle defaults to the one demo-building.json points at; the output to <bundle>/fire-check.json.
@@ -122,6 +127,18 @@ def cut_points(host, p0, p1, thresholds=Thresholds()):
     points = p0[crossing] + t[:, None] * (p1[crossing] - p0[crossing])
     _, inside = _in_footprint(host, points, thresholds.footprintInset)
     return np.unique(np.round(points[inside], 5), axis=0)
+
+
+def axis_angle(points, normal):
+    """Degrees between the points' direction of largest spread and a unit normal."""
+    import numpy as np
+
+    _, vectors = np.linalg.eigh(np.cov((points - points.mean(axis=0)).T))
+    return float(np.degrees(np.arccos(min(1.0, abs(float(vectors[:, -1] @ normal))))))
+
+
+def is_damper(name):
+    return "Fire Damper" in name
 
 
 def ray_distances(positions, triangles, host, points, sign=1.0):
@@ -357,7 +374,10 @@ def check(bundle, inputs, thresholds=Thresholds()):
                 kind = classify(frame, bundle.vertices(service, service_id), thresholds) if frame["plate"] else "crosses (not a plate)"
                 row = {"host": host_discipline, "hostId": host_id, "group": group(host), "rating": rating,
                        "floor": bundle.floor(host), "service": service, "serviceId": service_id, "kind": kind}
+                if is_damper(elements[service][service_id]["name"]):
+                    row["fireDamper"] = True
                 if kind == "passes through":
+                    row["angle"] = round(axis_angle(bundle.vertices(service, service_id), frame["frame"][0]), 1)
                     positions, triangles = bundle.triangles(host_discipline, host_id)
                     row["material"], row["cutsInMaterial"], row["cuts"] = passage(
                         positions, triangles, frame, host.get("closed", True), *bundle.segments(service, service_id),
@@ -384,19 +404,27 @@ def check(bundle, inputs, thresholds=Thresholds()):
                                       "group": group(elements["structure"][host_id])})
 
     ventilation = elements["ventilation"]
-    dampers = np.asarray([e["bounds"] for e in ventilation if "Fire Damper" in e["name"]]).reshape(-1, 2, 3)
+    dampers = np.asarray([e["bounds"] for e in ventilation if is_damper(e["name"])]).reshape(-1, 2, 3)
     ducts = []
     for r in rows:
         if (r["service"] == "ventilation" and r["group"] == "wall" and r["kind"] == "passes through"
-                and "Duct" in ventilation[r["serviceId"]]["name"]):
-            gap = box_gap(np.asarray(ventilation[r["serviceId"]]["bounds"]), dampers).min() if len(dampers) else None
+                and "Duct" in ventilation[r["serviceId"]]["name"] and not r.get("fireDamper") and r["angle"] <= 45):
+            frame = frames[(r["host"], r["hostId"])]
+            cuts = cut_points(frame, *bundle.segments("ventilation", r["serviceId"]), thresholds)
+            if not len(cuts):
+                continue
+            passage_box = np.stack((cuts.min(axis=0), cuts.max(axis=0)))
+            gap = box_gap(passage_box, dampers).min() if len(dampers) else None
             ducts.append({"host": r["host"], "hostId": r["hostId"], "rating": r["rating"], "floor": r["floor"],
-                          "serviceId": r["serviceId"], "nearestDamperGap": None if gap is None else round(float(gap), 3)})
+                          "serviceId": r["serviceId"], "angle": r["angle"], "material": r["material"],
+                          "nearestDamperGap": None if gap is None else round(float(gap), 3)})
     return {"rows": rows, "clean": clean, "dampers": len(dampers), "ductsThroughRatedWalls": ducts}
 
 
 def summarize(result):
     rows = result["rows"]
+    dampers = [r for r in rows if r.get("fireDamper")]
+    rows = [r for r in rows if not r.get("fireDamper")]
     through = [r for r in rows if r["kind"] == "passes through"]
     unprovided = [r for r in through if not r.get("opening")]
     count = lambda items, key: dict(sorted(collections.Counter(map(key, items)).items(), key=lambda kv: str(kv[0])))
@@ -413,10 +441,12 @@ def summarize(result):
         "distinctServicesWithoutOpening": len({(r["service"], r["serviceId"]) for r in unprovided}),
         "distinctRatedElementsWithoutOpening": len({(r["host"], r["hostId"]) for r in unprovided}),
         "cleanPassages": count(result["clean"], lambda r: label(r["group"], r["rating"], r["service"])),
+        "anglesWithoutOpening": count(unprovided, lambda r: "<=45 deg" if r["angle"] <= 45 else ">45 deg"),
         "fireDampers": result["dampers"],
+        "fireDampersAtRatedElements": count(dampers, lambda r: label(r["kind"], r["group"], r["rating"])),
         "ductsThroughRatedWalls": len(gaps),
         "ductsWithDamperWithin": {f"{limit} m": sum(g is not None and g <= limit for g in gaps)
-                                  for limit in (0.0, 0.1, 1.0)},
+                                  for limit in (0.0, 0.1, 0.5, 1.0)},
     }
 
 
