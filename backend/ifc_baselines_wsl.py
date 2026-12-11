@@ -81,6 +81,16 @@ def stage(bundle_dir, bundle_id, *names):
     return {"staged": list(names)}
 
 
+def stage_moved(bundle_id, key, moved_source, moved, fixed):
+    """A data folder `key` with a translated copy of `moved` and the staged, unmoved `fixed` (hard-linked)."""
+    target = HOME / "data" / key
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True)
+    shutil.copyfile(moved_source, target / f"{moved}.pre")
+    os.link(HOME / "data" / bundle_id / f"{fixed}.pre", target / f"{fixed}.pre")
+    return {"staged": [moved, fixed]}
+
+
 def microseconds(label, text):
     match = re.search(rf"^{label}: (\d+) us", text, re.M)
     if not match:
@@ -151,6 +161,7 @@ if __name__ == "__main__":
     commands = {
         "build": lambda: build(*args),
         "stage": lambda: stage(*args),
+        "stage-moved": lambda: stage_moved(*args),
         "touch": lambda: run_touch(args[0], args[1], args[2], int(args[3]), args[4]),
         "face": lambda: run_face(args[0], args[1], args[2], int(args[3]), args[4]),
     }
