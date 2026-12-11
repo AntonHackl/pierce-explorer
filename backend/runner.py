@@ -87,6 +87,7 @@ class PierceRunner:
         self.runtime_initialization_ms = 0
         self.last_status = None
         self.last_gpu_end = None
+        self.last_directions = {}
 
     def _invalidate(self):
         self.last_status = None
@@ -198,9 +199,9 @@ class PierceRunner:
         self.readers = []
         self.responses = None
 
-    def _exchange(self, command, **arguments):
+    def _exchange(self, command, version=3, **arguments):
         request_id = uuid.uuid4().hex
-        request = {"version": 3, "id": request_id, "command": command, **arguments}
+        request = {"version": version, "id": request_id, "command": command, **arguments}
         start = time.perf_counter()
         response = None
         try:
@@ -216,7 +217,7 @@ class PierceRunner:
                 raise line
             response = json.loads(line)
             if (not isinstance(response, dict) or type(response.get("version")) is not int or
-                    response["version"] != 3 or response.get("id") != request_id or
+                    response["version"] != version or response.get("id") != request_id or
                     type(response.get("ok")) is not bool):
                 raise ValueError("Invalid worker response or request ID")
             if not response["ok"]:
@@ -293,7 +294,7 @@ class PierceRunner:
             if (key not in CATALOG and key not in self.ifc_counts) or key in resident or not isinstance(handle, str) or not handle or handle in handles:
                 raise ValueError("Invalid workload key or pair handle")
             handles.add(handle)
-            result = pair.get("lastResult")
+            result = raw = pair.get("lastResult")
             count = self._number(pair, "completedQueries", integer=True)
             if result is not None:
                 if not isinstance(result, dict):
@@ -304,6 +305,8 @@ class PierceRunner:
                     raise ValueError("Invalid query phase timings")
                 phase_timings = {name: self._number(phases, name, integer=True) / 1000
                                  for name in ("estimation", "trace", "compaction", "download")}
+                if "masks" in phases:  # protocol 4
+                    phase_timings["masks"] = self._number(phases, "masks", integer=True) / 1000
                 # Workers built before the trace was split by direction report only its total.
                 trace_directions = None
                 if "traceAToB" in phases or "traceBToA" in phases:
@@ -321,7 +324,8 @@ class PierceRunner:
                           if "sizedPairCount" in result else self._number(result, "estimatedPairCount", integer=True),
                           "hashAttempts": self._number(result, "hashAttempts", integer=True) if "hashAttempts" in result else 1,
                           "hashTableBytes": self._number(result, "hashTableBytes", integer=True),
-                          "resultBufferBytes": self._number(result, "resultBufferBytes", integer=True)}
+                          "resultBufferBytes": self._number(result, "resultBufferBytes", integer=True),
+                          **self._v4_result(raw)}
             if bool(count) != (result is not None):
                 raise ValueError("Query count and metrics disagree")
             resident[key] = {"pairHandle": handle, "datasetLoadMs": self._number(pair, "datasetLoadUs") / 1000,
@@ -331,10 +335,38 @@ class PierceRunner:
         self.runtime_initialization_ms = initialization
         self.last_status = data
 
+    @classmethod
+    def _v4_result(cls, raw):
+        """The fields a protocol-4 reply adds to lastResult (RUNTIME.md), validated; empty for a version-3 reply."""
+        if "program" not in raw:
+            return {}
+
+        def pair_of(key, kind, nullable=False):
+            value = raw.get(key)
+            if value is None and nullable:
+                return None
+            if not isinstance(value, list) or len(value) != 2:
+                raise ValueError(f"Invalid worker measurement: {key}")
+            if kind is str:
+                if not all(isinstance(item, str) for item in value):
+                    raise ValueError(f"Invalid worker measurement: {key}")
+                return value
+            return [cls._number({key: item}, key, integer=True) for item in value]
+
+        for key in ("predicate", "directions", "program"):
+            if not isinstance(raw.get(key), str):
+                raise ValueError(f"Invalid worker measurement: {key}")
+        return {"predicate": raw["predicate"], "directions": raw["directions"], "program": raw["program"],
+                "selectedObjects": pair_of("selectedObjects", int), "sourceSelection": pair_of("sourceSelection", str),
+                "activeEdges": pair_of("activeEdges", int),
+                "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True)}
+
     def run_ifc_matrix(self, jobs):
         """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
 
         `expectedPairs` (or None) sizes the hash table instead of Pierce's estimate; the result pairs are the same.
+        A job may carry a fifth element, `options`: a dict of protocol-4 query fields (`maskA`, `maskB`). A job
+        with options, even an empty dict, is sent as protocol 4; one without is sent exactly as before (version 3).
 
         The worker shares a dataset between pairs that name the same file, so a cell only reads, uploads
         and indexes the files that no resident IFC pair holds yet. The native counters must confirm that.
@@ -459,7 +491,7 @@ class PierceRunner:
             if (settled and elapsed >= min_s) or elapsed >= self.WARMUP_MAX_S:
                 return {"passes": len(totals), "ms": elapsed * 1000, "settled": settled, **loads}
 
-    def _run_ifc_cell(self, key, paths, counts, expected_pairs=None):
+    def _run_ifc_cell(self, key, paths, counts, expected_pairs=None, options=None):
         start = time.perf_counter()
         self.ifc_counts[key] = counts
         pair = self.resident.get(key)
@@ -481,8 +513,10 @@ class PierceRunner:
         if any(value != expected for value in deltas.values()):
             raise DemoError("Native load counters did not confirm Sixty5 dataset reuse.")
         # Any-hit collection reports every target along an edge, so coincident faces cannot hide a pair.
+        # An unshifted masked query never finds more than the whole join, so the recorded count still bounds it.
         sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
-        query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True, collectAllHits=True, **sizing)
+        query = self._exchange("query", version=3 if options is None else 4, pairHandle=pair["pairHandle"],
+                               includePairs=True, collectAllHits=True, **sizing, **(options or {}))
         result = self.resident[key]["lastResult"]
         pairs = self._valid_pairs(query.get("resultPairs"), result["resultCount"], counts)
         if pairs is None:
@@ -524,9 +558,11 @@ class PierceRunner:
     def ifc_directions(self, jobs):
         """Which side's edges find each pair: two untimed single-direction runs per job (plan A2).
 
-        Takes the same jobs as `run_ifc_matrix` and returns {key: (pairs found from A's edges, pairs found from
-        B's edges)}, each a sorted list. A pair that is not resident yet is loaded first. These runs never enter
-        a reported timing, and the timed query keeps running both directions with no extra work.
+        Takes the same jobs as `run_ifc_matrix` (with their masks) and returns {key: (pairs found from A's edges,
+        pairs found from B's edges)}, each a sorted list. A pair that is not resident yet is loaded first. These
+        runs never enter a reported timing, and the timed query keeps running both directions with no extra work.
+        `last_directions[key]` keeps what the runs measured per direction: `rawHitsByDirection` (protocol 4 only,
+        else None) and `traceDirectionsMs`.
         """
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
@@ -534,15 +570,21 @@ class PierceRunner:
             self.health()
             self._start()
             found = {}
-            for key, paths, counts, expected_pairs in jobs:
+            for key, paths, counts, expected_pairs, *rest in jobs:
+                options = rest[0] if rest else None
                 if key not in self.resident:
-                    self._run_ifc_cell(key, paths, counts, expected_pairs)
+                    self._run_ifc_cell(key, paths, counts, expected_pairs, options)
                 # The full query's count bounds each direction's, so the table never regrows.
                 sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
-                sides = []
-                for direction in ("aToB", "bToA"):
-                    query = self._exchange("query", pairHandle=self.resident[key]["pairHandle"], includePairs=True,
-                                           collectAllHits=True, directions=direction, **sizing)
+                sides, raw_hits, trace = [], [], []
+                for index, direction in enumerate(("aToB", "bToA")):
+                    query = self._exchange("query", version=3 if options is None else 4,
+                                           pairHandle=self.resident[key]["pairHandle"], includePairs=True,
+                                           collectAllHits=True, directions=direction, **sizing, **(options or {}))
+                    result = self.resident[key]["lastResult"]
+                    by_direction = result.get("rawHitsByDirection")
+                    raw_hits.append(by_direction[index] if by_direction else None)
+                    trace.append(result["traceDirectionsMs"][index] if result.get("traceDirectionsMs") else None)
                     pairs = query.get("resultPairs")
                     if not isinstance(pairs, list) or any(
                             not isinstance(pair, list) or len(pair) != 2 or any(
@@ -551,6 +593,8 @@ class PierceRunner:
                         raise DemoError("Worker returned invalid pair IDs for a single-direction run.")
                     sides.append(sorted(pairs))
                 found[key] = tuple(sides)
+                self.last_directions[key] = {"rawHitsByDirection": None if None in raw_hits else raw_hits,
+                                             "traceDirectionsMs": None if None in trace else trace}
             self.last_gpu_end = time.perf_counter()
             return found
         finally:

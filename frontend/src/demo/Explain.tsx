@@ -25,10 +25,10 @@ const datasetWords: Record<string, string> = { skins: 'skins of rated plates', o
 export const kindLabel = (kind: RuleStep['kind']) =>
   kind === 'pierce' ? 'Pierce' : kind === 'backend' ? 'backend set operation' : 'computed outside Pierce'
 
-function maskText(masks: Record<string, number>) {
-  return Object.entries(masks).map(([key, value]) => key === 'fireDampersLeftOut'
-    ? count(value) + ' pairs with a fire damper left out'
-    : count(value) + ' ' + (datasetWords[key] ?? key) + ' selected').join(' · ')
+function maskText(masks: Record<string, number>, fireDampersExcluded?: number) {
+  return Object.entries(masks).map(([key, value]) => count(value) + ' ' + (datasetWords[key] ?? key) + ' selected')
+    .concat(fireDampersExcluded ? [count(fireDampersExcluded) + ' fire dampers left out of ventilation'] : [])
+    .join(' · ')
 }
 
 export function pierceMs(steps: RuleStep[]) {
@@ -69,9 +69,8 @@ export function StepList({ steps, provenance, compact = false }: { steps: RuleSt
             : <span className="demo-muted">no timing in replay</span>)}
           <SourceTag source={step.kind === 'pierce' ? provenance : { kind: 'backend' }} />
         </p>
-        {!compact && step.masks && <p className="demo-step-note">{maskText(step.masks)}</p>}
-        {!compact && step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}. The
-          worker has no query-time masks yet, so each join runs over the whole datasets.</p>}
+        {!compact && step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
+        {!compact && step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
         {!compact && step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
         {!compact && step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
         {!compact && step.cells?.some(cell => cell.metrics?.queryMs !== undefined) && <table className="demo-cells">

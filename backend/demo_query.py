@@ -4,10 +4,13 @@ Pure: it takes the cell's pairs (stored order) and, if recorded, one direction b
 each discipline pair once (`manifest["cells"]`); a request in the other order is answered from the same cell
 with the sides, the masks and the direction bits swapped.
 
-Masks: until the worker has query-time masks (plan A4), the join runs whole and the backend keeps the pairs
-inside the masks. The plan says so (`masksAppliedBy`), and a masked query is never presented as faster.
+Masks: live, the worker applies them at query time (protocol 4, `worker_masks`). Replay serves the recorded
+pairs of the whole join, and the backend keeps those inside the masks. The plan says which (`masked_by`).
 """
+import base64
+
 FROM_A, FROM_B = 1, 2
+WORKER, BACKEND = "worker", "backend"
 
 
 class QueryError(ValueError):
@@ -57,18 +60,61 @@ def side_mask(manifest, side, floor_index=None):
     return mask
 
 
-def answer(manifest, a, b, pairs, flags=None, floor_index=None):
+def mask_text(mask):
+    """A boolean mask in the worker's encoding: base64 of the bits, object o in bit o % 8 of byte o // 8.
+    None when the mask selects every object, so the worker runs its plain program."""
+    import numpy as np
+
+    if mask is None or bool(np.all(mask)):
+        return None
+    return base64.b64encode(np.packbits(np.asarray(mask, dtype=bool), bitorder="little").tobytes()).decode("ascii")
+
+
+def worker_masks(mask_a, mask_b):
+    """Protocol-4 query fields for masks over the stored cell's A and B objects; empty for no restriction."""
+    options = {}
+    for name, mask in (("maskA", mask_a), ("maskB", mask_b)):
+        text = mask_text(mask)
+        if text is not None:
+            options[name] = text
+    return options
+
+
+def stored_masks(manifest, a, b, floor_index=None):
+    """The request sides' masks in the stored cell's order: (mask over cell A, mask over cell B)."""
+    _, swapped = stored_cell(manifest, a["discipline"], b["discipline"])
+    masks = side_mask(manifest, a, floor_index), side_mask(manifest, b, floor_index)
+    return masks[::-1] if swapped else masks
+
+
+def inside(pairs, mask_a, mask_b):
+    """The (n, 2) pairs whose A object is in mask_a and B object in mask_b (None selects every object)."""
+    import numpy as np
+
+    keep = np.ones(len(pairs), dtype=bool)
+    if mask_a is not None:
+        keep &= mask_a[pairs[:, 0]]
+    if mask_b is not None:
+        keep &= mask_b[pairs[:, 1]]
+    return pairs[keep]
+
+
+def answer(manifest, a, b, pairs, flags=None, floor_index=None, masked_by=BACKEND, active_edges=None):
     """Pairs in request order with their direction bits, the counts and the selection.
 
     `a` and `b` are sides ({discipline, classes?, floors?}) in request order; `pairs` is the stored cell's
     (n, 2) array; `flags` holds one byte per stored pair (bit 1 = found from the stored A's edges, bit 2 = from
-    the stored B's edges), or None when no direction runs exist.
+    the stored B's edges), or None when no direction runs exist. `masked_by` says who applied the masks: the
+    worker (live; the pairs are already inside them) or the backend (replay). `active_edges` is the worker's
+    [A, B] count of edges that traced a ray, in stored order, or None.
     """
     import numpy as np
 
     cell, swapped = stored_cell(manifest, a["discipline"], b["discipline"])
     mask_a, mask_b = side_mask(manifest, a, floor_index), side_mask(manifest, b, floor_index)
     pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    if active_edges is not None and swapped:
+        active_edges = active_edges[::-1]
     if swapped:
         pairs = pairs[:, ::-1]
         if flags is not None:
@@ -86,12 +132,13 @@ def answer(manifest, a, b, pairs, flags=None, floor_index=None):
     else:
         counts = {"fromAOnly": None, "fromBOnly": None, "both": None}
     selection = {name: {"elements": int(len(manifest["elements"][side["discipline"]]) if mask is None else mask.sum()),
-                        "of": len(manifest["elements"][side["discipline"]]), "edges": None}
-                 for name, side, mask in (("a", a, mask_a), ("b", b, mask_b))}
+                        "of": len(manifest["elements"][side["discipline"]]),
+                        "edges": None if active_edges is None else int(active_edges[index])}
+                 for index, (name, side, mask) in enumerate((("a", a, mask_a), ("b", b, mask_b)))}
     rows = [[int(x), int(y), int(f)] for (x, y), f in
             zip(pairs.tolist(), flags.tolist() if flags is not None else [0] * len(pairs))]
     return {"cell": cell, "swapped": swapped, "pairs": rows, "counts": {"total": len(rows), **counts},
-            "selection": {**selection, "containersSkipped": None}, "query": text(a, b, cell, swapped)}
+            "selection": {**selection, "containersSkipped": None}, "query": text(a, b, cell, swapped, masked_by)}
 
 
 def _filters(alias, side):
@@ -103,13 +150,17 @@ def _filters(alias, side):
     return clauses
 
 
-def text(a, b, cell, swapped):
-    """The query as SQL, with the paper's predicate name, and its plan."""
+def text(a, b, cell, swapped, masked_by=BACKEND):
+    """The query as SQL, with the paper's predicate name, and its plan. `masked_by`: WORKER, BACKEND, or None when
+    the masks restrict nothing."""
     where = _filters("a", a) + _filters("b", b)
     sql = (f"SELECT a.id, b.id\nFROM {a['discipline']} a JOIN {b['discipline']} b ON OVERLAPS(a.geom, b.geom)"
            + (f"\nWHERE {' AND '.join(where)}" if where else ""))
-    plan = [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']}, whole"
-            + (" (answered in the other order)" if swapped else "")]
-    if where:
-        plan.append("backend: keep the pairs inside the masks (until the worker masks at query time)")
+    order = " (answered in the other order)" if swapped else ""
+    if where and masked_by == WORKER:
+        return {"sql": sql, "plan": [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']} with "
+                                     f"query-time masks{order}"]}
+    plan = [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']}, whole{order}"]
+    if where and masked_by == BACKEND:
+        plan.append("backend: keep the recorded pairs inside the masks")
     return {"sql": sql, "plan": plan}

@@ -6,14 +6,17 @@ judges fire safety: the rules report geometry next to values recorded in the sou
 
 This module is pure: it takes the join results as (A id, B id) arrays. `recorded_joins` serves them from the
 verified pair files of a bundle (the replay path); the live path runs the same joins through the worker.
+`join_masks` gives each join's masks: live, the worker applies them at query time (maskA/maskB); replay keeps
+the recorded pairs inside them. r1 and r3 apply them as well, which changes nothing on a masked live result.
 
 R1  services that pass through elements with a recorded fire rating, where no opening is modelled
-    1 pierce   overlap(services, skins)          masks: services; skins with rating >= R (and group)
+    1 pierce   overlap(skins, services)          masks: skins with rating >= R (group, floors); ventilation
+                                                 without its fire dampers
     2 backend  keep (service, host) pairs that cross both skins of the host
-    3 pierce   overlap(services, openings)       masks: services; openings whose host is rated >= R
+    3 pierce   overlap(openings, services)       masks: openings whose host is rated >= R
     4 backend  drop (service, host) where the service also crosses an opening of that host
 R3  modelled openings in rated structure, used or unused
-    1 pierce   overlap(openings, services)       masks: openings whose host is rated >= R; services
+    1 pierce   overlap(openings, services)       masks: openings whose host is rated >= R (floors)
     2 backend  an opening with no crossing is unused
 """
 import collections
@@ -68,6 +71,61 @@ def on_floors(floor_index, dataset, floors, count):
     return np.isin(np.asarray(floor_index["datasets"][dataset]), sorted(floors))
 
 
+def skin_mask(fire, *, min_rating, groups=None, floors=None, floor_index=None):
+    """Skins of plates rated >= min_rating, in the groups and on the floors (all when None)."""
+    import numpy as np
+
+    skins = fire["datasets"]["skins"]["elements"]
+    ok = np.array([s["rating"] >= min_rating and (groups is None or s["group"] in groups) for s in skins], dtype=bool)
+    return ok & on_floors(floor_index, "skins", floors, len(skins))
+
+
+def opening_mask(fire, *, min_rating, floors=None, floor_index=None):
+    """Openings whose host is rated >= min_rating, on the floors (all when None)."""
+    import numpy as np
+
+    openings = fire["datasets"]["openings"]["elements"]
+    ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings], dtype=bool)
+    return ok & on_floors(floor_index, "openings", floors, len(openings))
+
+
+def service_mask(fire, service, count, exclude_dampers=True):
+    """The service's elements a rule joins: every one (None), except ventilation without its fire dampers."""
+    import numpy as np
+
+    if service != "ventilation" or not exclude_dampers or not fire["fireDampers"]:
+        return None
+    mask = np.ones(count, dtype=bool)
+    mask[sorted(fire_damper_ids(fire))] = False
+    return mask
+
+
+def join_masks(fire, rule, *, service_counts, min_rating=20, services=SERVICES, groups=None, floors=None,
+               floor_index=None, exclude_dampers=True):
+    """{(dataset, service): (mask over the dataset's objects, mask over the service's elements or None)} for every
+    Pierce join of the rule. `service_counts` gives each service's element count (the bundle manifest)."""
+    if rule == "through-rated-no-opening":
+        skins = skin_mask(fire, min_rating=min_rating, groups=groups, floors=floors, floor_index=floor_index)
+        openings = opening_mask(fire, min_rating=min_rating)
+        masks = {}
+        for service in services:
+            own = service_mask(fire, service, service_counts[service], exclude_dampers)
+            masks[("skins", service)] = (skins, own)
+            masks[("openings", service)] = (openings, None)
+        return masks
+    openings = opening_mask(fire, min_rating=min_rating, floors=floors, floor_index=floor_index)
+    return {("openings", service): (openings, None) for service in services}
+
+
+def keep(pairs, masks):
+    """The (A id, B id) pairs inside a join's masks."""
+    mask_a, mask_b = masks
+    inside = mask_a[pairs[:, 0]]
+    if mask_b is not None:
+        inside &= mask_b[pairs[:, 1]]
+    return pairs[inside]
+
+
 def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None,
        exclude_dampers=True):
     """Rows (service, host) for R1, the steps that produced them, and the query text.
@@ -78,26 +136,25 @@ def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, floors=Non
 
     skins = fire["datasets"]["skins"]["elements"]
     openings = fire["datasets"]["openings"]["elements"]
-    skin_ok = np.array([s["rating"] >= min_rating and (groups is None or s["group"] in groups) for s in skins])
-    skin_ok &= on_floors(floor_index, "skins", floors, len(skins))
-    opening_ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings])
+    skin_ok = skin_mask(fire, min_rating=min_rating, groups=groups, floors=floors, floor_index=floor_index)
+    opening_ok = opening_mask(fire, min_rating=min_rating)
     dampers = fire_damper_ids(fire) if exclude_dampers else set()
 
-    steps, crossed, excluded_dampers = [], collections.defaultdict(set), 0
+    steps, crossed = [], collections.defaultdict(set)
     total = 0
     for service in services:
         pairs = joins[("skins", service)]
         pairs = pairs[skin_ok[pairs[:, 0]]]
         if service == "ventilation" and dampers:
-            is_damper = np.isin(pairs[:, 1], list(dampers))
-            excluded_dampers += int(is_damper.sum())
-            pairs = pairs[~is_damper]
+            pairs = pairs[~np.isin(pairs[:, 1], sorted(dampers))]
         total += len(pairs)
         for skin_id, service_id in pairs.tolist():
             skin = skins[skin_id]
             crossed[(service, service_id, skin["host"]["discipline"], skin["host"]["id"])].add(skin["side"])
+    # fireDampersExcluded counts elements: the dampers are masked out of the ventilation side before the join.
+    left_out = {"fireDampersExcluded": len(dampers)} if "ventilation" in services and dampers else {}
     steps.append(_step("overlap(services, skins of rated plates)", "pierce", total,
-                       masks={"skins": int(skin_ok.sum()), "fireDampersLeftOut": excluded_dampers}))
+                       masks={"skins": int(skin_ok.sum())}, **left_out))
     through = {key for key, sides in crossed.items() if len(sides) == 2}
     steps.append(_step("keep services that cross both skins of a plate", "backend", len(through)))
 
@@ -122,11 +179,8 @@ def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, floors=Non
 
 def r3(fire, joins, *, min_rating=20, services=SERVICES, floors=None, floor_index=None):
     """Every opening of a rated structural element, with the services that cross its surface."""
-    import numpy as np
-
     openings = fire["datasets"]["openings"]["elements"]
-    ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings])
-    ok &= on_floors(floor_index, "openings", floors, len(openings))
+    ok = opening_mask(fire, min_rating=min_rating, floors=floors, floor_index=floor_index)
     users, total = collections.defaultdict(list), 0
     for service in services:
         pairs = joins[("openings", service)]

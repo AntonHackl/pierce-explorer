@@ -30,7 +30,33 @@ class DemoQueryTests(unittest.TestCase):
         self.assertTrue(backward["swapped"])
         self.assertEqual(backward["pairs"], [[0, 0, 2], [2, 1, 3]])
         self.assertEqual(backward["selection"]["a"]["elements"], 2)
-        self.assertIn("backend: keep the pairs inside the masks", backward["query"]["plan"][1])
+        self.assertEqual("backend: keep the recorded pairs inside the masks", backward["query"]["plan"][1])
+
+    def test_masks_in_the_worker_encoding(self):
+        from backend.demo_query import BACKEND, WORKER, answer, inside, mask_text, stored_masks, worker_masks
+
+        # Object o is bit o % 8 of byte o // 8: objects 0 and 8 set -> bytes 01 01.
+        self.assertEqual(mask_text(np.array([1, 0, 0, 0, 0, 0, 0, 0, 1], dtype=bool)), "AQE=")
+        self.assertIsNone(mask_text(np.ones(9, dtype=bool)))  # every object: no mask, the plain program
+        self.assertIsNone(mask_text(None))
+        self.assertEqual(mask_text(np.zeros(3, dtype=bool)), "AA==")
+        segments = {"discipline": "plumbing", "classes": ["IfcFlowSegment"]}
+        # Asked in the other order, the plumbing mask belongs to the stored cell's B side.
+        mask_a, mask_b = stored_masks(MANIFEST, segments, {"discipline": "structure"})
+        self.assertIsNone(mask_a)
+        self.assertEqual(mask_b.tolist(), [True, False, True])
+        self.assertEqual(worker_masks(mask_a, mask_b), {"maskB": "BQ=="})
+        self.assertEqual(inside(np.array([[0, 0], [0, 1], [1, 2]]), mask_a, mask_b).tolist(), [[0, 0], [1, 2]])
+        live = answer(MANIFEST, segments, {"discipline": "structure"}, np.array([[0, 0], [1, 2]]),
+                      masked_by=WORKER, active_edges=[7, 30])
+        self.assertEqual(live["query"]["plan"], ["Pierce: overlap join of the stored cell structure × plumbing with "
+                                                 "query-time masks (answered in the other order)"])
+        self.assertEqual((live["selection"]["a"]["edges"], live["selection"]["b"]["edges"]), (30, 7))
+        whole = answer(MANIFEST, {"discipline": "structure"}, {"discipline": "plumbing"}, np.array([[0, 0]]),
+                       masked_by=None)
+        self.assertEqual(len(whole["query"]["plan"]), 1)
+        self.assertEqual(answer(MANIFEST, segments, {"discipline": "structure"}, np.array([[0, 0]]),
+                                masked_by=BACKEND)["selection"]["a"]["edges"], None)
 
     def test_without_direction_runs_the_counts_are_unknown(self):
         from backend.demo_query import answer

@@ -177,24 +177,40 @@ def fire_mesh(name: str):
 
 # --- live helpers ---------------------------------------------------------------------------------------------
 
-def _job(bundle_id, directory, manifest, cell, fire=None):
-    """A runner job for a bundle cell, or for a fire cell when `fire` is given."""
+def _job(bundle_id, directory, manifest, cell, fire=None, options=None):
+    """A runner job for a bundle cell, or for a fire cell when `fire` is given. Demo jobs always speak protocol 4
+    (`options`: its query fields, the masks), so the worker reports active edges and the program it ran; with no
+    mask the worker runs the plain program, as for a version-3 query. The recorded count sizes the hash table:
+    it bounds every masked query of the cell exactly."""
+    options = {} if options is None else options
     if fire is None:
         counts = (len(manifest["elements"][cell["a"]]), len(manifest["elements"][cell["b"]]))
         return (f"ifc-{bundle_id}-{cell['a']}-{cell['b']}", (directory / f"{cell['a']}.pre",
-                                                             directory / f"{cell['b']}.pre"), counts, cell["pairCount"])
+                                                             directory / f"{cell['b']}.pre"), counts, cell["pairCount"],
+                options)
     counts = (len(fire["datasets"][cell["a"]]["elements"]), len(manifest["elements"][cell["b"]]))
     return (f"fire-{bundle_id}-{cell['a']}-{cell['b']}", (directory / rules.FIRE_DIR / f"{cell['a']}.pre",
-                                                          directory / f"{cell['b']}.pre"), counts, cell["pairCount"])
+                                                          directory / f"{cell['b']}.pre"), counts, cell["pairCount"],
+            options)
 
 
-def _metrics(result, runner, source="live"):
-    """DemoMetrics for one live join. Fields the worker cannot report yet are null (see api.ts)."""
+MASKED_BY_WORKER = "worker (query-time masks)"
+MASKED_BY_BACKEND = "backend filter of the recorded pairs"
+
+
+def _metrics(result, runner, source="live", directions=None):
+    """DemoMetrics for one live join. Fields the worker cannot report yet are null (see api.ts).
+
+    `directions` is what the two untimed single-direction runs measured (runner.last_directions[key]); the timed
+    query traces both directions with one set of counters, so only those runs split the raw hits."""
     memory = getattr(runner, "memory", None)
     memory = memory if isinstance(memory, dict) else {}
+    by_direction = result.get("rawHitsByDirection") or (directions or {}).get("rawHitsByDirection")
     return {"queryMs": result["queryExecutionMs"], "runsMs": result.get("queryRunsMs"),
             "phasesMs": result.get("phaseTimingsMs"), "traceDirectionsMs": result.get("traceDirectionsMs"),
-            "rawHits": result.get("rawHitCount"), "rawHitsByDirection": None, "activeEdges": None,
+            "rawHits": result.get("rawHitCount"), "rawHitsByDirection": by_direction,
+            "activeEdges": result.get("activeEdges"), "selectedObjects": result.get("selectedObjects"),
+            "sourceSelection": result.get("sourceSelection"), "program": result.get("program"),
             "resultCount": result["resultCount"], "gridEstimate": result.get("estimatedPairCount"),
             "sizing": {"source": "recorded", "pairs": result.get("sizedPairCount")},
             "slots": (result["hashTableBytes"] // 8) if result.get("hashTableBytes") is not None else None,
@@ -220,6 +236,18 @@ def _live(request, jobs, warmup_jobs=None):
 def _all_jobs(bundle_id, directory, manifest, fire):
     return ([_job(bundle_id, directory, manifest, cell) for cell in manifest["cells"]]
             + [_job(bundle_id, directory, manifest, cell, fire) for cell in fire["cells"]])
+
+
+def _masks_warmer(bundle_id, directory, manifest, fire):
+    """A masked job for warm-ups: the extended program with both source selections, a sparse list (skins of slabs
+    rated 120 min) and a dense mask (ventilation without its fire dampers). Their first use in a worker process
+    costs once (measured 2026-12-11: about 0.2 s for the extended program, 0.29 s for the first edge list, then
+    6 ms), which belongs in the untimed warm-up, not in a timed pass."""
+    cell = next(c for c in fire["cells"] if (c["a"], c["b"]) == ("skins", "ventilation"))
+    masks = rules.join_masks(fire, "through-rated-no-opening", min_rating=120, groups={"slab"},
+                             services=("ventilation",),
+                             service_counts={"ventilation": len(manifest["elements"]["ventilation"])})
+    return _job(bundle_id, directory, manifest, cell, fire, demo_query.worker_masks(*masks[("skins", "ventilation")]))
 
 
 class DemoWarmJob(WarmJob):
@@ -271,7 +299,7 @@ def prepare(request: Request):
     jobs = _all_jobs(bundle_id, directory, manifest, fire)
     if _warm_state(bundle_id, runner, jobs)["state"] == "cold":
         demo_warm.reset()
-    demo_warm.start(bundle_id, runner, jobs)
+    demo_warm.start(bundle_id, runner, jobs + [_masks_warmer(bundle_id, directory, manifest, fire)])
     return _warm_state(bundle_id, runner, jobs)
 
 
@@ -283,7 +311,7 @@ def query(body: QueryRequest, request: Request):
     import numpy as np
 
     started = time.perf_counter()
-    bundle_id, directory, manifest, _ = demo_bundle(body.bundleId)
+    bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
     if body.predicate != "overlap":
         raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
                            "not_available")
@@ -297,28 +325,37 @@ def query(body: QueryRequest, request: Request):
     except demo_query.QueryError as error:
         raise DemoApiError(422, str(error), error.code) from error
     recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
+    masks = demo_query.stored_masks(manifest, a, b, floors)
+    options = demo_query.worker_masks(*masks)
     source = source_of(body.source)
-    metrics, same = {"source": "replay"}, None
+    metrics, same, active_edges = {"source": "replay"}, None, None
     if source == "live":
-        job = _job(bundle_id, directory, manifest, cell)
+        runner = request.app.state.pierce_runner
+        job = _job(bundle_id, directory, manifest, cell, options=options)
         everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
-        [result], warmup = _live(request, [job], warmup_jobs=everything)
+        warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]
+        [result], warmup = _live(request, [job], warmup_jobs=everything + warmers)
         # Two more runs, one per direction, untimed: they attribute each pair and never enter a timing.
-        from_a, from_b = request.app.state.pierce_runner.ifc_directions([job])[job[0]]
+        from_a, from_b = runner.ifc_directions([job])[job[0]]
         pairs = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
         try:
             flags = flags_for(pairs, from_a, from_b)
         except ValueError as error:
             raise DemoApiError(500, f"The single-direction runs disagree with the full query: {error}") from error
-        same = bool(np.array_equal(pairs, recorded))
-        metrics = {**_metrics(result, request.app.state.pierce_runner), "warmup": warmup,
+        # A masked query must equal the recorded whole join, filtered (the worker's contract).
+        same = bool(np.array_equal(pairs, demo_query.inside(recorded, *masks)))
+        active_edges = result.get("activeEdges")
+        directions = getattr(runner, "last_directions", None)
+        directions = directions.get(job[0]) if isinstance(directions, dict) else None
+        metrics = {**_metrics(result, runner, directions=directions), "warmup": warmup,
                    "directionRuns": "two extra untimed runs, one per direction"}
     else:
         pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
-    answer = demo_query.answer(manifest, a, b, pairs, flags, floors)
+    masked_by = None if not options else demo_query.WORKER if source == "live" else demo_query.BACKEND
+    answer = demo_query.answer(manifest, a, b, pairs, flags, floors, masked_by=masked_by, active_edges=active_edges)
     metrics["backendMs"] = (time.perf_counter() - started) * 1000
-    metrics["masksAppliedBy"] = "backend filter on the whole join" if (
-        body.a.classes or body.a.floors or body.b.classes or body.b.floors) else None
+    metrics["masksAppliedBy"] = {demo_query.WORKER: MASKED_BY_WORKER, demo_query.BACKEND: MASKED_BY_BACKEND,
+                                 None: None}[masked_by]
     return {"bundleId": bundle_id, "pairs": answer["pairs"], "counts": answer["counts"],
             "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
             "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]},
@@ -347,18 +384,25 @@ def rule(body: RuleRequest, request: Request):
     wanted = set(body.floors) if body.floors else None
     cells = _cells(fire, body)
     recorded = rules.recorded_joins(directory)
+    masks = rules.join_masks(fire, body.rule, service_counts={s: len(manifest["elements"][s]) for s in body.services},
+                             min_rating=body.minRating, services=body.services,
+                             groups=set(body.groups) if body.groups else None, floors=wanted, floor_index=floors)
     source = source_of(body.source)
     metrics, warmup = {}, None
     if source == "live":
         runner = request.app.state.pierce_runner
-        results, warmup = _live(request, [_job(bundle_id, directory, manifest, c, fire) for c in cells])
+        jobs = [_job(bundle_id, directory, manifest, c, fire, demo_query.worker_masks(*masks[(c["a"], c["b"])]))
+                for c in cells]
+        warmers = [_masks_warmer(bundle_id, directory, manifest, fire)]
+        results, warmup = _live(request, jobs, warmup_jobs=jobs + warmers)
         joins = {}
         for cell, result in zip(cells, results):
             joins[(cell["a"], cell["b"])] = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
             metrics[(cell["a"], cell["b"])] = _metrics(result, runner)
-        same = all(np.array_equal(joins[key], recorded[key]) for key in joins)
+        # Each masked join must equal the recorded whole join, filtered (the worker's contract).
+        same = all(np.array_equal(joins[key], rules.keep(recorded[key], masks[key])) for key in joins)
     else:
-        joins, same = {key: recorded[key] for key in ((c["a"], c["b"]) for c in cells)}, True
+        joins, same = {key: rules.keep(recorded[key], masks[key]) for key in ((c["a"], c["b"]) for c in cells)}, True
 
     started = time.perf_counter()
     if body.rule == "through-rated-no-opening":
@@ -375,9 +419,7 @@ def rule(body: RuleRequest, request: Request):
             used = [(dataset, s) for s in body.services]
             step["cells"] = [{"a": a, "b": b, "metrics": metrics.get((a, b))} for a, b in used]
             step["ms"] = sum(metrics[key]["queryMs"] for key in used) if metrics else None
-            # The worker has no query-time masks yet (plan A4): each join runs whole, and the backend keeps the
-            # pairs inside the masks. Said so in the response instead of presenting a masked query.
-            step["masksAppliedBy"] = "backend filter on the whole join"
+            step["masksAppliedBy"] = MASKED_BY_WORKER if source == "live" else MASKED_BY_BACKEND
         else:
             step["ms"] = None
     result["query"]["plan"] = [f"{'Pierce' if s['kind'] == 'pierce' else 'backend'}: {s['label']}"

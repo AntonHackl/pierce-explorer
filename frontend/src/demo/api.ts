@@ -74,7 +74,10 @@ export type Warmup = {
   kind: 'none' | 'short' | 'full'; passes: number; ms: number; settled: boolean | null; idleMs: number | null
 }
 
-/** One live join, as the worker measured it. Replay answers carry only { source: 'replay', backendMs }. */
+export type SourceSelection = 'all' | 'list' | 'mask'
+
+/** One live join, as the worker measured it, in the stored cell's A/B order. Replay answers carry only
+ *  { source: 'replay', backendMs }. */
 export type DemoMetrics = {
   source: Source
   /** Server time of the whole request, including the set operations. */
@@ -82,14 +85,23 @@ export type DemoMetrics = {
   /** Native query time: median of the timed passes. Phases and the other fields come from that median pass. */
   queryMs?: number
   runsMs?: number[]
-  phasesMs?: { estimation: number; trace: number; compaction: number; download: number }
+  /** `masks` (0 without masks): counting the selection, uploading the masks, building a source edge list. */
+  phasesMs?: { estimation: number; trace: number; compaction: number; download: number; masks?: number }
   /** The trace's two launches: A's edges against B, B's edges against A. */
   traceDirectionsMs?: [number, number] | null
   rawHits?: number
-  /** null until the worker counts hits per direction (plan A2 follow-up). */
+  /** Raw hits from A's edges and from B's edges. The timed query traces both with one set of counters, so these
+   *  come from the two untimed single-direction runs (free queries only); null on rule steps. */
   rawHitsByDirection?: [number, number] | null
-  /** null until the object → edges index (plan A4). */
+  /** Edges that traced a ray: from A (against B), from B (against A). A source mask skips the rest; 0 for a
+   *  direction that could find nothing and was not traced. */
   activeEdges?: [number, number] | null
+  /** Objects selected on each side (the whole dataset without a mask). */
+  selectedObjects?: [number, number] | null
+  /** How each direction picked its source edges: all, list (a compacted edge list) or mask (skipped in raygen). */
+  sourceSelection?: [SourceSelection, SourceSelection] | null
+  /** 'plain' without masks (the unrestricted program), 'extended' with them. */
+  program?: 'plain' | 'extended' | null
   resultCount?: number
   /** Pierce's grid estimate of the pair count (whole disciplines; ignores masks and moves). */
   gridEstimate?: number
@@ -101,7 +113,9 @@ export type DemoMetrics = {
   residentGpuBytes?: number
   device?: { totalBytes: number; freeBytes: number; reservedBytes: number } | null
   warmup?: Warmup
-  /** Set when masks were applied by filtering the whole join (until plan A4). Never show a masked query as faster. */
+  /** Who applied the masks: "worker (query-time masks)" live, "backend filter of the recorded pairs" in replay; null
+   *  when nothing is masked. A target mask only filters hits (traversal still visits those triangles): never show
+   *  a masked query as proportionally faster. */
   masksAppliedBy?: string | null
   directionRuns?: string
 }
@@ -124,6 +138,8 @@ export type QueryResponse = {
   /** [idA, idB, flags] in the request's A/B order. */
   pairs: [number, number, number][]
   counts: { total: number; fromAOnly: number | null; fromBOnly: number | null; both: number | null }
+  /** Elements selected of each side, in the request's order. `edges`: the side's edges that traced a ray (live;
+   *  null in replay). */
   selection: { a: { elements: number; of: number; edges: number | null }; b: { elements: number; of: number; edges: number | null }; containersSkipped: number | null }
   query: { sql: string; plan: string[] }
   metrics: DemoMetrics
@@ -147,7 +163,13 @@ export type RuleStep = {
   label: string; kind: 'pierce' | 'backend' | 'outside-pierce'; pairs: number
   /** Pierce steps, live: the sum of their joins' native times. Otherwise null. */
   ms: number | null
-  cells?: StepCell[]; masks?: Record<string, number>; masksAppliedBy?: string
+  /** Objects each mask selects, by dataset (skins, openings). */
+  masks?: Record<string, number>
+  /** Who applied the masks (see DemoMetrics.masksAppliedBy). */
+  masksAppliedBy?: string
+  /** R1: fire dampers masked out of the ventilation side before the join (elements, not pairs). */
+  fireDampersExcluded?: number
+  cells?: StepCell[]
   dropped?: number; used?: number
 }
 export type ElementInfo = ElementRef & { name: string; class: string; storey: number | null }
