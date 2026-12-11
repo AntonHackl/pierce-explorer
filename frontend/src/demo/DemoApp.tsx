@@ -1,0 +1,181 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { ExplorerHeader, scenarios } from '../ExplorerHeader'
+import type { Scenario } from '../ExplorerHeader'
+import { floorLabel } from '../ifcModel'
+import { megabytes } from '../IfcLoader'
+import type { LoadStep } from '../IfcLoader'
+import { useAsk } from './AskTab'
+import type { Download } from './client'
+import { describeError, getWithProgress } from './client'
+import { DemoScene } from './DemoScene'
+import { ExplainPanel } from './Explain'
+import { RequestQueue, useQueueState } from './requestQueue'
+import type { DemoData, DrawerKind, TabOutput } from './tab'
+import { contextLayers, emptyScene } from './tab'
+import type { BuildingSummary, DemoManifest, FireManifest } from './api'
+import { demoApi } from './api'
+import './demo.css'
+
+const scenarioIds = scenarios.map(([id]) => id) as Scenario[]
+const buildingTabs: Scenario[] = ['ask', 'what-if', 'inside']
+
+function scenarioFromPath(): Scenario {
+  const name = window.location.pathname.replace(/^\/demo\/?/, '').split('/')[0] as Scenario
+  return scenarioIds.includes(name) ? name : 'ask'
+}
+
+function useScenario() {
+  const [scenario, setScenario] = useState<Scenario>(scenarioFromPath)
+  useEffect(() => {
+    // An unknown /demo/... path shows the Ask tab under its real address.
+    if (window.location.pathname !== '/demo/' + scenario) window.history.replaceState(null, '', '/demo/' + scenario)
+    const pop = () => setScenario(scenarioFromPath())
+    window.addEventListener('popstate', pop)
+    return () => window.removeEventListener('popstate', pop)
+    // Only on mount.
+  }, [])
+  // pushState keeps the page, so the building, the scene and the GPU-resident data never reload.
+  const navigate = useCallback((next: Scenario) => {
+    if (next === scenarioFromPath()) return
+    window.history.pushState(null, '', '/demo/' + next)
+    setScenario(next)
+  }, [])
+  return [scenario, navigate] as const
+}
+
+type Loaded = { manifest?: DemoManifest; fire?: FireManifest; building?: BuildingSummary }
+
+function useDemoData() {
+  const [loaded, setLoaded] = useState<Loaded>({})
+  const [download, setDownload] = useState<Download>({ stage: 'connect', received: 0, total: 0 })
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const abort = new AbortController()
+    const fail = (failure: Error) => { if (!abort.signal.aborted && failure.name !== 'AbortError') setError(describeError(failure)) }
+    getWithProgress<DemoManifest>('/api/demo/manifest', abort.signal, setDownload)
+      .then(manifest => setLoaded(previous => ({ ...previous, manifest }))).catch(fail)
+    demoApi.fire(abort.signal)
+      .then(fire => setLoaded(previous => ({ ...previous, fire }))).catch(fail)
+    demoApi.building(abort.signal)
+      .then(building => setLoaded(previous => ({ ...previous, building }))).catch(fail)
+    return () => abort.abort()
+  }, [])
+  const queue = useMemo(() => new RequestQueue(), [])
+  const { manifest, fire, building } = loaded
+  const data: DemoData | null = manifest && fire && building ? { manifest, fire, building, queue } : null
+  const { stage, received, total } = download
+  const steps: LoadStep[] = [{
+    label: 'Building data', state: manifest || stage === 'parse' || stage === 'done' ? 'done' : 'active',
+    detail: stage === 'connect' ? 'Waiting for the server' : total && stage === 'download' ? megabytes(received) + ' / ' + megabytes(total) : megabytes(received),
+    progress: stage === 'download' && total ? received / total : undefined,
+  }, {
+    label: 'Fire ratings and openings', state: fire && building ? 'done' : manifest ? 'active' : 'waiting',
+    detail: fire ? fire.datasets.openings.elements.length.toLocaleString('en-US') + ' openings' : undefined,
+  }]
+  return { data, steps, error }
+}
+
+export function DemoApp() {
+  const [scenario, navigate] = useScenario()
+  const { data, steps, error } = useDemoData()
+  return <main className="demo">
+    <ExplorerHeader scenario={scenario} onScenario={navigate} />
+    {error ? <div className="demo-empty" role="alert"><p>{error}</p></div>
+      : !data ? <div className="demo-stage"><LoaderOnly steps={steps} /></div>
+        : <DemoStage data={data} scenario={scenario} dataSteps={steps} />}
+  </main>
+}
+
+function LoaderOnly({ steps }: { steps: LoadStep[] }) {
+  // The scene shows the geometry steps once the manifest is in; until then, the same panel without them.
+  return <div className="demo-scene"><div className="demo-canvas" />
+    <section className="ifc-loader" role="status" aria-live="polite" aria-label="Loading the Sixty5 building">
+      <header><span className="ifc-loader-spinner" aria-hidden="true" /><strong>Loading the Sixty5 building</strong></header>
+      <ol>{[...steps, { label: 'Geometry', state: 'waiting' }].map(step => <li key={step.label} data-state={step.state}>
+        <span className="ifc-loader-mark" aria-hidden="true" />
+        <div><p><span>{step.label}</span>{'detail' in step && step.detail && <small>{step.detail}</small>}</p></div>
+      </li>)}</ol>
+    </section>
+  </div>
+}
+
+function usePlaceholder(title: string, text: string): TabOutput {
+  return {
+    scene: { ...emptyScene, layers: contextLayers },
+    hud: <section className="demo-panel"><p className="demo-eyebrow">{title}</p><p className="demo-muted">{text}</p></section>,
+    results: null, resultsTitle: '', explanation: null,
+    onPick: () => {}, onBackground: () => {}, step: () => {},
+  }
+}
+
+function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Scenario; dataSteps: LoadStep[] }) {
+  const [drawer, setDrawer] = useState<DrawerKind | null>(null)
+  const [floor, setFloor] = useState<number | null>(null)
+  const [reset, setReset] = useState(0)
+  const queueState = useQueueState(data.queue)
+  const openDrawer = useCallback((kind: DrawerKind) => setDrawer(previous => previous === kind ? null : kind), [])
+
+  // Every tab keeps its state while another is shown.
+  const ask = useAsk(data, scenario === 'ask', floor, setFloor, openDrawer)
+  const whatIf = usePlaceholder('What if', 'Move a discipline and watch the crossings change. This tab is being built.')
+  const inside = usePlaceholder('Inside Pierce', 'Which side’s edges find each crossing, ray by ray. This tab is being built.')
+  const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
+  const onBuilding = buildingTabs.includes(scenario)
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (!tab || event.altKey || event.ctrlKey || event.metaKey) return
+      if ((event.target as HTMLElement).closest('input, select, textarea')) return
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown' && drawer === 'results') { event.preventDefault(); tab.step(1) }
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp' && drawer === 'results') { event.preventDefault(); tab.step(-1) }
+      else if (event.key === 'Escape') { if (drawer) setDrawer(null); else tab.onBackground() }
+      else if (event.key === 'f' || event.key === 'F') setReset(value => value + 1)
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  }, [tab, drawer])
+
+  const scene = tab?.scene ?? ask.scene
+  const status = queueState.waitingForGpu ? 'Waiting for the GPU: another run holds it.'
+    : queueState.running ? 'Running: ' + queueState.running + (queueState.queued ? ' (one more queued)' : '') : ''
+  return <div className="demo-stage" data-scenario={scenario}>
+    <div className="demo-scene-slot" hidden={!onBuilding}>
+      <DemoScene bundleId={data.manifest.id} chunks={data.manifest.chunks} floors={data.manifest.floors} dataSteps={dataSteps}
+        {...scene} floor={floor} reset={reset} onPick={tab?.onPick ?? (() => {})} onBackground={tab?.onBackground ?? (() => {})} />
+    </div>
+    {tab ? <>
+      <div className="demo-hud-column">{tab.hud}</div>
+      <FloorRail floors={data.manifest.floors} floor={floor} onFloor={setFloor} />
+      {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : 'Explain'} onClose={() => setDrawer(null)}
+        tabs={<div className="demo-segmented" role="group" aria-label="Drawer">
+          <button type="button" aria-pressed={drawer === 'results'} onClick={() => setDrawer('results')}>{tab.resultsTitle || 'Results'}</button>
+          <button type="button" aria-pressed={drawer === 'explain'} onClick={() => setDrawer('explain')}>Explain</button>
+        </div>}>
+        {drawer === 'results' ? tab.results : <ExplainPanel explanation={tab.explanation} />}
+      </Drawer>}
+      <div className="demo-corner">
+        <button type="button" className="demo-ghost" onClick={() => setReset(value => value + 1)} title="Fit the building (F)">Fit view</button>
+      </div>
+    </> : <section className="demo-panel demo-wide"><p className="demo-eyebrow">At paper scale</p>
+      <p className="demo-muted">The paper’s nuclei × vessel race, recorded in one session. This tab is being built.</p></section>}
+    {status && <p className="demo-status" role="status">{status}</p>}
+  </div>
+}
+
+function Drawer({ title, tabs, children, onClose }: { title: string; tabs: ReactNode; children: ReactNode; onClose: () => void }) {
+  return <aside className="demo-drawer" aria-label={title}>
+    <header>{tabs}<button type="button" className="demo-ghost demo-small" onClick={onClose} aria-label="Close">Close</button></header>
+    <div className="demo-drawer-body">{children}</div>
+  </aside>
+}
+
+function FloorRail({ floors, floor, onFloor }: { floors: DemoManifest['floors']; floor: number | null; onFloor: (floor: number | null) => void }) {
+  return <label className="demo-floor">
+    <span>View</span>
+    <select value={floor ?? ''} onChange={event => onFloor(event.target.value === '' ? null : Number(event.target.value))}>
+      <option value="">Whole building</option>
+      {floors.map((item, index) => <option key={index} value={index}>{floorLabel(item)}</option>).reverse()}
+    </select>
+  </label>
+}

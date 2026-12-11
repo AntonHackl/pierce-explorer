@@ -135,3 +135,7 @@ footer span:last-child { max-width: 480px; }
 .finish-ratio { font-size: 13px; color: #52685b; }
 @media (max-width: 650px) { .finish { grid-template-columns: repeat(2, minmax(0, 1fr)); } .slider-ticks { font-size: 10px; } .race-head { flex-direction: column; } }
 @media (prefers-reduced-motion: reduce) { .finish li { transition: none; } }
+.earlier-pages { display: inline-flex; align-items: baseline; gap: 8px 14px; padding-left: 20px; border-left: 1px solid #d4dacf; color: #738076; font-size: 13px; }
+.earlier-pages small { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.demo-boot { position: fixed; inset: 0; background: #111d27; }
+.not-found { padding-top: 80px; }

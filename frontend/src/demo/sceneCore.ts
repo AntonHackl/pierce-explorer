@@ -1,0 +1,299 @@
+// Scene building blocks for the demo, copied from IfcScene.tsx (which stays unchanged for /experiments/ifc):
+// chunk loading (IfcScene.tsx:299-312), the depth range (445-459), fit and fly (523-570) and the pointer fix
+// (734-795). New here: double-sided materials, highlights over many ranges per chunk, and box outlines.
+import * as THREE from 'three'
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { Chunk, Point } from '../ifcModel'
+
+export type SceneChunk = Omit<Chunk, 'discipline'> & { discipline: string }
+export type LoadedChunk = { descriptor: SceneChunk; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]> }
+export const chunkBytes = (chunk: SceneChunk) => (chunk.vertices + chunk.triangles) * 12
+
+export async function loadChunk(url: string, descriptor: SceneChunk, material: THREE.Material, signal: AbortSignal): Promise<LoadedChunk> {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error('Unable to load scene geometry.')
+  const buffer = await response.arrayBuffer()
+  const positionBytes = descriptor.vertices * 12
+  if (buffer.byteLength !== positionBytes + descriptor.triangles * 12) throw new Error('Invalid scene buffer size.')
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buffer, 0, descriptor.vertices * 3), 3))
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer, positionBytes), 1))
+  geometry.computeVertexNormals()
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  return { descriptor, mesh: new THREE.Mesh(geometry, material) }
+}
+
+/** Open meshes would show holes with back-face culling, so every surface material is double-sided. */
+export function surfaceMaterial(color: number) {
+  return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide })
+}
+
+export function setMaterialOpacity(material: THREE.Material, opacity: number) {
+  const transparent = opacity < 1
+  if (material.transparent !== transparent) material.needsUpdate = true
+  material.transparent = transparent
+  material.opacity = opacity
+  material.depthWrite = !transparent
+  material.visible = opacity > 0
+}
+
+/**
+ * Draw selected element ranges of a chunk with other materials. `materialOf` maps a range's element id to a
+ * material index (0 = the chunk's base material). Adjacent ranges with the same material merge into one group.
+ */
+export function applyHighlights(item: LoadedChunk, base: THREE.Material, extra: THREE.Material[], materialOf: (id: number) => number) {
+  const geometry = item.mesh.geometry
+  geometry.clearGroups()
+  const runs: [number, number, number][] = []
+  let any = false
+  for (const range of item.descriptor.ranges) {
+    const index = materialOf(range.id)
+    if (index) any = true
+    const last = runs.at(-1)
+    if (last && last[2] === index && last[0] + last[1] === range.first * 3) last[1] += range.count * 3
+    else runs.push([range.first * 3, range.count * 3, index])
+  }
+  if (!any) {
+    item.mesh.material = base
+    return false
+  }
+  for (const [start, count, index] of runs) geometry.addGroup(start, count, index)
+  item.mesh.material = [base, ...extra]
+  return true
+}
+
+export function clearGroup(group: THREE.Object3D) {
+  for (const child of [...group.children]) {
+    if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments || child instanceof THREE.Points) {
+      child.geometry.dispose()
+      const material = child.material as THREE.Material | THREE.Material[]
+      for (const item of Array.isArray(material) ? material : [material]) item.dispose()
+    }
+    child.removeFromParent()
+  }
+}
+
+export const toBox = (bounds: [Point, Point]) => new THREE.Box3(new THREE.Vector3(...bounds[0]), new THREE.Vector3(...bounds[1]))
+
+const boxEdges = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+export type Outline = { key: string; box: [Point, Point]; color: string; opacity?: number }
+
+/** Box outlines in one draw call per opacity level; drawn over the meshes so they stay readable. */
+export function outlineBoxes(items: Outline[], opacity: number) {
+  const points: THREE.Vector3[] = []
+  const colors: number[] = []
+  const color = new THREE.Color()
+  for (const item of items) {
+    const [low, high] = item.box
+    const corners = Array.from({ length: 8 }, (_, i) =>
+      new THREE.Vector3(i & 1 ? high[0] : low[0], i & 2 ? high[1] : low[1], i & 4 ? high[2] : low[2]))
+    color.set(item.color)
+    for (const [a, b] of boxEdges) {
+      points.push(corners[a], corners[b])
+      colors.push(color.r, color.g, color.b, color.r, color.g, color.b)
+    }
+  }
+  const geometry = new THREE.BufferGeometry().setFromPoints(points)
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false,
+  }))
+  lines.renderOrder = 1
+  return lines
+}
+
+export type Marker = { key: string; position: Point; color: string; split?: string; faded?: boolean }
+
+/** One dot per marker, drawn through the building so the whole result set is visible. Split dots show two colours. */
+export function markerDots(items: Marker[], pixelRatio: number, dim: number, size = 10) {
+  const geometry = new THREE.BufferGeometry()
+  const color = new THREE.Color()
+  const positions = new Float32Array(items.length * 3)
+  const tints = new Float32Array(items.length * 3)
+  const splits = new Float32Array(items.length * 3)
+  const alphas = new Float32Array(items.length)
+  items.forEach((item, index) => {
+    positions.set(item.position, index * 3)
+    color.set(item.color).toArray(tints, index * 3)
+    color.set(item.split ?? item.color).toArray(splits, index * 3)
+    alphas[index] = item.faded ? 0.4 : 1
+  })
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.setAttribute('tint', new THREE.BufferAttribute(tints, 3))
+  geometry.setAttribute('split', new THREE.BufferAttribute(splits, 3))
+  geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1))
+  const dots = new THREE.Points(geometry, new THREE.ShaderMaterial({
+    uniforms: { size: { value: size * pixelRatio }, dim: { value: dim } },
+    vertexShader: `
+      attribute vec3 tint;
+      attribute vec3 split;
+      attribute float alpha;
+      uniform float size;
+      uniform float dim;
+      varying vec3 left;
+      varying vec3 right;
+      varying float opacity;
+      void main() {
+        left = tint;
+        right = split;
+        opacity = alpha * dim;
+        gl_PointSize = size;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec3 left;
+      varying vec3 right;
+      varying float opacity;
+      void main() {
+        float radius = length(gl_PointCoord - 0.5);
+        if (radius > 0.5) discard;
+        vec3 color = gl_PointCoord.x < 0.5 ? left : right;
+        color = mix(color, vec3(0.004, 0.012, 0.02), smoothstep(0.3, 0.36, radius) * 0.9);
+        gl_FragColor = vec4(color, (1.0 - smoothstep(0.44, 0.5, radius)) * opacity);
+        #include <colorspace_fragment>
+      }`,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+  }))
+  dots.renderOrder = 3
+  return dots
+}
+
+export type Ray = { from: Point; to: Point; color: string }
+
+export function rayLines(rays: Ray[]) {
+  const points: THREE.Vector3[] = []
+  const colors: number[] = []
+  const color = new THREE.Color()
+  for (const ray of rays) {
+    points.push(new THREE.Vector3(...ray.from), new THREE.Vector3(...ray.to))
+    color.set(ray.color)
+    colors.push(color.r, color.g, color.b, color.r, color.g, color.b)
+  }
+  const geometry = new THREE.BufferGeometry().setFromPoints(points)
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
+  }))
+  lines.renderOrder = 2
+  return lines
+}
+
+/** Keep near and far tight around what is visible; the reversed depth buffer then has precision to spare. */
+export function updateDepthRange(camera: THREE.PerspectiveCamera, viewBounds: THREE.Box3) {
+  if (viewBounds.isEmpty()) return
+  const viewDirection = camera.getWorldDirection(new THREE.Vector3())
+  const centerDepth = viewBounds.getCenter(new THREE.Vector3()).sub(camera.position).dot(viewDirection)
+  const halfSize = viewBounds.getSize(new THREE.Vector3()).multiplyScalar(0.5)
+  const extent = Math.abs(viewDirection.x) * halfSize.x + Math.abs(viewDirection.y) * halfSize.y + Math.abs(viewDirection.z) * halfSize.z
+  const near = Math.max(0.01, (centerDepth - extent) * 0.8)
+  const far = Math.max(near + 1, centerDepth + extent + 1)
+  if (camera.near !== near || camera.far !== far) {
+    camera.near = near
+    camera.far = far
+    camera.updateProjectionMatrix()
+  }
+}
+
+/** Fit a box into view; the first call places the camera at a fixed overview angle, later ones fly there. */
+export function createCameraRig(camera: THREE.PerspectiveCamera, controls: OrbitControls, isDisposed: () => boolean) {
+  let placed = false
+  let flight = 0
+  const fly = (center: THREE.Vector3, direction: THREE.Vector3, distance: number) => {
+    cancelAnimationFrame(flight)
+    flight = 0
+    const fromTarget = controls.target.clone()
+    const fromOffset = camera.position.clone().sub(fromTarget)
+    const fromDistance = Math.max(fromOffset.length(), 1e-6)
+    const fromDirection = fromOffset.divideScalar(fromDistance)
+    const along = new THREE.Vector3()
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const duration = reduced ? 0 : 550
+    const started = performance.now()
+    const step = (now: number) => {
+      const t = duration ? Math.min(1, (now - started) / duration) : 1
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
+      controls.target.lerpVectors(fromTarget, center, eased)
+      // Interpolate the distance geometrically so large zooms feel even.
+      const current = fromDistance * (distance / fromDistance) ** eased
+      along.lerpVectors(fromDirection, direction, eased).normalize()
+      camera.position.copy(controls.target).addScaledVector(along, current)
+      controls.update()
+      flight = t < 1 && !isDisposed() ? requestAnimationFrame(step) : 0
+    }
+    if (duration) flight = requestAnimationFrame(step)
+    else step(started)
+  }
+  const fitBox = (bounds: THREE.Box3) => {
+    if (bounds.isEmpty()) return
+    const center = bounds.getCenter(new THREE.Vector3())
+    const radius = Math.max(bounds.getSize(new THREE.Vector3()).length() / 2, 0.2)
+    const vertical = THREE.MathUtils.degToRad(camera.fov) / 2
+    const halfFov = Math.min(vertical, Math.atan(Math.tan(vertical) * camera.aspect))
+    const distance = radius / Math.sin(halfFov) * 1.15
+    if (!placed) {
+      placed = true
+      controls.target.copy(center)
+      camera.position.copy(center).add(new THREE.Vector3(1, -1.3, 0.9).normalize().multiplyScalar(distance))
+      controls.update()
+      return
+    }
+    fly(center, camera.position.clone().sub(controls.target).normalize(), distance)
+  }
+  return { fitBox, fly, stop: () => { cancelAnimationFrame(flight); flight = 0 } }
+}
+
+/**
+ * The most recently pressed mouse button drives the camera: right-drag pans, pressing left on top rotates, and
+ * releasing left while right is still held pans again. Browsers report a second button only as a pointermove
+ * with a new `buttons` mask, which OrbitControls ignores, so restart its drag with the button now on top.
+ * Calls `onClick` for a left click that did not drag.
+ */
+export function installPointer(canvas: HTMLCanvasElement, controls: OrbitControls, onClick: (event: PointerEvent) => void) {
+  const buttonCodes: [number, number][] = [[1, 0], [2, 2], [4, 1]]
+  const restartDrag = (controls as unknown as { _onMouseDown(event: Pick<MouseEvent,
+    'button' | 'clientX' | 'clientY' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): void })._onMouseDown.bind(controls)
+  let held: number[] = []
+  let heldMask = 0
+  const pointerDown = new THREE.Vector2()
+  const start = (event: PointerEvent) => {
+    pointerDown.set(event.clientX, event.clientY)
+    if (event.pointerType !== 'mouse') return
+    held = [event.button]
+    heldMask = event.buttons
+  }
+  const chord = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse' || !held.length || event.buttons === heldMask || !event.buttons) return
+    const top = held.at(-1)
+    for (const [bit, button] of buttonCodes) {
+      if (heldMask & bit && !(event.buttons & bit)) held = held.filter(item => item !== button)
+      if (!(heldMask & bit) && event.buttons & bit) held.push(button)
+    }
+    heldMask = event.buttons
+    const next = held.at(-1)
+    if (next === undefined || next === top) return
+    const { clientX, clientY, ctrlKey, metaKey, shiftKey } = event
+    restartDrag({ button: next, clientX, clientY, ctrlKey, metaKey, shiftKey })
+  }
+  const finish = (event: PointerEvent) => {
+    if (event.pointerType === 'mouse' && !event.buttons) { held = []; heldMask = 0 }
+  }
+  const up = (event: PointerEvent) => {
+    if (event.button !== 0 || pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 5) return
+    onClick(event)
+  }
+  canvas.addEventListener('pointerdown', start)
+  canvas.addEventListener('pointerup', up)
+  // On the canvas, so it runs before OrbitControls' own pointermove listener on the document.
+  canvas.addEventListener('pointermove', chord)
+  canvas.ownerDocument.addEventListener('pointerup', finish)
+  return () => {
+    canvas.removeEventListener('pointerdown', start)
+    canvas.removeEventListener('pointerup', up)
+    canvas.removeEventListener('pointermove', chord)
+    canvas.ownerDocument.removeEventListener('pointerup', finish)
+  }
+}
