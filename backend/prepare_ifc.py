@@ -10,6 +10,11 @@ from .runner import ROOT, pierce_executable
 
 IFC_ROOT = demo_dir() / "ifc"
 SOURCE = "https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5"
+# The licence (CC BY 4.0) credits the original authors; Stam + De Koning published the models, and the IFC headers
+# and project credits name the firms that made them. Existing bundles keep the string they were prepared with.
+ATTRIBUTION = ("Sixty5 (Bouwveld S1, Strijp-S, Eindhoven). Design models \u00a9 original authors (Diederendirrix, "
+               "Adviesbureau Tielemans, Homij), provided by Stam + De Koning via buildingSMART Community Sample "
+               "Test Files (SDK - S1), CC BY 4.0. Copies from IFC-Bench.")
 DISCIPLINES = {"structure": ("IfcBeam", "IfcColumn", "IfcSlab", "IfcWall"),
                "ventilation": ("IfcFlowSegment", "IfcFlowFitting")}
 

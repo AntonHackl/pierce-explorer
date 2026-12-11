@@ -7,7 +7,7 @@ import struct
 import uuid
 from pathlib import Path
 
-from .prepare_ifc import (IFC_ROOT, ROOT, SOURCE, digest, drop_duplicates, export_side, intersects,
+from .prepare_ifc import (ATTRIBUTION, IFC_ROOT, ROOT, SOURCE, digest, drop_duplicates, export_side, intersects,
                           normalize, pierce_executable, preprocess, run_step, storeys, tessellate,
                           verify_object_mapping, write_json)
 
@@ -109,7 +109,7 @@ def complete_building(directory, elements, chunks, side_bounds, exclusions, inpu
     floors = section_metadata(storey_groups.values(), origin[2], zmin, zmax)
     write_json(directory / "manifest.json", {
         "id": directory.name, "scope": "building", "version": 2, "source": SOURCE,
-        "attribution": "Sixty5 S1 · Stam + De Koning · CC BY 4.0",
+        "attribution": ATTRIBUTION,
         "predicate": "Surface crossings", "origin": origin.tolist(), "inputs": inputs,
         "disciplines": list(ORDER), "elements": elements, "exclusions": exclusions, "chunks": chunks,
         "floors": floors, "cells": cells, "verified": True, "demoReady": True,
