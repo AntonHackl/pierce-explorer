@@ -18,12 +18,17 @@ R1  services that pass through elements with a recorded fire rating, where no op
 R3  modelled openings in rated structure, used or unused
     1 pierce   overlap(openings, services)       masks: openings whose host is rated >= R (floors)
     2 backend  an opening with no crossing is unused
+R2  services that lie inside an element with a recorded fire rating (plan A5)
+    1 pierce   containment(structure ⊇ services)     masks: structure elements rated >= R (group, floors)
+    2 pierce   containment(architecture ⊇ services)  masks: architecture elements rated >= R (group, floors)
+    Only closed, consistently wound hosts can contain; the others are skipped and counted.
 """
 import collections
 import json
 from pathlib import Path
 
 SERVICES = ("ventilation", "plumbing", "electrical")
+HOSTS = ("structure", "architecture")  # the disciplines with recorded fire ratings
 FIRE_DIR = "fire"
 
 R1_SQL = """SELECT s.id AS service, k.host, k.rating
@@ -33,6 +38,10 @@ GROUP BY s.id, k.host HAVING COUNT(DISTINCT k.side) = 2             -- backend
    AND NOT EXISTS (SELECT 1 FROM openings o                         -- backend
                    WHERE o.host = k.host
                      AND OVERLAPS(s.geom, o.geom))                  -- Pierce"""
+
+R2_SQL = """SELECT s.id AS service, h.id AS host, h.rating
+FROM services s JOIN rated_elements h ON CONTAINS(h.geom, s.geom)    -- Pierce
+WHERE h.rating >= :min_rating"""
 
 R3_SQL = """SELECT o.id, o.host, COUNT(s.id) AS services
 FROM openings o LEFT JOIN services s ON OVERLAPS(o.geom, s.geom)    -- Pierce
@@ -197,6 +206,86 @@ def r3(fire, joins, *, min_rating=20, services=SERVICES, floors=None, floor_inde
     return {"rows": rows, "steps": steps, "query": {"sql": R3_SQL}}
 
 
+def host_mask(manifest, fire, discipline, *, min_rating, groups=None, floors=None, floor_index=None):
+    """Elements of a host discipline with a recorded rating >= min_rating, in the groups and on the floors."""
+    import numpy as np
+
+    from .ifc_fire_check import group
+
+    elements = manifest["elements"][discipline]
+    mask = np.zeros(len(elements), dtype=bool)
+    for key, rating in fire["ratings"].get(discipline, {}).items():
+        if rating >= min_rating and (groups is None or group(elements[int(key)]) in groups):
+            mask[int(key)] = True
+    if floors is not None:
+        mask &= np.isin(np.asarray(floor_index["elements"][discipline]), sorted(floors))
+    return mask
+
+
+def r2_masks(manifest, fire, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None):
+    """{(host discipline, service): (mask over the hosts, None)} for R2's containment joins."""
+    return {(host, service): (host_mask(manifest, fire, host, min_rating=min_rating, groups=groups, floors=floors,
+                                        floor_index=floor_index), None)
+            for host in HOSTS for service in services}
+
+
+def r2(manifest, fire, joins, masks, skipped, *, services=SERVICES, ambiguous=None):
+    """Rows (service, host) for R2, its steps and query text.
+
+    `joins[(host, service)]` holds the containment join's inside pairs (host id, service id); `masks` is r2_masks;
+    `skipped[host]` counts the selected hosts that are open and so contain nothing (the worker's containersSkipped);
+    `ambiguous[(host, service)]` holds the pairs whose sample points disagreed (neither inside nor outside).
+    A host discipline with no cell in the bundle gets no step."""
+    from .ifc_fire_check import group
+
+    ambiguous = ambiguous or {}
+
+    def listed(host, service, pairs):
+        elements, ratings = manifest["elements"][host], fire["ratings"].get(host, {})
+        return [{"service": {"discipline": service, "id": s}, "host": {"discipline": host, "id": h},
+                 "rating": ratings[str(h)], "group": group(elements[h])} for h, s in pairs.tolist()]
+
+    rows, unsure, steps = [], [], []
+    for host in HOSTS:
+        used = [service for service in services if (host, service) in joins]
+        if not used:
+            continue
+        total, doubtful = 0, 0
+        for service in used:
+            pairs = keep(joins[(host, service)], masks[(host, service)])
+            total += len(pairs)
+            rows += listed(host, service, pairs)
+            if (host, service) in ambiguous:
+                pairs = keep(ambiguous[(host, service)], masks[(host, service)])
+                doubtful += len(pairs)
+                unsure += listed(host, service, pairs)
+        steps.append(_step(f"containment({host} elements with a recorded rating, services)", "pierce", total,
+                           host=host, masks={host: int(masks[(host, used[0])][0].sum())},
+                           hostsNotClosed=skipped.get(host, 0), ambiguous=doubtful))
+    order = lambda r: (r["host"]["discipline"], r["host"]["id"], r["service"]["discipline"], r["service"]["id"])
+    rows.sort(key=order)
+    unsure.sort(key=order)
+    return {"rows": rows, "ambiguous": unsure, "steps": steps, "query": {"sql": R2_SQL},
+            "skipped": {"hostsNotClosed": sum(skipped.get(host, 0) for host in HOSTS),
+                        "byDiscipline": {host: skipped.get(host, 0) for host in HOSTS}}}
+
+
+def verifier_r2(check, masks, *, services=SERVICES):
+    """The independent containment check's (service, host) set for R2 (containment-check.json, plan B4), and the
+    selected hosts it found open, with its reasons. Pierce skips the same hosts: both use the same closedness rule."""
+    expected, open_hosts = set(), []
+    for cell in check["cells"]:
+        if cell["a"] in HOSTS and cell["b"] in services:
+            mask = masks[(cell["a"], cell["b"])][0]
+            expected |= {(cell["b"], s, cell["a"], h) for h, s in cell["inside"] if mask[h]}
+    for host in HOSTS:
+        if services:
+            mask = masks[(host, services[0])][0]
+            open_hosts += [{"discipline": host, **entry} for entry in check["hosts"][host]["openHosts"]
+                           if mask[entry["id"]]]
+    return expected, open_hosts
+
+
 def verifier_r1(check, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None):
     """The CPU check's (service, host) set for R1: passes through, no opening, not a fire damper."""
     def on_floor(row):
@@ -208,9 +297,9 @@ def verifier_r1(check, *, min_rating=20, services=SERVICES, groups=None, floors=
             and on_floor(r)}
 
 
-def compare(rows, expected):
+def compare(rows, expected, kind="passages"):
     found = {(r["service"]["discipline"], r["service"]["id"], r["host"]["discipline"], r["host"]["id"]) for r in rows}
-    return {"kind": "passages", "matched": len(found & expected), "onlyPierce": sorted(found - expected),
+    return {"kind": kind, "matched": len(found & expected), "onlyPierce": sorted(found - expected),
             "onlyVerifier": sorted(expected - found)}
 
 

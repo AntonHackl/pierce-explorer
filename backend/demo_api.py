@@ -138,10 +138,11 @@ class SweepRequest(BaseModel):
 class RuleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bundleId: Optional[str] = None
-    rule: Literal["through-rated-no-opening", "openings-use"]
+    rule: Literal["through-rated-no-opening", "openings-use", "embedded-in-rated"]
     minRating: Literal[20, 30, 60, 120] = 60
     services: List[Service] = Field(default_factory=lambda: list(rules.SERVICES))
-    groups: Optional[List[Literal["wall", "slab", "board/cladding"]]] = None
+    # R1 and R2 filter their rated hosts by group (ifc_fire_check.group); R3 ignores it.
+    groups: Optional[List[Literal["wall", "slab", "board/cladding", "column", "beam", "door", "window"]]] = None
     floors: Optional[List[int]] = None
     source: Source = "replay"
 
@@ -745,6 +746,78 @@ def _element(manifest, discipline, element_id):
             "storey": element.get("storey")}
 
 
+def _rule_r2(body, request, bundle_id, directory, manifest, fire, floors, wanted):
+    """R2: services inside elements with a recorded fire rating, from two containment joins per service."""
+    import numpy as np
+
+    services = list(dict.fromkeys(body.services))
+    groups = set(body.groups) if body.groups else None
+    masks = rules.r2_masks(manifest, fire, min_rating=body.minRating, services=services, groups=groups,
+                           floors=wanted, floor_index=floors)
+    cells = [cell for host in rules.HOSTS for service in services for cell in manifest["cells"]
+             if (cell["a"], cell["b"]) == (host, service)]
+    stored = {(c["a"], c["b"]): demo_containment.load(directory, c["a"], c["b"]) for c in cells}
+    source = source_of(body.source)
+    if source != "live" and any(value is None for value in stored.values()):
+        raise DemoApiError(422, "Replay has no containment recording (python -m backend.demo_containment).",
+                           "not_recorded")
+
+    def recorded(key):
+        rows = stored[key][0]
+        return rows[rows[:, 2] & demo_query.INSIDE_B != 0][:, :2]
+
+    metrics, warmup, joins, doubtful, skipped, same = {}, None, {}, {}, {}, True
+    if source == "live":
+        runner = request.app.state.pierce_runner
+        if not runner.containment_available():
+            raise DemoApiError(422, "This Pierce build has no containment module (runtime_containment.ptx). "
+                                    "Rebuild Pierce.", "not_available")
+        containment = {"predicate": "containment", "containment": "bInA", "includeFlags": True}
+        jobs = [_job(bundle_id, directory, manifest, c, options={**demo_query.worker_masks(*masks[(c["a"], c["b"])]),
+                                                                 **containment}) for c in cells]
+        hold = WARM_HOLD_S if all(_containment_built(runner, job) for job in jobs) else 0.0
+        results, warmup = _live(request, jobs, warmup_jobs=jobs, warm_hold_s=hold)
+        for cell, result in zip(cells, results):
+            key = (cell["a"], cell["b"])
+            joins[key] = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
+            doubtful[key] = np.asarray([row[:2] for row in result["ambiguousPairs"]], dtype=np.int64).reshape(-1, 2)
+            metrics[key] = _metrics(result, runner)
+            skipped[cell["a"]] = result["containment"]["bInA"]["containersSkipped"]
+            # A masked join must equal the recorded join, filtered (the worker's contract).
+            if stored[key] is not None:
+                same = same and bool(np.array_equal(joins[key], rules.keep(recorded(key), masks[key])))
+            else:
+                same = None
+    else:
+        joins = {key: rules.keep(recorded(key), masks[key]) for key in stored}
+        doubtful = {key: rules.keep(stored[key][1][:, :2], masks[key]) for key in stored}
+        for cell in cells:
+            skipped[cell["a"]] = demo_containment.skipped(stored[(cell["a"], cell["b"])][2],
+                                                          masks[(cell["a"], cell["b"])][0])
+    started = time.perf_counter()
+    result = rules.r2(manifest, fire, joins, masks, skipped, services=services, ambiguous=doubtful)
+    backend_ms = (time.perf_counter() - started) * 1000
+    for step in result["steps"]:
+        used = [(step["host"], service) for service in services if (step["host"], service) in joins]
+        step["cells"] = [{"a": a, "b": b, "metrics": metrics.get((a, b))} for a, b in used]
+        step["ms"] = sum(metrics[key]["queryMs"] for key in used) if metrics else None
+        step["masksAppliedBy"] = MASKED_BY_WORKER if source == "live" else MASKED_BY_BACKEND
+    result["query"]["plan"] = [f"Pierce: {s['label']}" for s in result["steps"]]
+    for row in result["rows"] + result["ambiguous"]:
+        row["service"] = _element(manifest, row["service"]["discipline"], row["service"]["id"])
+        row["host"] = _element(manifest, row["host"]["discipline"], row["host"]["id"])
+    verifier = None
+    check = directory / "containment-check.json"
+    if check.is_file():
+        expected, open_hosts = rules.verifier_r2(read(check), masks, services=services)
+        verifier = {"source": "containment-check.json", **rules.compare(result["rows"], expected, "embedded"),
+                    "openHosts": open_hosts}
+    recording = demo_containment.recording(directory)
+    return {**result, "verifier": verifier, "bundleId": bundle_id, "source": source, "livePairsEqualRecorded": same,
+            "backendMs": backend_ms, "warmup": warmup,
+            "recordedAt": None if source == "live" or recording is None else recording["recordedAt"]}
+
+
 @router.post("/rule")
 def rule(body: RuleRequest, request: Request):
     import numpy as np
@@ -754,6 +827,8 @@ def rule(body: RuleRequest, request: Request):
     if body.floors and any(not 0 <= f < len(manifest.get("floors", [])) for f in body.floors):
         raise DemoApiError(422, f"Floors are numbered 0 to {len(manifest.get('floors', [])) - 1}.")
     wanted = set(body.floors) if body.floors else None
+    if body.rule == "embedded-in-rated":
+        return _rule_r2(body, request, bundle_id, directory, manifest, fire, floors, wanted)
     cells = _cells(fire, body)
     recorded = rules.recorded_joins(directory)
     masks = rules.join_masks(fire, body.rule, service_counts={s: len(manifest["elements"][s]) for s in body.services},

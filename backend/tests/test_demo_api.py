@@ -285,6 +285,54 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual(fittings["selection"]["containersSkipped"], {"a": 0, "b": 2})
             self.assertEqual(client.post("/api/demo/query", json={**ask, "containment": "bInA"}).status_code, 422)
 
+    def test_rule_r2_services_inside_rated_elements(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            client = self.client(root)
+            request = {"rule": "embedded-in-rated", "minRating": 20, "services": ["ventilation"]}
+            self.assertEqual(client.post("/api/demo/rule", json=request).json()["code"], "not_recorded")
+            self.write_containment(directory)
+            body = client.post("/api/demo/rule", json=request).json()
+            # Ventilation 2 lies inside the slab (structure 0, rated 120 min).
+            self.assertEqual([(r["service"]["id"], r["host"]["discipline"], r["host"]["id"], r["rating"], r["group"])
+                              for r in body["rows"]], [(2, "structure", 0, 120, "slab")])
+            # The fixture has no architecture cells, so one step; ventilation 4 is ambiguous in the slab.
+            self.assertEqual([(s["host"], s["pairs"], s["masks"], s["hostsNotClosed"], s["ambiguous"])
+                              for s in body["steps"]], [("structure", 1, {"structure": 1}, 0, 1)])
+            self.assertEqual([(r["service"]["id"], r["host"]["id"]) for r in body["ambiguous"]], [(4, 0)])
+            self.assertEqual((body["skipped"]["hostsNotClosed"], body["verifier"], body["recordedAt"]),
+                             (0, None, "2026-12-12T09:00:00+00:00"))
+            self.assertIn("CONTAINS(h.geom, s.geom)", body["query"]["sql"])
+            # Walls only: the slab is not selected.
+            self.assertEqual(client.post("/api/demo/rule", json={**request, "groups": ["wall"]}).json()["rows"], [])
+            (directory / "containment-check.json").write_text(json.dumps({
+                "hosts": {"structure": {"openHosts": []},
+                          "architecture": {"openHosts": [{"id": 5, "class": "IfcWall", "name": "w", "reasons": ["boundary edges"]}]}},
+                "cells": [{"a": "structure", "b": "ventilation", "inside": [[0, 2], [0, 3]]}]}))
+            verifier = client.post("/api/demo/rule", json=request).json()["verifier"]
+            self.assertEqual((verifier["kind"], verifier["matched"], verifier["onlyVerifier"]),
+                             ("embedded", 1, [["ventilation", 3, "structure", 0]]))
+            self.assertEqual([h["id"] for h in verifier["openHosts"]], [5])  # architecture 5 is rated 30 min
+
+            # Live: the containment join with the rated hosts as maskA.
+            stats = {"containees": 9, "containers": 1, "containersSkipped": 0, "inside": 1, "ambiguous": 0,
+                     "reruns": 0, "overflow": 0, "ms": 0.4}
+            result = {"pairs": [[0, 2]], "flags": [8], "ambiguousPairs": [], "queryExecutionMs": 2.0,
+                      "queryRunsMs": [2.0] * 5, "resultCount": 1,
+                      "containment": {"direction": "bInA", "overlapPairCount": 2, "setupMs": 0.0, "bInA": stats,
+                                      "aInB": None, "ambiguous": 0, "overflow": 0}}
+            runner = Mock(time_ifc_matrix=Mock(return_value=([result], {"kind": "full"})), memory=None,
+                          containment_available=Mock(return_value=True), last_status={})
+            client = self.client(root, runner)
+            live = client.post("/api/demo/rule", json={**request, "source": "live"}).json()
+            job = runner.time_ifc_matrix.call_args.args[0][0]
+            # The fixture's only structure element is rated, so the host mask selects everything and is not sent.
+            self.assertEqual((sorted(job[4]), job[4]["predicate"], job[4]["containment"]),
+                             (["containment", "includeFlags", "predicate"], "containment", "bInA"))
+            self.assertEqual((len(live["rows"]), live["livePairsEqualRecorded"], live["steps"][0]["ms"],
+                              live["steps"][0]["ambiguous"], live["steps"][0]["masksAppliedBy"]),
+                             (1, True, 2.0, 0, "worker (query-time masks)"))
+
     def test_live_intersection_attributes_its_overlap_pairs(self):
         with tempfile.TemporaryDirectory() as root:
             directory = write_bundle(root)
