@@ -256,3 +256,8 @@
   .demo .earlier-pages { display: none; }
 }
 .demo-select { justify-self: start; font: inherit; font-size: 13px; color: var(--hud-text); background: var(--hud-bg-solid); border: 1px solid var(--hud-line-strong); border-radius: 8px; padding: .3rem .5rem; }
+.demo-verifier-note { margin-top: .3rem !important; color: var(--hud-muted); font-size: 12px; }
+.demo-verifier details { margin-top: .3rem; font-size: 12px; }
+.demo-verifier summary { cursor: pointer; color: var(--hud-muted); }
+.demo .demo-link { padding: 0; color: var(--hud-text); text-align: left; text-decoration: underline; text-decoration-color: var(--hud-line-strong); font-size: 12px; }
+.demo-flag { margin-right: .4rem; padding: 0 .3rem; border-radius: 4px; font-style: normal; color: #f5d27a; background: rgba(251, 179, 21, .12); }

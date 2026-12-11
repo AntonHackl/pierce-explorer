@@ -11,7 +11,7 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
-import type { Opening, OpeningRow, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Source, Verifier } from './api'
+import type { Opening, OpeningRow, OpeningVerifier, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Source, Verifier } from './api'
 import { demoApi } from './api'
 import type { Rating, SkinGroup } from './tab'
 import { ratings, serviceDisciplines } from './tab'
@@ -193,8 +193,13 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
     }
   }, [shownRule, filtered, selected, selectedKey, focusAt, fire])
 
-  const verifierNode = response && shownRule ? <VerifierLine verifier={response.verifier?.kind === 'passages' ? response.verifier : null} rows={response.rows.length}
-    rule={shownRule} manifest={manifest} /> : null
+  const verifierNode = response && shownRule ? <VerifierLine verifier={response.verifier} rows={response.rows.length}
+    manifest={manifest} fire={fire} onOpening={id => {
+      setR3Filter('all')
+      select(items.find(item => item.key === 'opening:' + id))
+    }} /> : null
+  const disputed = useMemo(() => new Set(response?.verifier?.kind === 'openings'
+    ? [...response.verifier.onlyPierce, ...response.verifier.onlyVerifier] : []), [response])
   const explanation: Explanation | null = response && shownRule ? {
     title: ruleCopy[shownRule].title, source: response.source, provenance, steps: response.steps,
     backendMs: response.backendMs, query: response.query, verifier: verifierNode,
@@ -311,7 +316,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
     </section>
   </>
 
-  const results = <ResultList items={shown} total={filtered.length} floors={floors} floor={floor} rule={shownRule}
+  const results = <ResultList items={shown} total={filtered.length} floors={floors} floor={floor} rule={shownRule} disputed={disputed}
     selectedKey={selectedKey} r3Filter={r3Filter} onR3Filter={setR3Filter} onSelect={select} />
 
   return {
@@ -327,12 +332,12 @@ function elementName(manifest: DemoData['manifest'], discipline: string, id: num
   return element ? kindOf(element) + ' ' + element.name : discipline + ' #' + id
 }
 
-function VerifierLine({ verifier, rows, rule, manifest }: {
-  verifier: Verifier | null | undefined; rows: number; rule: RuleId; manifest: DemoData['manifest']
+function VerifierLine({ verifier, rows, manifest, fire, onOpening }: {
+  verifier: Verifier | OpeningVerifier | null | undefined; rows: number; manifest: DemoData['manifest']
+  fire: DemoData['fire']; onOpening: (id: number) => void
 }) {
-  if (rule === 'openings-use' || !verifier) {
-    return <p className="demo-verifier" data-state="none">No independent check is wired to this card yet.</p>
-  }
+  if (!verifier) return <p className="demo-verifier" data-state="none">No independent check is available for this card.</p>
+  if (verifier.kind === 'openings') return <OpeningVerifierLine verifier={verifier} manifest={manifest} fire={fire} onOpening={onOpening} />
   const differences = verifier.onlyPierce.length + verifier.onlyVerifier.length
   const describe = ([service, serviceId, host, hostId]: Verifier['onlyPierce'][number]) =>
     elementName(manifest, service, serviceId) + ' through ' + elementName(manifest, host, hostId)
@@ -347,8 +352,34 @@ function VerifierLine({ verifier, rows, rule, manifest }: {
   </div>
 }
 
-function ResultList({ items, total, floors, floor, rule, selectedKey, r3Filter, onR3Filter, onSelect }: {
-  items: Item[]; total: number; floors: Floor[]; floor: number | null; rule: RuleId | undefined; selectedKey: string
+function OpeningVerifierLine({ verifier, manifest, fire, onOpening }: {
+  verifier: OpeningVerifier; manifest: DemoData['manifest']; fire: DemoData['fire']; onOpening: (id: number) => void
+}) {
+  const differences = verifier.onlyPierce.length + verifier.onlyVerifier.length
+  const describe = (id: number) => {
+    const opening = fire.datasets.openings.elements[id]
+    const host = opening?.host ? elementName(manifest, opening.host.discipline, opening.host.id) : 'no host'
+    return 'Opening in ' + host
+  }
+  const entry = (id: number, side: string) => <li key={side + id}>
+    <button type="button" className="demo-link" onClick={() => onOpening(id)}>{side}: {describe(id)}</button>
+  </li>
+  return <div className="demo-verifier" data-state={differences ? 'differences' : 'match'}>
+    <p>{differences
+      ? <>The independent CPU check agrees on <strong>{count(verifier.matched)} of {count(verifier.of)}</strong> openings; {count(differences)} {differences === 1 ? 'difference' : 'differences'}.</>
+      : <>Matches the independent CPU check: <strong>{count(verifier.matched)} of {count(verifier.of)}</strong> openings</>}</p>
+    {differences > 0 && <>
+      <p className="demo-verifier-note">{verifier.note}</p>
+      <details><summary>Show them</summary><ul>
+        {verifier.onlyPierce.map(id => entry(id, 'Used according to Pierce only'))}
+        {verifier.onlyVerifier.map(id => entry(id, 'Used according to the CPU check only'))}
+      </ul></details>
+    </>}
+  </div>
+}
+
+function ResultList({ items, total, floors, floor, rule, disputed, selectedKey, r3Filter, onR3Filter, onSelect }: {
+  items: Item[]; total: number; floors: Floor[]; floor: number | null; rule: RuleId | undefined; disputed: Set<number>; selectedKey: string
   r3Filter: R3Filter; onR3Filter: (filter: R3Filter) => void; onSelect: (item: Item) => void
 }) {
   // Grouped by floor, then host. The floor of a passage is the storey around the centre of its bounding-box overlap.
@@ -398,7 +429,9 @@ function ResultList({ items, total, floors, floor, rule, selectedKey, r3Filter, 
               </> : <>
                 <i style={{ background: item.row.used ? usedColor : findingColor }} />
                 <span>{item.row.used ? 'Used by ' + item.row.services.length + (item.row.services.length === 1 ? ' service' : ' services') : 'Unused opening'}</span>
-                <small title="computed in the browser: the opening's bounding box">box {item.size.map(value => value.toFixed(2)).join(' × ')} m</small>
+                <small title="computed in the browser: the opening's bounding box">
+                  {disputed.has(item.row.opening) && <em className="demo-flag">differs from the CPU check</em>}
+                  box {item.size.map(value => value.toFixed(2)).join(' × ')} m</small>
               </>}
             </button>
           </li>)}</ul>
