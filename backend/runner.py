@@ -461,6 +461,40 @@ class PierceRunner:
             "backendMs": (time.perf_counter() - start) * 1000,
         }
 
+    def ifc_directions(self, jobs):
+        """Which side's edges find each pair: two untimed single-direction runs per job (plan A2).
+
+        Takes the same jobs as `run_ifc_matrix` and returns {key: (pairs found from A's edges, pairs found from
+        B's edges)}, each a sorted list. A pair that is not resident yet is loaded first. These runs never enter
+        a reported timing, and the timed query keeps running both directions with no extra work.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            found = {}
+            for key, paths, counts, expected_pairs in jobs:
+                if key not in self.resident:
+                    self._run_ifc_cell(key, paths, counts, expected_pairs)
+                # The full query's count bounds each direction's, so the table never regrows.
+                sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
+                sides = []
+                for direction in ("aToB", "bToA"):
+                    query = self._exchange("query", pairHandle=self.resident[key]["pairHandle"], includePairs=True,
+                                           collectAllHits=True, directions=direction, **sizing)
+                    pairs = query.get("resultPairs")
+                    if not isinstance(pairs, list) or any(
+                            not isinstance(pair, list) or len(pair) != 2 or any(
+                                type(index) is not int or not 0 <= index < limit for index, limit in zip(pair, counts))
+                            for pair in pairs):
+                        raise DemoError("Worker returned invalid pair IDs for a single-direction run.")
+                    sides.append(sorted(pairs))
+                found[key] = tuple(sides)
+            return found
+        finally:
+            self.lock.release()
+
     def reset_ifc(self):
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)

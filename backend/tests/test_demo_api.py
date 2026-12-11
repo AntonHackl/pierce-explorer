@@ -1,4 +1,5 @@
-"""The demo API's rule route on a small synthetic bundle, replayed and live (with a stand-in worker)."""
+"""The demo API on a small synthetic bundle, replayed and live (with a stand-in worker)."""
+import os
 import json
 import struct
 import tempfile
@@ -20,15 +21,22 @@ def write_bundle(root):
     (directory / "fire").mkdir(parents=True)
     (Path(root) / "demo-building.json").write_text(json.dumps({"id": BUNDLE}))
     elements = {"structure": [element("slab", "IfcSlab")], "architecture": [element(cls="IfcWall")] * 6,
-                "ventilation": [element()] * 9, "plumbing": [element()] * 4, "electrical": [element()]}
-    (directory / "manifest.json").write_text(json.dumps({"elements": elements, "floors": []}))
+                "ventilation": [element()] * 5 + [element(cls="IfcFlowFitting")] * 4, "plumbing": [element()] * 4,
+                "electrical": [element()]}
+    # One bundle cell, structure x ventilation: pair (0, 1) found from ventilation's edges only, (0, 6) from both.
+    (directory / "pairs-structure-ventilation.bin").write_bytes(struct.pack("<IIII", 0, 1, 0, 6))
+    (directory / "directions").mkdir()
+    (directory / "directions" / "structure-ventilation.u8").write_bytes(bytes([2, 3]))
+    (directory / "manifest.json").write_text(json.dumps({"elements": elements, "floors": [], "cells": [
+        {"a": "structure", "b": "ventilation", "pairCount": 2, "file": "pairs-structure-ventilation.bin"}]}))
     cells = []
     for (a, b), pairs in joins().items():
         name = f"pairs-{a}-{b}.bin"
         (directory / "fire" / name).write_bytes(b"".join(struct.pack("<II", *p) for p in pairs.tolist()))
         cells.append({"a": a, "b": b, "pairCount": len(pairs), "file": name})
+    (directory / "fire" / "skins-0.bin").write_bytes(b"mesh")
     fire = {**FIRE, "ratings": {"structure": {"0": 120}, "architecture": {"5": 30}}, "cells": cells,
-            "skinRule": {"face": 0.005, "cos": 0.9}}
+            "skinRule": {"face": 0.005, "cos": 0.9}, "chunks": [{"file": "skins-0.bin", "discipline": "skins"}]}
     (directory / "fire" / "manifest.json").write_text(json.dumps(fire))
     (directory / "fire-check.json").write_text(json.dumps({"rows": [
         {"kind": "passes through", "service": "plumbing", "serviceId": 1, "host": "structure", "hostId": 0,
@@ -74,7 +82,7 @@ class DemoApiTests(unittest.TestCase):
             write_bundle(root)
             recorded = joins()
 
-            def time_matrix(jobs, runs):
+            def time_matrix(jobs, runs, warmup_jobs=None):
                 results = []
                 for key, paths, counts, expected in jobs:
                     a, b = key.split("-")[-2:]
@@ -91,6 +99,81 @@ class DemoApiTests(unittest.TestCase):
             pierce = [s for s in body["steps"] if s["kind"] == "pierce"]
             self.assertEqual([s["ms"] for s in pierce], [6.0, 6.0])
             self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 6)
+            self.assertEqual(pierce[0]["cells"][0]["metrics"]["source"], "live")
+            self.assertEqual(body["query"]["plan"][0], "Pierce: overlap(services, skins of rated plates)")
+
+    def test_assets(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            client = self.client(root)
+            self.assertEqual(client.get("/api/demo/manifest").json()["cells"][0]["pairCount"], 2)
+            self.assertEqual(client.get("/api/demo/fire").json()["fireDampers"], FIRE["fireDampers"])
+            self.assertEqual(client.get("/api/demo/fire/mesh/skins-0.bin").content, b"mesh")
+            missing = client.get("/api/demo/fire/mesh/manifest.json")
+            self.assertEqual((missing.status_code, missing.json()["code"]), (404, None))
+
+    def test_replayed_query_with_masks_swaps_and_directions(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            client = self.client(root)
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"},
+                                                        "b": {"discipline": "ventilation"}}).json()
+            self.assertEqual(body["pairs"], [[0, 1, 2], [0, 6, 3]])
+            self.assertEqual(body["counts"], {"total": 2, "fromAOnly": 0, "fromBOnly": 1, "both": 1})
+            self.assertEqual((body["source"], body["cell"]["swapped"]), ("replay", False))
+            # The other order: sides and direction bits swap.
+            body = client.post("/api/demo/query", json={"a": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]},
+                                                        "b": {"discipline": "structure"}}).json()
+            self.assertEqual(body["pairs"], [[6, 0, 3]])
+            self.assertEqual(body["selection"]["a"], {"elements": 4, "of": 9, "edges": None})
+            self.assertEqual(body["metrics"]["masksAppliedBy"], "backend filter on the whole join")
+            self.assertIn("a.class IN ('IfcFlowFitting')", body["query"]["sql"])
+            for request, status, code in [
+                ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 422, "not_available"),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "predicate": "containment"}, 422, "not_available"),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "offset": {"side": "a", "vector": [0, 0, 1]}}, 422, "not_available"),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "structure"}}, 422, None),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "plumbing"}}, 422, None),
+                ({"a": {"discipline": "structure", "classes": ["IfcDoor"]}, "b": {"discipline": "ventilation"}}, 422, None),
+                ({"bundleId": "c" * 32, "a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}}, 409, "stale_bundle"),
+            ]:
+                response = client.post("/api/demo/query", json=request)
+                self.assertEqual((response.status_code, response.json()["code"]), (status, code), request)
+
+    def test_live_query_attributes_directions_without_timing_them(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            result = {"pairs": [[0, 1], [0, 6]], "queryExecutionMs": 3.0, "queryRunsMs": [3.0] * 5, "resultCount": 2,
+                      "hashTableBytes": 64, "sizedPairCount": 2, "estimatedPairCount": 1}
+            runner = Mock(time_ifc_matrix=Mock(return_value=([result], {"passes": 3})),
+                          ifc_directions=Mock(side_effect=lambda jobs: {jobs[0][0]: ([[0, 6]], [[0, 1], [0, 6]])}),
+                          memory={"totalBytes": 8, "freeBytes": 4, "reservedBytes": 1})
+            client = self.client(root, runner)
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"},
+                                                        "source": "live"}).json()
+            self.assertEqual(body["pairs"], [[0, 1, 2], [0, 6, 3]])
+            self.assertTrue(body["livePairsEqualRecorded"])
+            self.assertEqual((body["metrics"]["queryMs"], body["metrics"]["slots"]), (3.0, 8))
+            self.assertEqual(body["metrics"]["device"]["freeBytes"], 4)
+            # The timed run is the plain query; the direction runs come separately.
+            self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 1)
+            self.assertEqual(len(runner.ifc_directions.call_args.args[0]), 1)
+
+    def test_busy_and_forced_replay(self):
+        from backend.runner import DemoError
+
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            runner = Mock(time_ifc_matrix=Mock(side_effect=DemoError("Pierce is busy.", 409)))
+            client = self.client(root, runner)
+            request = {"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "source": "live"}
+            busy = client.post("/api/demo/query", json=request)
+            self.assertEqual((busy.status_code, busy.json()["code"]), (409, "busy"))
+            with patch.dict(os.environ, {"PIERCE_DEMO_SOURCE": "replay"}):
+                body = client.post("/api/demo/query", json=request).json()
+                self.assertEqual(body["source"], "replay")
+                self.assertEqual(client.get("/api/demo/building").json()["forcedSource"], "replay")
+            self.assertEqual(runner.time_ifc_matrix.call_count, 1)
 
 
 if __name__ == "__main__":
