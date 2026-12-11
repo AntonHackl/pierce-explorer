@@ -26,10 +26,18 @@ from . import demo_query, demo_rules as rules
 from .demo_directions import flags_for, load_flags
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
+from .ifc_api import WarmJob
 from .runner import DemoError
 
 IFC_ROOT = demo_dir() / "ifc"
 LIVE_RUNS = 5
+# How long the GPU clock stays up after work, measured on the RTX 5070 Laptop (2026-12-11, R1's six joins; the time
+# of a pass after idling, as a multiple of a warm pass): up to 0.25 s idle a pass is as fast as a warm one (median
+# 0.95-0.98, worst 1.09), so a live request skips the warm-up. From 0.5 to 3 s it is 1.13-1.22x (worst 1.53); a
+# short warm-up over the request's own joins (3-6 passes, 55-470 ms) brings it back to 0.75-1.17x. From 5 s on it
+# is 4-7x, and the request gets the full warm-up over the whole matrix.
+WARM_HOLD_S = 0.25
+SHORT_WARMUP_S = 3.0
 Discipline = Literal["structure", "architecture", "ventilation", "plumbing", "electrical"]
 Service = Literal["ventilation", "plumbing", "electrical"]
 Source = Literal["replay", "live"]
@@ -200,11 +208,71 @@ def _metrics(result, runner, source="live"):
 
 def _live(request, jobs, warmup_jobs=None):
     try:
-        return request.app.state.pierce_runner.time_ifc_matrix(jobs, LIVE_RUNS, warmup_jobs=warmup_jobs)
+        return request.app.state.pierce_runner.time_ifc_matrix(jobs, LIVE_RUNS, warmup_jobs=warmup_jobs,
+                                                               warm_hold_s=WARM_HOLD_S, short_warmup_s=SHORT_WARMUP_S,
+                                                               phases="median")
     except DemoError as error:
         if error.status_code == 409 and not error.code:
             error.code = "busy"
         raise
+
+
+def _all_jobs(bundle_id, directory, manifest, fire):
+    return ([_job(bundle_id, directory, manifest, cell) for cell in manifest["cells"]]
+            + [_job(bundle_id, directory, manifest, cell, fire) for cell in fire["cells"]])
+
+
+class DemoWarmJob(WarmJob):
+    """Loads every cell of the demo bundle and its fire cells, after unloading other IFC bundles (the pilot's), and
+    warms the GPU up. "ready" also requires that every cell is still resident: a reset elsewhere makes it cold."""
+
+    def start(self, bundle_id, runner, jobs):
+        def unload_then_warm(jobs, runs):
+            from .ifc_api import warm_job as pilot
+
+            if runner.unload_ifc_except(bundle_id):
+                pilot.reset()
+            return runner.time_ifc_matrix(jobs, runs=runs)
+
+        return super().start(bundle_id, _Delegate(unload_then_warm), jobs)
+
+
+class _Delegate:
+    def __init__(self, time_ifc_matrix):
+        self.time_ifc_matrix = time_ifc_matrix
+
+
+demo_warm = DemoWarmJob()
+
+
+def _warm_state(bundle_id, runner, jobs):
+    state = demo_warm.snapshot(bundle_id)
+    if state["state"] == "ready" and not all(job[0] in getattr(runner, "resident", {}) for job in jobs):
+        state = {**state, "state": "cold"}
+    return state
+
+
+@router.get("/state")
+def state(request: Request):
+    """Whether the demo's cells are resident and the GPU is warm: cold, warming, ready or error."""
+    bundle_id, directory, manifest, fire = demo_bundle()
+    if source_of("live") == "replay":
+        return {"state": "replay", "bundleId": bundle_id, "error": None}
+    return _warm_state(bundle_id, request.app.state.pierce_runner, _all_jobs(bundle_id, directory, manifest, fire))
+
+
+@router.post("/prepare")
+def prepare(request: Request):
+    """Start loading the demo's cells onto the GPU in the background; poll GET /state."""
+    bundle_id, directory, manifest, fire = demo_bundle()
+    if source_of("live") == "replay":
+        return {"state": "replay", "bundleId": bundle_id, "error": None}
+    runner = request.app.state.pierce_runner
+    jobs = _all_jobs(bundle_id, directory, manifest, fire)
+    if _warm_state(bundle_id, runner, jobs)["state"] == "cold":
+        demo_warm.reset()
+    demo_warm.start(bundle_id, runner, jobs)
+    return _warm_state(bundle_id, runner, jobs)
 
 
 # --- questions ------------------------------------------------------------------------------------------------

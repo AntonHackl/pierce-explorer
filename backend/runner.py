@@ -15,6 +15,8 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+# A worker response is one JSON line; a pair list or a sweep can take tens of megabytes.
+MAX_RESPONSE_LINE = 64 << 20
 sys.path.insert(0, str(ROOT / "Pierce"))
 from benchmarks.common.executables import pierce_executable
 from .catalog import CATALOG, prepared_workload, workload_paths
@@ -83,8 +85,12 @@ class PierceRunner:
         self.workload_errors = {}
         self.last_error = None
         self.runtime_initialization_ms = 0
+        self.last_status = None
+        self.last_gpu_end = None
 
     def _invalidate(self):
+        self.last_status = None
+        self.last_gpu_end = None
         self.resident = {}
         self.memory = None
         self.checkpoints = []
@@ -144,7 +150,7 @@ class PierceRunner:
         def read_responses():
             try:
                 while True:
-                    line = process.stdout.readline(1024 * 1024)
+                    line = process.stdout.readline(MAX_RESPONSE_LINE)
                     if not line:
                         break
                     if not line.endswith("\n"):
@@ -237,8 +243,16 @@ class PierceRunner:
             status = 504 if isinstance(error, TimeoutError) else 500
             raise DemoError(f"{error}. Load cubes to restart Pierce. Logs: {self.session_dir}", status) from error
         finally:
-            self._log("requests.jsonl", {"request": request, "response": response,
+            self._log("requests.jsonl", {"request": request, "response": self._loggable(response),
                                          "backendOperationMs": (time.perf_counter() - start) * 1000})
+
+    @staticmethod
+    def _loggable(response):
+        """The response without its pair list: logging every pair cost more than the query itself."""
+        data = response.get("data") if isinstance(response, dict) else None
+        if isinstance(data, dict) and isinstance(data.get("resultPairs"), list):
+            return {**response, "data": {**data, "resultPairs": f"{len(data['resultPairs'])} pairs (not logged)"}}
+        return response
 
     def _log(self, name, record):
         if self.session_dir:
@@ -315,6 +329,7 @@ class PierceRunner:
                              "completedQueries": count, "lastResult": result}
         self.resident, self.memory, self.checkpoints = resident, memory, checkpoints
         self.runtime_initialization_ms = initialization
+        self.last_status = data
 
     def run_ifc_matrix(self, jobs):
         """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
@@ -340,7 +355,7 @@ class PierceRunner:
     WARMUP_MAX_S = 4.0
     WARMUP_TOLERANCE = 1.15
 
-    def time_ifc_matrix(self, jobs, runs=5, warmup_jobs=None):
+    def time_ifc_matrix(self, jobs, runs=5, warmup_jobs=None, warm_hold_s=None, short_warmup_s=None, phases="last"):
         """Warm the GPU up with untimed passes over `warmup_jobs` (default `jobs`), then time `runs` passes over
         `jobs`, all under one lock. Repeating one ~2 ms join keeps the GPU too idle to raise its clock (measured: it
         settles at 5.8 ms instead of 2 ms), so a single join warms up with the whole matrix.
@@ -348,14 +363,30 @@ class PierceRunner:
         Returns (results, warmup). Each result is the last pass's, with queryExecutionMs replaced by the median
         of the timed passes (queryRunsMs keeps them all). Datasets load during the warm-up, so its loading
         counters are part of `warmup`. With runs=0 it only loads and warms up.
+
+        When every job is resident, the time since the GPU last finished work picks the warm-up (`kind`): under
+        `warm_hold_s` seconds none (the clock is still up), under `short_warmup_s` a short one over `jobs` alone
+        that stops as soon as three passes agree, otherwise the full one. Without either option it is always full.
+        `phases="median"` reports the phases (and every other field) of the pass whose time is the median, so they
+        add up to the reported query time; "last" keeps the last pass's.
         """
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
         try:
             self.health()
             self._start()
-            warmup = self._warm_ifc(warmup_jobs or jobs)
+            idle = None if self.last_gpu_end is None else time.perf_counter() - self.last_gpu_end
+            resident = idle is not None and all(job[0] in self.resident for job in jobs)
+            if resident and warm_hold_s is not None and idle < warm_hold_s:
+                warmup = {"kind": "none", "passes": 0, "ms": 0.0, "settled": None,
+                          "datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
+            elif resident and short_warmup_s is not None and idle < short_warmup_s:
+                warmup = {"kind": "short", **self._warm_ifc(jobs, min_s=0.0)}
+            else:
+                warmup = {"kind": "full", **self._warm_ifc(warmup_jobs or jobs)}
+            warmup["idleMs"] = None if idle is None else idle * 1000
             passes = [[self._run_ifc_cell(*job) for job in jobs] for _ in range(runs)]
+            self.last_gpu_end = time.perf_counter()
         finally:
             self.lock.release()
         if not passes:
@@ -363,7 +394,11 @@ class PierceRunner:
         results = []
         for index, last in enumerate(passes[-1]):
             times = [timed[index]["queryExecutionMs"] for timed in passes]
-            results.append({**last, "queryExecutionMs": median(times), "queryRunsMs": times})
+            chosen = last
+            if phases == "median":
+                order = sorted(range(len(passes)), key=lambda p: times[p])
+                chosen = passes[order[len(order) // 2]][index]
+            results.append({**chosen, "queryExecutionMs": median(times), "queryRunsMs": times})
         return results, warmup
 
     def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0):
@@ -408,7 +443,8 @@ class PierceRunner:
             self.lock.release()
         return {"completedMs": completed, "nativeMs": native, "resultCount": result_count, "warmupQueries": warmup}
 
-    def _warm_ifc(self, jobs):
+    def _warm_ifc(self, jobs, min_s=None):
+        min_s = self.WARMUP_MIN_S if min_s is None else min_s
         started = time.perf_counter()
         totals, loads = [], {"datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
         while True:
@@ -420,17 +456,22 @@ class PierceRunner:
             elapsed = time.perf_counter() - started
             recent = totals[-3:]
             settled = len(recent) == 3 and max(recent) <= self.WARMUP_TOLERANCE * min(recent)
-            if (settled and elapsed >= self.WARMUP_MIN_S) or elapsed >= self.WARMUP_MAX_S:
+            if (settled and elapsed >= min_s) or elapsed >= self.WARMUP_MAX_S:
                 return {"passes": len(totals), "ms": elapsed * 1000, "settled": settled, **loads}
 
     def _run_ifc_cell(self, key, paths, counts, expected_pairs=None):
         start = time.perf_counter()
-        prior = self._exchange("status")
         self.ifc_counts[key] = counts
+        pair = self.resident.get(key)
+        if pair is not None and self.last_status is not None:
+            # Every worker response carries the full status, so a resident pair needs no status round trip.
+            prior = loaded = self.last_status
+        else:
+            prior = self._exchange("status")
+            pair = self.resident.get(key)
+            loaded = prior
         resident_files = {path for other, files in self.ifc_paths.items() if other in self.resident for path in files}
         new_files = {path.resolve() for path in paths} - resident_files
-        pair = self.resident.get(key)
-        loaded = prior
         if pair is None:
             loaded = self._exchange("load", key=key, mesh1=str(paths[0]), mesh2=str(paths[1]))
             pair = self.resident[key]
@@ -443,16 +484,11 @@ class PierceRunner:
         sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
         query = self._exchange("query", pairHandle=pair["pairHandle"], includePairs=True, collectAllHits=True, **sizing)
         result = self.resident[key]["lastResult"]
-        pairs = query.get("resultPairs")
-        if not isinstance(pairs, list) or len(pairs) != result["resultCount"] or any(
-            not isinstance(pair, list) or len(pair) != 2 or any(
-                type(index) is not int or not 0 <= index < limit
-                for index, limit in zip(pair, counts))
-            for pair in pairs
-        ):
+        pairs = self._valid_pairs(query.get("resultPairs"), result["resultCount"], counts)
+        if pairs is None:
             raise DemoError("Worker returned invalid live pair IDs. Rebuild pierce_worker if needed.")
         return {
-            **result, **deltas, "pairs": sorted(pairs),
+            **result, **deltas, "pairs": pairs,
             "loadMs": pair["datasetLoadMs"] if loaded is not prior else 0,
             "runtimeInitializationMs": (loaded["runtimeInitializationUs"] - prior["runtimeInitializationUs"]) / 1000,
             "inputReused": loaded is prior,
@@ -460,6 +496,30 @@ class PierceRunner:
             "residentGpuBytes": loaded["datasetGpuBytes"],
             "backendMs": (time.perf_counter() - start) * 1000,
         }
+
+    @staticmethod
+    def _valid_pairs(pairs, result_count, counts):
+        """The pairs sorted, or None if they are not `result_count` pairs of integer ids below `counts`."""
+        if not isinstance(pairs, list) or len(pairs) != result_count:
+            return None
+        try:
+            import numpy as np
+        except ImportError:  # pragma: no cover - the demo environment has numpy
+            if any(not isinstance(pair, list) or len(pair) != 2 or any(
+                    type(index) is not int or not 0 <= index < limit for index, limit in zip(pair, counts))
+                    for pair in pairs):
+                return None
+            return sorted(pairs)
+        try:
+            array = np.array(pairs)
+        except ValueError:  # ragged
+            return None
+        if not len(pairs):
+            return []
+        if array.dtype.kind != "i" or array.ndim != 2 or array.shape[1] != 2 or array.min() < 0 \
+                or array[:, 0].max() >= counts[0] or array[:, 1].max() >= counts[1]:
+            return None
+        return array[np.lexsort((array[:, 1], array[:, 0]))].tolist()
 
     def ifc_directions(self, jobs):
         """Which side's edges find each pair: two untimed single-direction runs per job (plan A2).
@@ -491,7 +551,23 @@ class PierceRunner:
                         raise DemoError("Worker returned invalid pair IDs for a single-direction run.")
                     sides.append(sorted(pairs))
                 found[key] = tuple(sides)
+            self.last_gpu_end = time.perf_counter()
             return found
+        finally:
+            self.lock.release()
+
+    def unload_ifc_except(self, marker):
+        """Unload the resident IFC pairs whose key does not contain `marker` (a bundle id). Returns their keys."""
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            others = [key for key in set(self.resident).intersection(self.ifc_counts) if marker not in key]
+            for key in others:
+                self._exchange("unload", pairHandle=self.resident[key]["pairHandle"])
+                self.ifc_counts.pop(key, None)
+                self.ifc_paths.pop(key, None)
+            return sorted(others)
         finally:
             self.lock.release()
 
