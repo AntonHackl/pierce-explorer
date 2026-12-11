@@ -129,7 +129,7 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual(body["metrics"]["masksAppliedBy"], "backend filter on the whole join")
             self.assertIn("a.class IN ('IfcFlowFitting')", body["query"]["sql"])
             for request, status, code in [
-                ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 422, "not_available"),
+                ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 503, "not_available"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "predicate": "containment"}, 422, "not_available"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "offset": {"side": "a", "vector": [0, 0, 1]}}, 422, "not_available"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "structure"}}, 422, None),
@@ -139,6 +139,28 @@ class DemoApiTests(unittest.TestCase):
             ]:
                 response = client.post("/api/demo/query", json=request)
                 self.assertEqual((response.status_code, response.json()["code"]), (status, code), request)
+
+    def test_floor_filters_use_the_floor_index(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            manifest = json.loads((directory / "manifest.json").read_text())
+            manifest["floors"] = [{"name": "0"}, {"name": "1"}]
+            (directory / "manifest.json").write_text(json.dumps(manifest))
+            elements = {d: [0] * len(items) for d, items in manifest["elements"].items()}
+            elements["ventilation"][6] = 1
+            fire = json.loads((directory / "fire" / "manifest.json").read_text())
+            datasets = {name: [0] * len(d["elements"]) for name, d in fire["datasets"].items()}
+            (directory / "floors.json").write_text(json.dumps({"elements": elements, "datasets": datasets}))
+            client = self.client(root)
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"},
+                                                        "b": {"discipline": "ventilation", "floors": [1]}}).json()
+            self.assertEqual(body["pairs"], [[0, 6, 3]])
+            self.assertIn("b.floor IN (1)", body["query"]["sql"])
+            # Every skin and opening is on floor 0: floor 1 keeps no host, floor 0 all of them.
+            rule = {"rule": "through-rated-no-opening", "minRating": 20}
+            self.assertEqual(client.post("/api/demo/rule", json={**rule, "floors": [1]}).json()["rows"], [])
+            self.assertEqual(len(client.post("/api/demo/rule", json={**rule, "floors": [0]}).json()["rows"]), 2)
+            self.assertEqual(client.post("/api/demo/rule", json={**rule, "floors": [5]}).status_code, 422)
 
     def test_live_query_attributes_directions_without_timing_them(self):
         with tempfile.TemporaryDirectory() as root:

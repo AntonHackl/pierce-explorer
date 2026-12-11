@@ -97,12 +97,16 @@ def _read(path, stamp):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def read(path):
+def read(path, prepare="backend.prepare_ifc_fire"):
     try:
         return _read(path, path.stat().st_mtime_ns)
     except FileNotFoundError as error:
-        raise DemoApiError(503, f"{path.name} is missing. Run python -m backend.prepare_ifc_fire.",
-                           "not_available") from error
+        raise DemoApiError(503, f"{path.name} is missing. Run python -m {prepare}.", "not_available") from error
+
+
+def floor_index(directory, wanted):
+    """The bundle's floors.json (plan B3) when a request filters by floor, else None."""
+    return read(directory / "floors.json", "backend.prepare_ifc_floors") if wanted else None
 
 
 def demo_bundle(expected=None):
@@ -218,9 +222,10 @@ def query(body: QueryRequest, request: Request):
     if body.offset:
         raise DemoApiError(422, "Moves need the worker's ray offsets (plan A3).", "not_available")
     a, b = body.a.model_dump(), body.b.model_dump()
+    floors = floor_index(directory, a["floors"] or b["floors"])
     try:
         cell, _ = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
-        demo_query.side_mask(manifest, a), demo_query.side_mask(manifest, b)
+        demo_query.side_mask(manifest, a, floors), demo_query.side_mask(manifest, b, floors)
     except demo_query.QueryError as error:
         raise DemoApiError(422, str(error), error.code) from error
     recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
@@ -242,7 +247,7 @@ def query(body: QueryRequest, request: Request):
                    "directionRuns": "two extra untimed runs, one per direction"}
     else:
         pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
-    answer = demo_query.answer(manifest, a, b, pairs, flags)
+    answer = demo_query.answer(manifest, a, b, pairs, flags, floors)
     metrics["backendMs"] = (time.perf_counter() - started) * 1000
     metrics["masksAppliedBy"] = "backend filter on the whole join" if (
         body.a.classes or body.a.floors or body.b.classes or body.b.floors) else None
@@ -268,8 +273,10 @@ def rule(body: RuleRequest, request: Request):
     import numpy as np
 
     bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
-    if body.floors:
-        raise DemoApiError(422, "Floor filters need each element's floor index (plan B3).", "not_available")
+    floors = floor_index(directory, body.floors)
+    if body.floors and any(not 0 <= f < len(manifest.get("floors", [])) for f in body.floors):
+        raise DemoApiError(422, f"Floors are numbered 0 to {len(manifest.get('floors', [])) - 1}.")
+    wanted = set(body.floors) if body.floors else None
     cells = _cells(fire, body)
     recorded = rules.recorded_joins(directory)
     source = source_of(body.source)
@@ -288,9 +295,10 @@ def rule(body: RuleRequest, request: Request):
     started = time.perf_counter()
     if body.rule == "through-rated-no-opening":
         result = rules.r1(fire, joins, min_rating=body.minRating, services=body.services,
-                          groups=set(body.groups) if body.groups else None)
+                          groups=set(body.groups) if body.groups else None, floors=wanted, floor_index=floors)
     else:
-        result = rules.r3(fire, joins, min_rating=body.minRating, services=body.services)
+        result = rules.r3(fire, joins, min_rating=body.minRating, services=body.services, floors=wanted,
+                          floor_index=floors)
     backend_ms = (time.perf_counter() - started) * 1000
 
     for step in result["steps"]:
@@ -315,7 +323,8 @@ def rule(body: RuleRequest, request: Request):
         check = directory / "fire-check.json"
         if check.is_file():
             expected = rules.verifier_r1(read(check), min_rating=body.minRating, services=body.services,
-                                         groups=set(body.groups) if body.groups else None)
+                                         groups=set(body.groups) if body.groups else None, floors=wanted,
+                                         floor_index=floors)
             found = [{"service": {"discipline": r["service"]["discipline"], "id": r["service"]["id"]},
                       "host": {"discipline": r["host"]["discipline"], "id": r["host"]["id"]}} for r in result["rows"]]
             verifier = {"source": "fire-check.json", **rules.compare(found, expected)}

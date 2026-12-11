@@ -9,7 +9,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 MANIFEST = {
-    "elements": {"structure": [{"class": "IfcSlab"}, {"class": "IfcWall", "floor": 1}],
+    "elements": {"structure": [{"class": "IfcSlab"}, {"class": "IfcWall"}],
                  "plumbing": [{"class": "IfcFlowSegment"}, {"class": "IfcFlowFitting"}, {"class": "IfcFlowSegment"}]},
     "floors": [{"name": "0"}, {"name": "1"}],
     "cells": [{"a": "structure", "b": "plumbing", "pairCount": 3, "file": "pairs-structure-plumbing.bin"}],
@@ -47,13 +47,12 @@ class DemoQueryTests(unittest.TestCase):
         with self.assertRaises(QueryError):
             stored_cell(MANIFEST, "structure", "electrical")
         with self.assertRaises(QueryError) as missing:
-            side_mask(MANIFEST, {"discipline": "structure", "floors": [1]})  # element 0 has no floor index
+            side_mask(MANIFEST, {"discipline": "structure", "floors": [1]})  # no floors.json
         self.assertEqual(missing.exception.code, "not_available")
-        manifest = {**MANIFEST, "elements": {**MANIFEST["elements"], "structure": [{"class": "IfcSlab", "floor": 0},
-                                                                                     {"class": "IfcWall", "floor": 1}]}}
-        self.assertEqual(side_mask(manifest, {"discipline": "structure", "floors": [1]}).tolist(), [False, True])
+        index = {"elements": {"structure": [0, 1], "plumbing": [1, 1, 0]}}
+        self.assertEqual(side_mask(MANIFEST, {"discipline": "structure", "floors": [1]}, index).tolist(), [False, True])
         with self.assertRaises(QueryError):
-            side_mask(manifest, {"discipline": "structure", "floors": [2]})
+            side_mask(MANIFEST, {"discipline": "structure", "floors": [2]}, index)
 
 
 @unittest.skipIf(np is None, "Install numpy for the demo query tests")

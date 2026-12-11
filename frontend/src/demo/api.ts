@@ -16,8 +16,9 @@ export type Service = 'ventilation' | 'plumbing' | 'electrical'
 
 /** GET /api/demo/manifest: the demo bundle's manifest. Chunks load from /api/ifc/{bundleId}/mesh/{file}. */
 export type DemoManifest = Bundle & {
-  /** IFC storey elevation per element; a floor index (`floor`) arrives with plan B3. */
-  elements: Record<Discipline, (Bundle['elements'][Discipline][number] & { closed?: boolean; consistentWinding?: boolean; floor?: number })[]>
+  /** `storey` is the IFC storey's elevation. Floor indices live in the bundle's floors.json (plan B3), which the
+   *  backend uses for floor filters. */
+  elements: Record<Discipline, (Bundle['elements'][Discipline][number] & { closed?: boolean; consistentWinding?: boolean })[]>
 }
 
 export type ElementRef = { discipline: Discipline; id: number }
@@ -95,7 +96,7 @@ export type DemoMetrics = {
 
 // --- free queries --------------------------------------------------------------------------------------------
 
-/** `floors` are indices into the manifest's floors; until plan B3 a floor filter returns 422 not_available. */
+/** `floors` are indices into the manifest's floors (an element's IFC storey, plan B3). */
 export type Side = { discipline: Discipline; classes?: string[]; floors?: number[] }
 export type Predicate = 'overlap' | 'containment' | 'intersection'
 export type Move = { side: 'a' | 'b'; vector: Point }
@@ -124,7 +125,7 @@ export type QueryResponse = {
 // --- rule cards ----------------------------------------------------------------------------------------------
 
 export type RuleId = 'through-rated-no-opening' | 'openings-use'
-/** POST /api/demo/rule. `floors` returns 422 not_available until plan B3. */
+/** POST /api/demo/rule. `floors` keeps hosts (R1) or openings (R3) on those floors. */
 export type RuleRequest = {
   bundleId?: string; rule: RuleId; minRating?: 20 | 30 | 60 | 120; services?: Service[]
   groups?: ('wall' | 'slab' | 'board/cladding')[]; floors?: number[]; source?: Source

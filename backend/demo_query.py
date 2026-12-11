@@ -30,8 +30,11 @@ def stored_cell(manifest, a, b):
     raise QueryError(f"{a} × {b} is not a cell of the demo bundle.")
 
 
-def side_mask(manifest, side):
-    """Boolean mask over the side's elements, or None for all of them."""
+def side_mask(manifest, side, floor_index=None):
+    """Boolean mask over the side's elements, or None for all of them.
+
+    `floor_index` is the bundle's floors.json (plan B3): a floor index per element, by discipline.
+    """
     import numpy as np
 
     elements = manifest["elements"][side["discipline"]]
@@ -43,18 +46,18 @@ def side_mask(manifest, side):
             raise QueryError(f"{side['discipline']} has no elements of class {', '.join(unknown)}.")
         mask = np.array([element["class"] in side["classes"] for element in elements], dtype=bool)
     if side.get("floors"):
-        if any("floor" not in element for element in elements):
-            raise QueryError("Floor filters need each element's floor index, which this bundle does not have yet "
-                             "(plan B3).", "not_available")
+        if floor_index is None:
+            raise QueryError("Floor filters need the bundle's floor index. Run python -m backend.prepare_ifc_floors.",
+                             "not_available")
         floors = len(manifest.get("floors", []))
         if any(not 0 <= floor < floors for floor in side["floors"]):
             raise QueryError(f"Floors are numbered 0 to {floors - 1}.")
-        on_floor = np.array([element["floor"] in side["floors"] for element in elements], dtype=bool)
+        on_floor = np.isin(np.asarray(floor_index["elements"][side["discipline"]]), side["floors"])
         mask = on_floor if mask is None else mask & on_floor
     return mask
 
 
-def answer(manifest, a, b, pairs, flags=None):
+def answer(manifest, a, b, pairs, flags=None, floor_index=None):
     """Pairs in request order with their direction bits, the counts and the selection.
 
     `a` and `b` are sides ({discipline, classes?, floors?}) in request order; `pairs` is the stored cell's
@@ -64,7 +67,7 @@ def answer(manifest, a, b, pairs, flags=None):
     import numpy as np
 
     cell, swapped = stored_cell(manifest, a["discipline"], b["discipline"])
-    mask_a, mask_b = side_mask(manifest, a), side_mask(manifest, b)
+    mask_a, mask_b = side_mask(manifest, a, floor_index), side_mask(manifest, b, floor_index)
     pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
     if swapped:
         pairs = pairs[:, ::-1]
