@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Discipline, Element, Floor, Point } from '../ifcModel'
 import { floorIndex, floorLabel, kindOf, labels, overlapCenter } from '../ifcModel'
 import { describeError } from './client'
-import type { Highlight, LayerStyle, Marker } from './DemoScene'
+import type { Highlight, LayerStyle, Marker, Ray } from './DemoScene'
 import type { Explanation } from './Explain'
 import { QueryText, StepList } from './Explain'
 import type { SourceChoice } from './LiveControls'
@@ -12,7 +12,7 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { emptyScene } from './tab'
-import type { QueryRequest, QueryResponse } from './api'
+import type { PairHitsResponse, QueryRequest, QueryResponse } from './api'
 import { Flag, demoApi } from './api'
 
 /** Which side's edges found a pair: A's only, B's only, or both (from the two single-direction runs). */
@@ -29,6 +29,8 @@ type Baselines = {
 
 const count = (value: number) => value.toLocaleString('en-US')
 const listLimit = 300
+/** Traced edges that hit nothing, in the close-up: a neutral, so the hitting edges keep the direction colours. */
+const missColor = '#5f6b77'
 const defaultCell: CellId = 'structure-ventilation'
 const foundOf = (flags: number): Found | null =>
   flags & Flag.fromA ? flags & Flag.fromB ? 'both' : 'a' : flags & Flag.fromB ? 'b' : null
@@ -59,6 +61,33 @@ function useBaselines(bundleId: string, enabled: boolean) {
       .then((value: Baselines | null) => setBaselines(value?.cells ? value : null)).catch(() => setBaselines(null))
   }, [bundleId, enabled, asked])
   return baselines
+}
+
+/** The close-up of one pair: every traced edge and every hit, from /pair-hits (live only). */
+function usePairHits(data: DemoData, pair: { key: string; a: Element; b: Element; cell: [Discipline, Discipline] } | null, enabled: boolean) {
+  const [result, setResult] = useState<{ key: string; response: PairHitsResponse } | null>(null)
+  const [error, setError] = useState<{ key: string; text: string } | null>(null)
+  const key = pair?.key ?? ''
+  useEffect(() => {
+    if (!enabled || !pair || result?.key === pair.key) return
+    let stopped = false
+    const [da, db] = pair.cell
+    data.queue.submit('Pair hits', signal => demoApi.pairHits({
+      a: { discipline: da, id: pair.a.id }, b: { discipline: db, id: pair.b.id }, source: 'live',
+    }, signal)).then(outcome => {
+      if (stopped || outcome.superseded) return
+      setResult({ key: pair.key, response: outcome.value })
+      setError(null)
+    }).catch(failure => {
+      if (!stopped) setError({ key: pair.key, text: describeError(failure) })
+    })
+    return () => { stopped = true }
+    // The pair is captured by its key.
+  }, [key, enabled, data.queue])
+  return {
+    response: result && result.key === key ? result.response : null,
+    error: error && error.key === key ? error.text : '',
+  }
 }
 
 function useQueryRun(data: DemoData, request: QueryRequest, enabled: boolean) {
@@ -96,6 +125,8 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
   const [filter, setFilter] = useState<Filter>('all')
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
+  const [closeUp, setCloseUp] = useState(false)
+  const [directions, setDirections] = useState({ a: true, b: true })
   const cell = cells.find(item => item.a + '-' + item.b === cellId) ?? cells[0]
 
   // Sides in the stored cell's order, so the response's metrics and pairs need no swapping.
@@ -126,6 +157,11 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
   useEffect(() => {
     if (selectedKey && !items.some(item => item.key === selectedKey)) setSelectedKey('')
   }, [items, selectedKey])
+
+  const closeUpPair = selected && shownCell ? { key: shownCell.join('-') + ':' + selected.key, a: selected.a, b: selected.b, cell: shownCell } : null
+  const liveCloseUp = closeUp && live.source === 'live' && live.ready
+  const hits = usePairHits(data, closeUpPair, active && liveCloseUp)
+  const closeUpShown = liveCloseUp ? hits.response : null
 
   const select = useCallback((item: Item | undefined) => {
     setSelectedKey(item?.key ?? '')
@@ -160,6 +196,22 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
       { key: 'selected a', color: directionColors.a, elements: [[da, selected.a.id]] },
       { key: 'selected b', color: directionColors.b, elements: [[db, selected.b.id]] },
     ] : []
+    if (closeUpShown && selected) {
+      // The close-up: the pair's surfaces faint, every traced edge as a line (grey when it hits nothing), the hits as dots.
+      for (const highlight of highlights) highlight.opacity = 0.25
+      layers[da] = { visible: true, opacity: 0.04 }
+      layers[db] = { visible: true, opacity: 0.06 }
+      const hitEdges = { a: new Set<number>(), b: new Set<number>() }
+      for (const hit of closeUpShown.hits) hitEdges[hit.from].add(hit.edge)
+      const rays: Ray[] = (['a', 'b'] as const).filter(side => directions[side]).flatMap(side =>
+        closeUpShown.rays[side].map(([edge, x0, y0, z0, x1, y1, z1]) => ({
+          from: [x0, y0, z0] as Point, to: [x1, y1, z1] as Point,
+          color: hitEdges[side].has(edge) ? directionColors[side] : missColor,
+        })))
+      const markers: Marker[] = closeUpShown.hits.flatMap((hit, index) => hit.point && directions[hit.from]
+        ? [{ key: 'hit ' + index, position: hit.point, color: directionColors[hit.from] }] : [])
+      return { ...emptyScene, layers, highlights, markers, rays, activeKey: '', focus: { box: selected.box, at: focusAt } }
+    }
     const markers: Marker[] = filtered.map(item => ({
       key: item.key, position: item.center,
       color: item.found === 'b' ? directionColors.b : directionColors.a,
@@ -170,7 +222,7 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
       focus: selected ? { box: selected.box, at: focusAt } : null,
     }
     // shownCell is derived from result.
-  }, [result, filtered, selected, selectedKey, focusAt])
+  }, [result, filtered, selected, selectedKey, focusAt, closeUpShown, directions])
 
   const metrics = response?.metrics
   const explanation: Explanation | null = response && shownCell ? {
@@ -252,6 +304,22 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
       </div>
       {selected && <PairLine item={selected} nameA={nameA} nameB={nameB} />}
     </section>}
+    {response && shownCell && <section className="demo-panel" aria-label="Close-up">
+      <p className="demo-eyebrow">Close-up of one pair</p>
+      {!selected ? <p className="demo-muted">Pick a pair to see the rays its edges trace and where they hit.</p> : <>
+        <div className="demo-actions">
+          <button type="button" className={closeUp ? 'demo-button' : 'demo-ghost'} aria-pressed={closeUp}
+            onClick={() => setCloseUp(value => !value)}>{closeUp ? 'Hide the rays' : 'Show the rays'}</button>
+        </div>
+        {closeUp && (live.source !== 'live'
+          ? <p className="demo-muted">The close-up traces this pair on the GPU now. Choose “Live on the GPU” above.</p>
+          : !live.ready ? <p className="demo-muted">Waiting for the GPU…</p>
+            : hits.error ? <p className="demo-error" role="alert">{hits.error}</p>
+              : !closeUpShown ? <p className="demo-muted">Tracing this pair…</p>
+                : <CloseUp response={closeUpShown} nameA={nameA} nameB={nameB} directions={directions}
+                  onDirection={side => setDirections(previous => ({ ...previous, [side]: !previous[side] }))} />)}
+      </>}
+    </section>}
     {response && shownCell && baselines && <TouchFunnel baselines={baselines} cell={shownCell} pairs={response.counts.total} provenance={provenance} />}
   </>
 
@@ -263,6 +331,34 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
     onPick: key => select(items.find(item => item.key === key)),
     onBackground: () => setSelectedKey(''),
   }
+}
+
+/** What the close-up shows: per side, the traced edges, the edges that hit and the hits; a toggle per direction. */
+function CloseUp({ response, nameA, nameB, directions, onDirection }: {
+  response: PairHitsResponse; nameA: string; nameB: string; directions: { a: boolean; b: boolean }; onDirection: (side: 'a' | 'b') => void
+}) {
+  if (!response.found) return <p className="demo-muted">The join does not find this pair, so no ray hits. <SourceTag source={{ kind: 'live' }} /></p>
+  const sides = (['a', 'b'] as const).map(side => {
+    const hits = response.hits.filter(hit => hit.from === side)
+    return { side, name: side === 'a' ? nameA : nameB, other: side === 'a' ? nameB : nameA, rays: response.rays[side].length,
+      edges: new Set(hits.map(hit => hit.edge)).size, hits: side === 'a' ? response.counts.fromA : response.counts.fromB }
+  })
+  return <>
+    <div className="demo-split-legend" role="group" aria-label="Show the rays of">
+      {sides.map(item => <button key={item.side} type="button" aria-pressed={directions[item.side]} onClick={() => onDirection(item.side)}
+        title={directions[item.side] ? 'Hide these rays' : 'Show these rays'}>
+        <i className="demo-swatch" style={{ background: directionColors[item.side] }} />
+        <span>{item.name}’s edges: {count(item.rays)} traced, {count(item.edges)} hit {item.other.toLowerCase()}’s triangles</span>
+        <strong>{count(item.hits)} {item.hits === 1 ? 'hit' : 'hits'}</strong>
+      </button>)}
+    </div>
+    <p className="demo-muted">
+      Lines are the traced edges, grey where they hit nothing; dots are the hits.
+      {response.truncated && <> The first {count(response.limit)} of {count(response.hitCount)} hits are drawn.</>}{' '}
+      <SourceTag source={{ kind: 'live' }} />
+    </p>
+    <p className="demo-muted">This run traces only these two elements and writes every hit, so it is not timed as a join.</p>
+  </>
 }
 
 const foundText = (found: Found | null, nameA: string, nameB: string) =>
