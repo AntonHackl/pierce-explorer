@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Discipline, Element, Floor, Point } from '../ifcModel'
 import { floorIndex, floorLabel, kindOf, labels, layerColors, overlapCenter } from '../ifcModel'
-import { postJson } from './client'
+import { describeError } from './client'
 import { buildingSentence, ruleCopy, ruleQuestion, ratingTooltip } from './copy'
 import type { Highlight, Marker, Outline } from './DemoScene'
 import type { Explanation } from './Explain'
@@ -11,10 +11,10 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
-import type {
-  FireOpening, R1Row, R3Row, Rating, RuleId, RuleRequest, RuleResponse, Service, SkinGroup, Source, Verifier, VerifierKey,
-} from './types.local'
-import { ratings, serviceDisciplines } from './types.local'
+import type { Opening, OpeningRow, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Source, Verifier } from './api'
+import { demoApi } from './api'
+import type { Rating, SkinGroup } from './tab'
+import { ratings, serviceDisciplines } from './tab'
 
 /** Replay serves the recorded, verified pair files and needs no GPU. Switch to live at integration (plan step 3). */
 const defaultSource: Source = 'replay'
@@ -23,9 +23,9 @@ const groupOptions: { id: SkinGroup; label: string }[] = [
   { id: 'wall', label: 'Walls' }, { id: 'slab', label: 'Slabs' }, { id: 'board/cladding', label: 'Boards' },
 ]
 
-type R1Item = { key: string; row: R1Row; service: Element; host: Element; center: Point; floor: number | null; box: [Point, Point] }
+type R1Item = { key: string; row: PassageRow; service: Element; host: Element; center: Point; floor: number | null; box: [Point, Point] }
 type R3Item = {
-  key: string; row: R3Row; opening: FireOpening; host: Element | null; center: Point; floor: number | null; size: Point
+  key: string; row: OpeningRow; opening: Opening; host: Element | null; center: Point; floor: number | null; size: Point
 }
 type Item = R1Item | R3Item
 type Result = { request: RuleRequest; response: RuleResponse }
@@ -59,14 +59,14 @@ function useRuleRun(data: DemoData, request: RuleRequest, active: boolean) {
     let stopped = false
     setPending(true)
     const timer = window.setTimeout(() => {
-      data.queue.submit('Ask the building', signal => postJson<RuleResponse>('/api/demo/rule', request, signal)).then(outcome => {
+      data.queue.submit('Ask the building', signal => demoApi.rule(request, signal)).then(outcome => {
         if (stopped || outcome.superseded) return
         setResult({ request, response: outcome.value })
         setError('')
         setPending(false)
       }).catch(failure => {
         if (stopped) return
-        setError((failure as Error).message)
+        setError(describeError(failure))
         setPending(false)
       })
     }, debounceMs)
@@ -76,21 +76,26 @@ function useRuleRun(data: DemoData, request: RuleRequest, active: boolean) {
   return { result, error, pending: pending && !error }
 }
 
-export function useAsk(data: DemoData, active: boolean, floor: number | null, openDrawer: (kind: DrawerKind) => void): TabOutput {
+export function useAsk(data: DemoData, active: boolean, floor: number | null, setFloor: (floor: number | null) => void,
+  openDrawer: (kind: DrawerKind) => void): TabOutput {
   const { manifest, fire } = data
   const floors = manifest.floors
   const [rule, setRule] = useState<RuleId>('through-rated-no-opening')
   const [minRating, setMinRating] = useState<Rating>(60)
   const [services, setServices] = useState<Service[]>(serviceDisciplines)
   const [groups, setGroups] = useState<SkinGroup[] | null>(null)
+  const [floorParam, setFloorParam] = useState<number | null>(null)
+  const replayOnly = data.building.forcedSource === 'replay'
   const [source, setSource] = useState<Source>(defaultSource)
   const [r3Filter, setR3Filter] = useState<R3Filter>('unused')
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
 
   const request = useMemo((): RuleRequest => ({
-    rule, minRating, services, source, ...(rule === 'through-rated-no-opening' && groups ? { groups } : {}),
-  }), [rule, minRating, services, groups, source])
+    rule, minRating, services, source: replayOnly ? 'replay' : source,
+    ...(rule === 'through-rated-no-opening' && groups ? { groups } : {}),
+    ...(floorParam !== null ? { floors: [floorParam] } : {}),
+  }), [rule, minRating, services, groups, source, floorParam, replayOnly])
   const { result, error, pending } = useRuleRun(data, request, active && services.length > 0)
   const response = result?.response
   const shownRule = result?.request.rule
@@ -99,7 +104,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, op
   const items = useMemo((): Item[] => {
     if (!response) return []
     if (shownRule === 'through-rated-no-opening') {
-      return (response.rows as R1Row[]).flatMap(row => {
+      return (response.rows as PassageRow[]).flatMap(row => {
         const service = element(row.service.discipline, row.service.id)
         const host = element(row.host.discipline, row.host.id)
         if (!service || !host) return []
@@ -110,7 +115,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, op
         }]
       }).sort(byPosition)
     }
-    return (response.rows as R3Row[]).flatMap(row => {
+    return (response.rows as OpeningRow[]).flatMap(row => {
       const opening = fire.datasets.openings.elements[row.opening]
       if (!opening) return []
       const [low, high] = opening.bounds
@@ -197,12 +202,13 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, op
   } : null
 
   const copy = ruleCopy[rule]
-  const question = ruleQuestion(rule, minRating, services, rule === 'through-rated-no-opening' ? groups : null)
+  const question = ruleQuestion(rule, minRating, services, rule === 'through-rated-no-opening' ? groups : null,
+    floorParam === null ? null : floorLabel(floors[floorParam]))
   const total = response ? pierceMs(response.steps) : null
   const stale = pending || (result !== null && JSON.stringify(result.request) !== JSON.stringify(request))
   const r3Counts = shownRule === 'openings-use' ? {
-    used: (response!.rows as R3Row[]).filter(row => row.used).length,
-    unused: (response!.rows as R3Row[]).filter(row => !row.used).length,
+    used: (response!.rows as OpeningRow[]).filter(row => row.used).length,
+    unused: (response!.rows as OpeningRow[]).filter(row => !row.used).length,
   } : null
 
   const toggleService = (service: Service) => setServices(previous => previous.includes(service)
@@ -245,6 +251,17 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, op
               <i style={{ background: layerColors[service] }} />{labels[service]}</button>)}
           </div>
         </div>
+        <div className="demo-param">
+          <span className="demo-param-label">{rule === 'openings-use' ? 'Openings on' : 'Rated elements on'}</span>
+          <select className="demo-select" value={floorParam ?? ''} aria-label="Floor" onChange={event => {
+            const next = event.target.value === '' ? null : Number(event.target.value)
+            setFloorParam(next)
+            setFloor(next)
+          }}>
+            <option value="">All floors</option>
+            {floors.map((item, index) => <option key={index} value={index}>{floorLabel(item)}</option>).reverse()}
+          </select>
+        </div>
         {rule === 'through-rated-no-opening' && <div className="demo-param">
           <span className="demo-param-label">Elements</span>
           <div className="demo-chips" role="group" aria-label="Element group">
@@ -258,8 +275,8 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, op
           <div className="demo-segmented" role="group" aria-label="Pierce runs">
             <button type="button" aria-pressed={source === 'replay'} onClick={() => setSource('replay')}
               title="Serves the recorded, verified pair files of each join. No GPU.">Recorded pairs</button>
-            <button type="button" aria-pressed={source === 'live'} onClick={() => setSource('live')}
-              title="Runs every join on the GPU now, timed (median of the warm passes).">Live on the GPU</button>
+            <button type="button" aria-pressed={source === 'live' && !replayOnly} onClick={() => setSource('live')} disabled={replayOnly}
+              title={replayOnly ? 'This backend answers from recordings only.' : 'Runs every join on the GPU now, timed (median of the warm passes).'}>Live on the GPU</button>
           </div>
         </div>
       </div>
@@ -317,7 +334,7 @@ function VerifierLine({ verifier, rows, rule, manifest }: {
     return <p className="demo-verifier" data-state="none">No independent check is wired to this card yet.</p>
   }
   const differences = verifier.onlyPierce.length + verifier.onlyVerifier.length
-  const describe = ([service, serviceId, host, hostId]: VerifierKey) =>
+  const describe = ([service, serviceId, host, hostId]: Verifier['onlyPierce'][number]) =>
     elementName(manifest, service, serviceId) + ' through ' + elementName(manifest, host, hostId)
   return <div className="demo-verifier" data-state={differences ? 'differences' : 'match'}>
     <p>{differences
@@ -346,8 +363,12 @@ function ResultList({ items, total, floors, floor, rule, selectedKey, r3Filter, 
     }
     return [...byFloor]
   }, [items])
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    list.current?.querySelector('li button[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [selectedKey])
   if (!rule) return <p className="demo-muted">No result yet.</p>
-  return <div className="demo-results">
+  return <div className="demo-results" ref={list}>
     {rule === 'openings-use' && <div className="demo-segmented" role="group" aria-label="Openings shown">
       {(['unused', 'used', 'all'] as R3Filter[]).map(filter => <button key={filter} type="button" aria-pressed={r3Filter === filter}
         onClick={() => onR3Filter(filter)}>{filter === 'unused' ? 'Unused' : filter === 'used' ? 'Used' : 'All'}</button>)}

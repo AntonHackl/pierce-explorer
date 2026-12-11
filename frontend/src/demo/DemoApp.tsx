@@ -7,13 +7,14 @@ import { megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
 import type { Download } from './client'
-import { getJson, getWithProgress } from './client'
+import { describeError, getWithProgress } from './client'
 import { DemoScene } from './DemoScene'
 import { ExplainPanel } from './Explain'
 import { RequestQueue, useQueueState } from './requestQueue'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
-import type { Building, DemoManifest, FireManifest } from './types.local'
+import type { BuildingSummary, DemoManifest, FireManifest } from './api'
+import { demoApi } from './api'
 import './demo.css'
 
 const scenarioIds = scenarios.map(([id]) => id) as Scenario[]
@@ -43,7 +44,7 @@ function useScenario() {
   return [scenario, navigate] as const
 }
 
-type Loaded = { manifest?: DemoManifest; fire?: FireManifest; building?: Building }
+type Loaded = { manifest?: DemoManifest; fire?: FireManifest; building?: BuildingSummary }
 
 function useDemoData() {
   const [loaded, setLoaded] = useState<Loaded>({})
@@ -51,12 +52,12 @@ function useDemoData() {
   const [error, setError] = useState('')
   useEffect(() => {
     const abort = new AbortController()
-    const fail = (failure: Error) => { if (!abort.signal.aborted && failure.name !== 'AbortError') setError(failure.message) }
+    const fail = (failure: Error) => { if (!abort.signal.aborted && failure.name !== 'AbortError') setError(describeError(failure)) }
     getWithProgress<DemoManifest>('/api/demo/manifest', abort.signal, setDownload)
       .then(manifest => setLoaded(previous => ({ ...previous, manifest }))).catch(fail)
-    getJson<FireManifest>('/api/demo/fire', abort.signal)
+    demoApi.fire(abort.signal)
       .then(fire => setLoaded(previous => ({ ...previous, fire }))).catch(fail)
-    getJson<Building>('/api/demo/building', abort.signal)
+    demoApi.building(abort.signal)
       .then(building => setLoaded(previous => ({ ...previous, building }))).catch(fail)
     return () => abort.abort()
   }, [])
@@ -116,7 +117,7 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
   const openDrawer = useCallback((kind: DrawerKind) => setDrawer(previous => previous === kind ? null : kind), [])
 
   // Every tab keeps its state while another is shown.
-  const ask = useAsk(data, scenario === 'ask', floor, openDrawer)
+  const ask = useAsk(data, scenario === 'ask', floor, setFloor, openDrawer)
   const whatIf = usePlaceholder('What if', 'Move a discipline and watch the crossings change. This tab is being built.')
   const inside = usePlaceholder('Inside Pierce', 'Which side’s edges find each crossing, ray by ray. This tab is being built.')
   const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null

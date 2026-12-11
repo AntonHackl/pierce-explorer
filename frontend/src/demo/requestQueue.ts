@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RequestError } from './client'
+import { isBusy } from './client'
 
 export type QueueState = {
   /** Label of the request in flight, if any. */
@@ -80,7 +80,7 @@ export class RequestQueue {
           break
         } catch (error) {
           const stale = entry.id !== this.latest
-          if (!(error instanceof RequestError && error.busy) || stale || attempt >= busyRetries) throw error
+          if (!isBusy(error) || stale || attempt >= busyRetries) throw error
           this.publish({ waitingForGpu: true })
           await new Promise(resolve => setTimeout(resolve, busyDelayMs))
           this.publish({ waitingForGpu: false })

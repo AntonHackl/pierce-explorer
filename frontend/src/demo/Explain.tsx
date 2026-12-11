@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Provenance } from './SourceTag'
 import { SourceTag } from './SourceTag'
-import type { RuleStep, Source } from './types.local'
+import type { RuleStep, Source } from './api'
 
 /** What a tab hands the Explain drawer for its latest result. */
 export type Explanation = {
@@ -74,13 +74,13 @@ export function StepList({ steps, provenance, compact = false }: { steps: RuleSt
           worker has no query-time masks yet, so each join runs over the whole datasets.</p>}
         {!compact && step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
         {!compact && step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
-        {!compact && step.cells?.some(cell => cell.queryMs !== undefined) && <table className="demo-cells">
+        {!compact && step.cells?.some(cell => cell.metrics?.queryMs !== undefined) && <table className="demo-cells">
           <thead><tr><th>Join</th><th>Pairs</th><th>Native</th><th>Attempts</th></tr></thead>
           <tbody>{step.cells.map(cell => <tr key={cell.a + cell.b}>
             <td>{cell.a} × {cell.b}</td>
-            <td>{cell.resultCount !== undefined ? count(cell.resultCount) : '—'}</td>
-            <td>{cell.queryMs !== undefined ? ms(cell.queryMs) : '—'}</td>
-            <td>{cell.hashAttempts ?? '—'}</td>
+            <td>{cell.metrics?.resultCount !== undefined ? count(cell.metrics.resultCount) : '—'}</td>
+            <td>{cell.metrics?.queryMs !== undefined ? ms(cell.metrics.queryMs) : '—'}</td>
+            <td>{cell.metrics?.hashAttempts ?? '—'}</td>
           </tr>)}</tbody>
         </table>}
       </div>
@@ -106,7 +106,7 @@ function StepBars({ steps }: { steps: RuleStep[] }) {
 export function ExplainPanel({ explanation }: { explanation: Explanation | null }) {
   if (!explanation) return <p className="demo-muted">Run a card to see how Pierce answered it.</p>
   const { steps, provenance, backendMs, query, verifier, source } = explanation
-  const residents = steps.flatMap(step => step.cells ?? []).filter(cell => cell.residentGpuBytes !== undefined)
+  const residents = steps.flatMap(step => step.cells ?? []).flatMap(cell => cell.metrics?.residentGpuBytes !== undefined ? [cell.metrics.residentGpuBytes] : [])
   return <div className="demo-explain">
     <section>
       <h3>Plan</h3>
@@ -127,7 +127,7 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
     </section>}
     {residents.length > 0 && <section>
       <h3>GPU memory</h3>
-      <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents.map(cell => cell.residentGpuBytes!)))}</strong> <SourceTag source={provenance} /></p>
+      <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents))}</strong> <SourceTag source={provenance} /></p>
     </section>}
     {verifier && <section><h3>Independent check</h3>{verifier}</section>}
     {query && <section><QueryText sql={query.sql} /></section>}

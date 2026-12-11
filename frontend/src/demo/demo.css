@@ -255,3 +255,4 @@
   .demo > header { flex-wrap: wrap; padding: 10px 16px; }
   .demo .earlier-pages { display: none; }
 }
+.demo-select { justify-self: start; font: inherit; font-size: 13px; color: var(--hud-text); background: var(--hud-bg-solid); border: 1px solid var(--hud-line-strong); border-radius: 8px; padding: .3rem .5rem; }

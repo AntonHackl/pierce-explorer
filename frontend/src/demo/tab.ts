@@ -3,9 +3,14 @@ import type { Discipline } from '../ifcModel'
 import type { LayerStyle, SceneView } from './DemoScene'
 import type { Explanation } from './Explain'
 import type { RequestQueue } from './requestQueue'
-import type { Building, DemoManifest, FireManifest } from './types.local'
+import type { BuildingSummary, DemoManifest, FireManifest, Service } from './api'
 
-export type DemoData = { manifest: DemoManifest; fire: FireManifest; building: Building; queue: RequestQueue }
+export type DemoData = { manifest: DemoManifest; fire: FireManifest; building: BuildingSummary; queue: RequestQueue }
+
+export type Rating = 20 | 30 | 60 | 120
+export const ratings: Rating[] = [20, 30, 60, 120]
+export const serviceDisciplines: Service[] = ['ventilation', 'plumbing', 'electrical']
+export type SkinGroup = 'wall' | 'slab' | 'board/cladding'
 
 export type DrawerKind = 'results' | 'explain'
 

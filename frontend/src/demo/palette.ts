@@ -3,7 +3,7 @@
 // - findings (a service passing through, an unused opening) orange and used openings aqua: slots 1–3 of the
 //   reference categorical palette (blue, orange, aqua), which pass all-pairs in dark mode.
 // The discipline colours and signal colours of ifcModel.ts stay as they are.
-import type { Rating } from './types.local'
+import type { Rating } from './tab'
 
 export const ratingColors: Record<Rating, string> = { 20: '#1b64be', 30: '#2f86e6', 60: '#6aabf1', 120: '#b6d5f8' }
 export const findingColor = '#e76624'

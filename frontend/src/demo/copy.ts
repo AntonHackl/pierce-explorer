@@ -1,7 +1,8 @@
 // Every motivating sentence, "why this question" line and rating tooltip in the demo, in one place. Each comes
 // from the plan's "Motivation and sources" (checked 2026-12-10); nothing here is general knowledge. Keep the
 // wording rules: "passes through", "no modelled opening", "unused opening", "recorded fire rating"; no verdicts.
-import type { Rating, RuleId } from './types.local'
+import type { RuleId } from './api'
+import type { Rating } from './tab'
 
 export const buildingSentence =
   'Sixty5, a 105-apartment building in Eindhoven (built 2018–2020), whose project team published its design models.'
@@ -61,12 +62,13 @@ export function serviceWords(services: string[]) {
   return services.length === 3 ? 'services' : joinWords(services.map(service => service + ' services'))
 }
 
-export function ruleQuestion(rule: RuleId, minRating: Rating, services: string[], groups: string[] | null) {
+export function ruleQuestion(rule: RuleId, minRating: Rating, services: string[], groups: string[] | null, floor: string | null = null) {
+  const on = floor ? ' on ' + floor : ''
   if (rule === 'openings-use') {
-    return `Which openings in structure with a recorded fire rating of ${minRating} min or more does no ${
+    return `Which openings${on} in structure with a recorded fire rating of ${minRating} min or more does no ${
       services.length === 3 ? 'service' : joinWords(services) + ' service'} cross?`
   }
   const where = groups?.length ? joinWords(groups.map(group => groupWords[group] ?? group)) : 'walls, slabs and other plates'
-  return `Which ${serviceWords(services)} pass through ${where} with a recorded fire rating of ${minRating} min or more, ` +
+  return `Which ${serviceWords(services)} pass through ${where}${on} with a recorded fire rating of ${minRating} min or more, ` +
     'where no opening is modelled?'
 }
