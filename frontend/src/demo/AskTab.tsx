@@ -128,8 +128,10 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
   }), [rule, minRating, services, groups, live.source, floorParam])
   // Live questions wait until the demo's joins are resident and the GPU is warm.
   const { result, error, pending } = useRuleRun(data, request, active && services.length > 0 && live.ready)
-  const response = result?.response
-  const shownRule = result?.request.rule
+  // Another card's answer never stands under this card's question, not even dimmed while the new one runs.
+  const current = result && result.request.rule === request.rule ? result : null
+  const response = current?.response
+  const shownRule = current?.request.rule
 
   const element = useCallback((discipline: Discipline, id: number) => manifest.elements[discipline]?.[id], [manifest])
   const items = useMemo((): Item[] => {
@@ -256,7 +258,7 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
   // A row is a (service, host) pair; the headline counts services.
   const embeddedServices = shownRule === 'embedded-in-rated'
     ? new Set((response!.rows as PassageRow[]).map(row => row.service.discipline + ':' + row.service.id)).size : null
-  const stale = pending || (result !== null && JSON.stringify(result.request) !== JSON.stringify(request))
+  const stale = pending || (current !== null && JSON.stringify(current.request) !== JSON.stringify(request))
   const r3Counts = shownRule === 'openings-use' ? {
     used: (response!.rows as OpeningRow[]).filter(row => row.used).length,
     unused: (response!.rows as OpeningRow[]).filter(row => !row.used).length,
@@ -332,6 +334,7 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
       {copy.footnote && <p className="demo-footnote">{copy.footnote}</p>}
     </section>
     <section className="demo-panel demo-result" aria-label="Result" aria-live="polite" aria-busy={stale}>
+      {stale && response && pending && <p className="demo-pending">Asking Pierce…</p>}
       {!services.length ? <p className="demo-muted">Pick at least one service discipline.</p>
         : error ? <p className="demo-error" role="alert">{error}</p>
           : !response ? <p className="demo-muted">Asking Pierce…</p> : <div data-stale={stale || undefined}>
@@ -360,7 +363,6 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
             <StepList steps={response.steps} provenance={provenance} compact />
             <details className="demo-details"><summary>Query</summary><QueryText sql={response.query.sql} /></details>
           </div>}
-      {stale && response && <p className="demo-pending">{pending ? 'Asking Pierce…' : ''}</p>}
     </section>
   </>
 
