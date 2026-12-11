@@ -148,9 +148,6 @@ export type QueryResponse = {
   /** Live only: whether the live pairs equal the recorded, verified ones. */
   livePairsEqualRecorded: boolean | null
   source: Source
-  /** Replay: when the direction bits were recorded (directions/manifest.json recordedAt). Requested by the frontend
-   *  (workstream D) for the source tag; absent until the backend serves it. */
-  recordedAt?: string
 }
 
 // --- rule cards ----------------------------------------------------------------------------------------------

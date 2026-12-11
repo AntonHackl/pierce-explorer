@@ -126,7 +126,9 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
     select(only[(index + 1) % only.length])
   }
 
-  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(response?.recordedAt) }
+  // QueryResponse.recordedAt (string | null) arrives with the backend's /sweep PR; read it without depending on it.
+  const recordedAt = (response as { recordedAt?: string | null } | undefined)?.recordedAt ?? undefined
+  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(recordedAt) }
 
   const scene = useMemo((): TabOutput['scene'] => {
     const layers: Record<Discipline, LayerStyle> = {
