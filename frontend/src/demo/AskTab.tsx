@@ -11,12 +11,14 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
+import type { LiveGate } from './liveState'
+import { useLiveGate } from './liveState'
 import type { Opening, OpeningRow, OpeningVerifier, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Source, Verifier } from './api'
 import { demoApi } from './api'
 import type { Rating, SkinGroup } from './tab'
 import { ratings, serviceDisciplines } from './tab'
 
-/** Replay serves the recorded, verified pair files and needs no GPU. Switch to live at integration (plan step 3). */
+/** Replay serves the recorded, verified pair files and needs no GPU. Live first warms the GPU up (POST /prepare). */
 const defaultSource: Source = 'replay'
 const debounceMs = 250
 const groupOptions: { id: SkinGroup; label: string }[] = [
@@ -85,18 +87,27 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
   const [services, setServices] = useState<Service[]>(serviceDisciplines)
   const [groups, setGroups] = useState<SkinGroup[] | null>(null)
   const [floorParam, setFloorParam] = useState<number | null>(null)
-  const replayOnly = data.building.forcedSource === 'replay'
   const [source, setSource] = useState<Source>(defaultSource)
+  // /state answers 'replay' when the backend serves recordings only, even if /building did not say so.
+  const [stateSaysReplay, setStateSaysReplay] = useState(false)
+  const replayOnly = data.building.forcedSource === 'replay' || stateSaysReplay
+  const liveWanted = source === 'live' && !replayOnly
+  const gate = useLiveGate(liveWanted)
+  useEffect(() => {
+    if (gate.state === 'replay') { setStateSaysReplay(true); setSource('replay') }
+  }, [gate.state])
+  const liveReady = !liveWanted || gate.state === 'ready'
   const [r3Filter, setR3Filter] = useState<R3Filter>('unused')
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
 
   const request = useMemo((): RuleRequest => ({
-    rule, minRating, services, source: replayOnly ? 'replay' : source,
+    rule, minRating, services, source: liveWanted ? 'live' : 'replay',
     ...(rule === 'through-rated-no-opening' && groups ? { groups } : {}),
     ...(floorParam !== null ? { floors: [floorParam] } : {}),
-  }), [rule, minRating, services, groups, source, floorParam, replayOnly])
-  const { result, error, pending } = useRuleRun(data, request, active && services.length > 0)
+  }), [rule, minRating, services, groups, liveWanted, floorParam])
+  // Live questions wait until the demo's joins are resident and the GPU is warm.
+  const { result, error, pending } = useRuleRun(data, request, active && services.length > 0 && liveReady)
   const response = result?.response
   const shownRule = result?.request.rule
 
@@ -204,6 +215,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
     title: ruleCopy[shownRule].title, source: response.source, provenance, steps: response.steps,
     backendMs: response.backendMs, query: response.query, verifier: verifierNode,
     livePairsEqualRecorded: response.source === 'live' ? response.livePairsEqualRecorded : undefined,
+    warmup: response.warmup,
   } : null
 
   const copy = ruleCopy[rule]
@@ -280,10 +292,11 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
           <div className="demo-segmented" role="group" aria-label="Pierce runs">
             <button type="button" aria-pressed={source === 'replay'} onClick={() => setSource('replay')}
               title="Serves the recorded, verified pair files of each join. No GPU.">Recorded pairs</button>
-            <button type="button" aria-pressed={source === 'live' && !replayOnly} onClick={() => setSource('live')} disabled={replayOnly}
-              title={replayOnly ? 'This backend answers from recordings only.' : 'Runs every join on the GPU now, timed (median of the warm passes).'}>Live on the GPU</button>
+            <button type="button" aria-pressed={liveWanted} onClick={() => setSource('live')} disabled={replayOnly}
+              title={replayOnly ? 'This backend answers from recordings only.' : 'Runs every join on the GPU now, timed (median of the warm passes). Loads the joins onto the GPU first.'}>Live on the GPU</button>
           </div>
         </div>
+        {liveWanted && !liveReady && <LiveNotice gate={gate} onReplay={() => setSource('replay')} />}
       </div>
       {copy.footnote && <p className="demo-footnote">{copy.footnote}</p>}
     </section>
@@ -330,6 +343,20 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
 function elementName(manifest: DemoData['manifest'], discipline: string, id: number) {
   const element = manifest.elements[discipline as Discipline]?.[id]
   return element ? kindOf(element) + ' ' + element.name : discipline + ' #' + id
+}
+
+/** Live mode before the GPU is ready: what the backend is doing, and the way back to recorded pairs. */
+function LiveNotice({ gate, onReplay }: { gate: LiveGate; onReplay: () => void }) {
+  const waited = gate.waitedS >= 1 ? ` · ${Math.round(gate.waitedS)} s` : ''
+  if (gate.state === 'error') return <div className="demo-live-notice" role="alert" data-state="error">
+    <p className="demo-error">Live mode is unavailable: {gate.error || 'the warm-up failed.'}</p>
+    <button type="button" className="demo-ghost demo-small" onClick={onReplay}>Use the recorded pairs</button>
+  </div>
+  return <div className="demo-live-notice" role="status" data-state={gate.state}>
+    <span className="demo-live-spinner" aria-hidden="true" />
+    <p>{gate.state === 'cold' ? 'Waiting for the GPU: another run holds it' : 'Warming up: loading the joins onto the GPU and running untimed passes'}
+      {waited}. The recorded pairs stay on screen until then.</p>
+  </div>
 }
 
 function VerifierLine({ verifier, rows, manifest, fire, onOpening }: {
