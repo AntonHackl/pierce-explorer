@@ -2,7 +2,12 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Provenance } from './SourceTag'
 import { SourceTag } from './SourceTag'
-import type { DemoMetrics, RuleStep, Source, SourceSelection, StepCell, Warmup } from './api'
+import type { DemoMetrics, RuleStep, Source, SourceSelection, Warmup } from './api'
+
+/** One join of a step: a rule step's fire cell, or a free query's discipline pair (sides in the stored cell's order). */
+export type ExplainCell = { a: string; b: string; metrics: DemoMetrics | null }
+/** A rule step, or a free query shown as one Pierce step. */
+export type ExplainStep = Omit<RuleStep, 'cells'> & { cells?: ExplainCell[] }
 
 /** What a tab hands the Explain drawer for its latest result. */
 export type Explanation = {
@@ -10,8 +15,12 @@ export type Explanation = {
   source: Source
   /** The tag for Pierce's numbers in this result. */
   provenance: Provenance
-  steps: RuleStep[]
+  steps: ExplainStep[]
+  /** Extra lines under the plan, e.g. how the direction bits were obtained. */
+  notes?: string[]
   backendMs?: number
+  /** What backendMs covers; default: the backend's set operations. */
+  backendLabel?: string
   query?: { sql: string; plan?: string[] }
   verifier?: ReactNode
   livePairsEqualRecorded?: boolean
@@ -49,14 +58,14 @@ export function warmupText(warmup: Warmup) {
     : `Full warm-up: ${passes} of every join (${duration(warmup.ms)}), because ${idle}${settled}.`
 }
 
-export function pierceMs(steps: RuleStep[]) {
+export function pierceMs(steps: ExplainStep[]) {
   const timed = steps.filter(step => step.kind === 'pierce')
   return timed.length && timed.every(step => typeof step.ms === 'number')
     ? timed.reduce((sum, step) => sum + (step.ms ?? 0), 0) : null
 }
 
 const pairText = (pair: [number, number] | null | undefined) => pair ? count(pair[0]) + ' · ' + count(pair[1]) : '—'
-const isTimed = (cell: StepCell) => cell.metrics?.queryMs != null
+const isTimed = (cell: ExplainCell) => cell.metrics?.queryMs != null
 
 export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false)
@@ -77,7 +86,7 @@ export function QueryText({ sql }: { sql: string }) {
 
 /** The step list: each step with its own count, time and source tag. A join's time stands next to the objects it
  *  selected and the edges that traced a ray, never as a speed-up proportional to the selection. */
-export function StepList({ steps, provenance, compact = false }: { steps: RuleStep[]; provenance: Provenance; compact?: boolean }) {
+export function StepList({ steps, provenance, compact = false }: { steps: ExplainStep[]; provenance: Provenance; compact?: boolean }) {
   const total = pierceMs(steps)
   return <ol className="demo-steps" data-compact={compact || undefined}>
     {steps.map((step, index) => <li key={index} data-kind={step.kind}>
@@ -113,7 +122,7 @@ export function StepList({ steps, provenance, compact = false }: { steps: RuleSt
 }
 
 /** Share of native time per Pierce step, one thin bar each (live runs only). */
-function StepBars({ steps }: { steps: RuleStep[] }) {
+function StepBars({ steps }: { steps: ExplainStep[] }) {
   const timed = steps.flatMap((step, index) => step.kind === 'pierce' && typeof step.ms === 'number' ? [{ index, step, value: step.ms }] : [])
   const longest = Math.max(...timed.map(item => item.value), 0)
   if (!timed.length || !longest) return null
@@ -142,7 +151,7 @@ function PhaseBars({ phases, longest, label }: { phases: NonNullable<DemoMetrics
 }
 
 /** Everything the worker reported for one live join. */
-function JoinDetail({ cell, step, longest, provenance }: { cell: StepCell; step: number; longest: number; provenance: Provenance }) {
+function JoinDetail({ cell, step, longest, provenance }: { cell: ExplainCell; step: number; longest: number; provenance: Provenance }) {
   const m = cell.metrics!
   const label = `${cell.a} × ${cell.b}`
   const sides = (pair: [number, number] | null | undefined, picked?: [SourceSelection, SourceSelection] | null) => pair
@@ -157,6 +166,7 @@ function JoinDetail({ cell, step, longest, provenance }: { cell: StepCell; step:
       {m.program ? ` Program: ${m.program}.` : ''}
     </p>
     {m.phasesMs && <PhaseBars phases={m.phasesMs} longest={longest} label={label} />}
+    {m.rawHitsByDirection && <p className="demo-step-note">Raw hits by direction, from the two untimed single-direction runs: {cell.a}’s edges {count(m.rawHitsByDirection[0])}, {cell.b}’s edges {count(m.rawHitsByDirection[1])}.</p>}
     {m.traceDirectionsMs && <p className="demo-step-note">Trace: {cell.a} against {cell.b} {ms(m.traceDirectionsMs[0])}, {cell.b} against {cell.a} {ms(m.traceDirectionsMs[1])}.</p>}
     {m.runsMs && m.runsMs.length > 1 && <p className="demo-step-note">Timed passes: {m.runsMs.map(ms).join(', ')} (median shown).</p>}
     <dl className="demo-facts">
@@ -189,6 +199,7 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
       <p className="demo-muted">{explanation.title}. Each step is either a join Pierce runs on the GPU or a set
         operation the backend runs on the pairs Pierce returned.</p>
       <StepList steps={steps} provenance={provenance} />
+      {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
     </section>
     {source === 'live' && <section>
       <h3>Time per join</h3>
@@ -205,8 +216,8 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
       {cells.map(({ cell, step }) => <JoinDetail key={step + cell.a + cell.b} cell={cell} step={step} longest={longestPhase} provenance={provenance} />)}
     </section>}
     {backendMs !== undefined && <section>
-      <h3>Backend overhead</h3>
-      <p>Set operations in Python: <strong>{ms(backendMs)}</strong> <SourceTag source={{ kind: 'backend' }} /></p>
+      <h3>{explanation.backendLabel ? 'Server time' : 'Backend overhead'}</h3>
+      <p>{explanation.backendLabel ?? 'Set operations in Python'}: <strong>{ms(backendMs)}</strong> <SourceTag source={{ kind: 'backend' }} /></p>
     </section>}
     {residents.length > 0 && <section>
       <h3>GPU memory</h3>

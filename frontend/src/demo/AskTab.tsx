@@ -11,15 +11,13 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
-import type { LiveGate } from './liveState'
-import { useLiveGate } from './liveState'
-import type { Opening, OpeningRow, OpeningVerifier, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Source, Verifier } from './api'
+import type { SourceChoice } from './LiveControls'
+import { SourceToggle } from './LiveControls'
+import type { Opening, OpeningRow, OpeningVerifier, PassageRow, RuleId, RuleRequest, RuleResponse, Service, Verifier } from './api'
 import { demoApi } from './api'
 import type { Rating, SkinGroup } from './tab'
 import { ratings, serviceDisciplines } from './tab'
 
-/** Replay serves the recorded, verified pair files and needs no GPU. Live first warms the GPU up (POST /prepare). */
-const defaultSource: Source = 'replay'
 const debounceMs = 250
 const groupOptions: { id: SkinGroup; label: string }[] = [
   { id: 'wall', label: 'Walls' }, { id: 'slab', label: 'Slabs' }, { id: 'board/cladding', label: 'Boards' },
@@ -78,8 +76,14 @@ function useRuleRun(data: DemoData, request: RuleRequest, active: boolean) {
   return { result, error, pending: pending && !error }
 }
 
-export function useAsk(data: DemoData, active: boolean, floor: number | null, setFloor: (floor: number | null) => void,
-  openDrawer: (kind: DrawerKind) => void): TabOutput {
+/** "6 joins": every cell of every Pierce step is one join. */
+function joinCount(steps: RuleResponse['steps']) {
+  const joins = steps.filter(item => item.kind === 'pierce').reduce((sum, item) => sum + Math.max(item.cells?.length ?? 1, 1), 0)
+  return joins + (joins === 1 ? ' join' : ' joins')
+}
+
+export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floor: number | null,
+  setFloor: (floor: number | null) => void, openDrawer: (kind: DrawerKind) => void): TabOutput {
   const { manifest, fire } = data
   const floors = manifest.floors
   const [rule, setRule] = useState<RuleId>('through-rated-no-opening')
@@ -87,27 +91,17 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
   const [services, setServices] = useState<Service[]>(serviceDisciplines)
   const [groups, setGroups] = useState<SkinGroup[] | null>(null)
   const [floorParam, setFloorParam] = useState<number | null>(null)
-  const [source, setSource] = useState<Source>(defaultSource)
-  // /state answers 'replay' when the backend serves recordings only, even if /building did not say so.
-  const [stateSaysReplay, setStateSaysReplay] = useState(false)
-  const replayOnly = data.building.forcedSource === 'replay' || stateSaysReplay
-  const liveWanted = source === 'live' && !replayOnly
-  const gate = useLiveGate(liveWanted)
-  useEffect(() => {
-    if (gate.state === 'replay') { setStateSaysReplay(true); setSource('replay') }
-  }, [gate.state])
-  const liveReady = !liveWanted || gate.state === 'ready'
   const [r3Filter, setR3Filter] = useState<R3Filter>('unused')
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
 
   const request = useMemo((): RuleRequest => ({
-    rule, minRating, services, source: liveWanted ? 'live' : 'replay',
+    rule, minRating, services, source: live.source,
     ...(rule === 'through-rated-no-opening' && groups ? { groups } : {}),
     ...(floorParam !== null ? { floors: [floorParam] } : {}),
-  }), [rule, minRating, services, groups, liveWanted, floorParam])
+  }), [rule, minRating, services, groups, live.source, floorParam])
   // Live questions wait until the demo's joins are resident and the GPU is warm.
-  const { result, error, pending } = useRuleRun(data, request, active && services.length > 0 && liveReady)
+  const { result, error, pending } = useRuleRun(data, request, active && services.length > 0 && live.ready)
   const response = result?.response
   const shownRule = result?.request.rule
 
@@ -158,7 +152,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
     select(shown[index < 0 ? delta > 0 ? 0 : shown.length - 1 : (index + delta + shown.length) % shown.length])
   }, [shown, selectedKey, select])
 
-  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(fire.preparedAt) }
+  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(response?.recordedAt ?? fire.preparedAt) }
 
   const scene = useMemo((): TabOutput['scene'] => {
     const highlights: Highlight[] = []
@@ -287,16 +281,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
               aria-pressed={Boolean(groups?.includes(option.id))} onClick={() => toggleGroup(option.id)}>{option.label}</button>)}
           </div>
         </div>}
-        <div className="demo-param">
-          <span className="demo-param-label">Pierce runs</span>
-          <div className="demo-segmented" role="group" aria-label="Pierce runs">
-            <button type="button" aria-pressed={source === 'replay'} onClick={() => setSource('replay')}
-              title="Serves the recorded, verified pair files of each join. No GPU.">Recorded pairs</button>
-            <button type="button" aria-pressed={liveWanted} onClick={() => setSource('live')} disabled={replayOnly}
-              title={replayOnly ? 'This backend answers from recordings only.' : 'Runs every join on the GPU now, timed (median of the warm passes). Loads the joins onto the GPU first.'}>Live on the GPU</button>
-          </div>
-        </div>
-        {liveWanted && !liveReady && <LiveNotice gate={gate} onReplay={() => setSource('replay')} />}
+        <SourceToggle choice={live} liveTitle="Runs every join on the GPU now, timed (median of the warm passes)." />
       </div>
       {copy.footnote && <p className="demo-footnote">{copy.footnote}</p>}
     </section>
@@ -313,7 +298,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
               <SourceTag source={provenance} />
             </div>
             <p className="demo-result-time">
-              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {response.steps.filter(item => item.kind === 'pierce').length} joins
+              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {joinCount(response.steps)}
                 {' · '}backend: {ms(response.backendMs)}</>
                 : <>Recorded pairs: no timing. Choose “Live on the GPU” to time the joins.</>}
             </p>
@@ -343,20 +328,6 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
 function elementName(manifest: DemoData['manifest'], discipline: string, id: number) {
   const element = manifest.elements[discipline as Discipline]?.[id]
   return element ? kindOf(element) + ' ' + element.name : discipline + ' #' + id
-}
-
-/** Live mode before the GPU is ready: what the backend is doing, and the way back to recorded pairs. */
-function LiveNotice({ gate, onReplay }: { gate: LiveGate; onReplay: () => void }) {
-  const waited = gate.waitedS >= 1 ? ` · ${Math.round(gate.waitedS)} s` : ''
-  if (gate.state === 'error') return <div className="demo-live-notice" role="alert" data-state="error">
-    <p className="demo-error">Live mode is unavailable: {gate.error || 'the warm-up failed.'}</p>
-    <button type="button" className="demo-ghost demo-small" onClick={onReplay}>Use the recorded pairs</button>
-  </div>
-  return <div className="demo-live-notice" role="status" data-state={gate.state}>
-    <span className="demo-live-spinner" aria-hidden="true" />
-    <p>{gate.state === 'cold' ? 'Waiting for the GPU: another run holds it' : 'Warming up: loading the joins onto the GPU and running untimed passes'}
-      {waited}. The recorded pairs stay on screen until then.</p>
-  </div>
 }
 
 function VerifierLine({ verifier, rows, manifest, fire, onOpening }: {
