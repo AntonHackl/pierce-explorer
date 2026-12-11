@@ -7,6 +7,7 @@ import { megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
 import { useInside } from './InsideTab'
+import { useWhatIf } from './WhatIfTab'
 import { useSourceChoice } from './LiveControls'
 import type { Download } from './client'
 import { describeError, getWithProgress } from './client'
@@ -14,7 +15,6 @@ import { DemoScene } from './DemoScene'
 import { ExplainPanel } from './Explain'
 import { RequestQueue, useQueueState } from './requestQueue'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
-import { contextLayers, emptyScene } from './tab'
 import type { BuildingSummary, DemoManifest, FireManifest } from './api'
 import { demoApi } from './api'
 import './demo.css'
@@ -102,15 +102,6 @@ function LoaderOnly({ steps }: { steps: LoadStep[] }) {
   </div>
 }
 
-function usePlaceholder(title: string, text: string): TabOutput {
-  return {
-    scene: { ...emptyScene, layers: contextLayers },
-    hud: <section className="demo-panel"><p className="demo-eyebrow">{title}</p><p className="demo-muted">{text}</p></section>,
-    results: null, resultsTitle: '', explanation: null,
-    onPick: () => {}, onBackground: () => {}, step: () => {},
-  }
-}
-
 function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Scenario; dataSteps: LoadStep[] }) {
   const [drawer, setDrawer] = useState<DrawerKind | null>(null)
   const [floor, setFloor] = useState<number | null>(null)
@@ -121,7 +112,7 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
   // Every tab keeps its state while another is shown.
   const live = useSourceChoice(data)
   const ask = useAsk(data, live, scenario === 'ask', floor, setFloor, openDrawer)
-  const whatIf = usePlaceholder('What if', 'Move a discipline and watch the crossings change. This tab is being built.')
+  const whatIf = useWhatIf(data, live, scenario === 'what-if', floor, openDrawer)
   const inside = useInside(data, live, scenario === 'inside', floor, openDrawer)
   const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
   const onBuilding = buildingTabs.includes(scenario)
