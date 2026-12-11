@@ -202,8 +202,13 @@ launcher allocation, so the component table should not be summed.
 
 ## Sixty5 IFC pilot
 
-The [Sixty5 discipline files](https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5)
-are attributed to Stam + De Koning under CC BY 4.0. Save the structural,
+The Sixty5 discipline files (Bouwveld S1, Strijp-S, Eindhoven) are design models
+© their original authors (Diederendirrix, Adviesbureau Tielemans, Homij), provided
+by Stam + De Koning via the buildingSMART
+[Community Sample Test Files](https://github.com/buildingsmart-community/Community-Sample-Test-Files)
+(SDK - S1) under CC BY 4.0. Download them from
+[IFC-Bench](https://huggingface.co/datasets/sylvainHellin/ifc-bench/tree/main/projects/sixty5)
+and save the structural,
 architectural, ventilation, plumbing and electrical files locally as `str.ifc`,
 `arc.ifc`, `ventilation.ifc`, `plumbing.ifc` and `electrical.ifc`. The kitchen
 and facade files are not used: they are almost entirely proxies and open shells.
