@@ -5,7 +5,11 @@ Called by backend/ifc_baselines.py; never imported by the FastAPI process.
 
 Both come from one source tree with backend/baseline_counters.patch applied. The patch only changes TOUCH:
 it adds exact work counters and per-phase timers and leaves its algorithm unchanged. The build lives apart
-from the scale experiment's, which keeps the unpatched baselines.
+from the scale experiment's, which keeps the unpatched baselines, in this checkout's own folder under
+scale_wsl.CHECKOUT_BUILDS. The staged inputs are shared between checkouts.
+
+Every command except `hardware` holds scale_wsl's benchmark lock while it runs, and builds use at most
+scale_wsl.BUILD_JOBS compilers, so checkouts queue instead of sharing the CPU or the VM's memory.
 """
 import hashlib
 import json
@@ -17,9 +21,11 @@ import statistics
 import subprocess
 import sys
 
+from scale_wsl import BUILD_JOBS, CHECKOUT_BUILDS, bench_lock
+
 HOME = Path(os.environ.get("PIERCE_IFC_WSL_HOME", str(Path.home() / "pierce-ifc")))
-SOURCE = HOME / "face-src"
-BUILD = HOME / "face-build"
+SOURCE = CHECKOUT_BUILDS / "ifc-face-src"
+BUILD = CHECKOUT_BUILDS / "ifc-face-build"
 STAMP = BUILD / "source.sha256"
 TIMEOUT_S = 900
 
@@ -57,7 +63,7 @@ def build(face_source, patch):
     cmake_lists.write_text(cmake_lists.read_text().replace(
         "cmake_policy(SET CMP0167 NEW)", "if(POLICY CMP0167)\n    cmake_policy(SET CMP0167 NEW)\nendif()"))
     subprocess.run(["cmake", "-S", SOURCE, "-B", BUILD, "-DCMAKE_BUILD_TYPE=Release"], check=True, capture_output=True)
-    result = subprocess.run(["cmake", "--build", BUILD, "-j", "16"], capture_output=True, text=True)
+    result = subprocess.run(["cmake", "--build", BUILD, "-j", BUILD_JOBS], capture_output=True, text=True)
     if result.returncode:
         raise SystemExit("Face/TOUCH build failed: " + (result.stdout + result.stderr)[-1500:])
     STAMP.write_text(stamp)
@@ -138,16 +144,17 @@ def hardware():
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
-    if command == "build":
-        output = build(*args)
-    elif command == "stage":
-        output = stage(*args)
-    elif command == "touch":
-        output = run_touch(args[0], args[1], args[2], int(args[3]), args[4])
-    elif command == "face":
-        output = run_face(args[0], args[1], args[2], int(args[3]), args[4])
-    elif command == "hardware":
+    commands = {
+        "build": lambda: build(*args),
+        "stage": lambda: stage(*args),
+        "touch": lambda: run_touch(args[0], args[1], args[2], int(args[3]), args[4]),
+        "face": lambda: run_face(args[0], args[1], args[2], int(args[3]), args[4]),
+    }
+    if command == "hardware":
         output = hardware()
+    elif command in commands:
+        with bench_lock(f"ifc_baselines {command}"):
+            output = commands[command]()
     else:
         raise SystemExit(f"unknown command {command}")
     print(json.dumps(output))
