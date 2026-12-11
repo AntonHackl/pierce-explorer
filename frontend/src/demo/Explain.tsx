@@ -210,6 +210,7 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
     {source === 'live' && <section>
       <h3>Time per join</h3>
       <StepBars steps={steps} />
+      {steps.some(step => step.kind === 'pierce' && typeof step.ms === 'number') && <SourceTag source={provenance} />}
       {warmup && <p className="demo-muted">{warmupText(warmup)}</p>}
       {explanation.livePairsEqualRecorded !== undefined && <p className="demo-muted">
         {explanation.livePairsEqualRecorded ? 'The live pairs equal the recorded, verified pairs.' : 'The live pairs differ from the recorded pairs.'}
@@ -228,7 +229,8 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
     {residents.length > 0 && <section>
       <h3>GPU memory</h3>
       <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents))}</strong> <SourceTag source={provenance} /></p>
-      {device && <p className="demo-muted">Device: {gib(device.freeBytes)} free of {gib(device.totalBytes)}, {mib(device.reservedBytes)} reserved.</p>}
+      {device && <p className="demo-muted">Device: {gib(device.freeBytes)} free of {gib(device.totalBytes)}, {mib(device.reservedBytes)} reserved.{' '}
+        <SourceTag source={provenance} /></p>}
     </section>}
     {verifier && <section><h3>Independent check</h3>{verifier}</section>}
     {query && <section><QueryText sql={query.sql} /></section>}

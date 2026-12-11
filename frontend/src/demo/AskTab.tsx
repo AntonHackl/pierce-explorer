@@ -348,8 +348,8 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
             </div>
             {isEmbedded(response) && <EmbeddedNotes response={response} />}
             <p className="demo-result-time">
-              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {joinCount(response.steps)}
-                {' · '}backend: {ms(response.backendMs)}</>
+              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {joinCount(response.steps)} <SourceTag source={provenance} />
+                {' · '}backend: {ms(response.backendMs)} <SourceTag source={{ kind: 'backend' }} /></>
                 : <>Recorded pairs: no timing. Choose “Live on the GPU” to time the joins.</>}
             </p>
             {verifierNode}

@@ -247,10 +247,8 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
             {' '}(median of {sweepResponse.runsMs.length} runs){sweepIndex >= 0 ? <> · {ms(sweepResponse.queryMs[sweepIndex] ?? 0)} for this offset within the sweep</> : ''}
             {/* The count above is the baselines' session; the sweep keeps its own source. */}
             {recordedHere && <>{' '}<SourceTag source={sweepSource} /></>}</p>
-          <SweepChart response={sweepResponse} index={sweepIndex} onIndex={next => { switchMode('sweep'); setIndex(next) }} moved={labels[preset.b]}
+          <SweepChart source={sweepSource} response={sweepResponse} index={sweepIndex} onIndex={next => { switchMode('sweep'); setIndex(next) }} moved={labels[preset.b]}
             recorded={recorded?.map(item => [item.offset, item.pairs] as [number, number]) ?? []} recordedIndex={comparing ? index : -1} />
-          <p className="demo-muted">The per-offset time covers clearing the table, the traces and the count. It is not a
-            query’s time: a single query also estimates, allocates its table and downloads its pairs.</p>
           <div className="demo-actions">
             <button type="button" className="demo-button" onClick={() => openDrawer('results')}>Show the pairs</button>
             <button type="button" className="demo-ghost" onClick={() => openDrawer('explain')}>Explain</button>
@@ -289,8 +287,8 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
 }
 
 /** Pairs per offset: one series, one axis, a crosshair that snaps to the offsets, and a table view. */
-function SweepChart({ response, index, onIndex, moved: movedName, recorded, recordedIndex }: {
-  response: SweepResponse; index: number; onIndex: (index: number) => void; moved: string
+function SweepChart({ response, index, onIndex, moved: movedName, recorded, recordedIndex, source }: {
+  response: SweepResponse; index: number; onIndex: (index: number) => void; moved: string; source: Provenance
   /** [offset, pairs] where the baselines were timed; drawn as rings, the current one filled. */
   recorded: [number, number][]; recordedIndex: number
 }) {
@@ -320,7 +318,7 @@ function SweepChart({ response, index, onIndex, moved: movedName, recorded, reco
         <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} className="demo-grid" />
         <text x={left - 6} y={y(tick) + 3.5} textAnchor="end" className="demo-axis">{tick >= 10000 ? (tick / 1000).toFixed(0) + 'K' : count(tick)}</text>
       </g>)}
-      {xTicks.map(tick => <text key={tick} x={x(tick)} y={height - 6} textAnchor="middle" className="demo-axis">{tick === 0 ? '0' : metres(tick)}</text>)}
+      {xTicks.map(tick => <text key={tick} x={x(tick)} y={height - 6} textAnchor={tick === xTicks[0] ? 'start' : tick === xTicks[xTicks.length - 1] ? 'end' : 'middle'} className="demo-axis">{tick === 0 ? '0' : metres(tick)}</text>)}
       <line x1={x(0)} x2={x(0)} y1={top} y2={height - bottom} className="demo-reference" />
       <text x={x(0) + 4} y={top + 9} className="demo-axis">as modelled</text>
       <path d={path} fill="none" stroke={lineColor} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
@@ -332,15 +330,20 @@ function SweepChart({ response, index, onIndex, moved: movedName, recorded, reco
       {hover !== null && hover !== index && <circle cx={x(offsets[hover])} cy={y(counts[hover])} r={4} fill={lineColor} className="demo-dot" />}
     </svg>
     {shown !== null ? <p className="demo-sweep-readout" aria-live="polite">{metres(offsets[shown])}: <strong>{count(counts[shown])}</strong> pairs
-      · {ms(response.queryMs[shown])} per offset in the sweep{response.attempts[shown] > 1 ? ` · ${response.attempts[shown]} attempts` : ''}</p>
+      · {ms(response.queryMs[shown])} per offset in the sweep{response.attempts[shown] > 1 ? ` · ${response.attempts[shown]} attempts` : ''}{' '}
+      <SourceTag source={source} /></p>
       : <p className="demo-sweep-readout">Rings: the offsets where TOUCH and Face were timed.</p>}
+    {/* The caveat travels with the per-offset time: shown whenever that time is. */}
+    {shown !== null && <p className="demo-muted">The per-offset time covers clearing the table, the traces and the count. It is
+      not a query’s time: a single query also estimates, allocates its table and downloads its pairs.</p>}
     <details className="demo-details"><summary>Table</summary>
       <table className="demo-cells">
-        <thead><tr><th>Offset</th><th>Pairs</th><th>Per offset</th><th>Attempts</th></tr></thead>
+        <thead><tr><th>Offset</th><th>Pairs</th><th title="Per offset in the sweep: clearing the table, the traces and the count; not a query’s time">Per offset in the sweep</th><th>Attempts</th></tr></thead>
         <tbody>{offsets.map((offset, i) => <tr key={i} data-current={i === index || undefined}>
           <td>{metres(offset)}</td><td>{count(counts[i])}</td><td>{ms(response.queryMs[i])}</td><td>{response.attempts[i]}</td>
         </tr>)}</tbody>
       </table>
+      <SourceTag source={source} />
     </details>
   </figure>
 }

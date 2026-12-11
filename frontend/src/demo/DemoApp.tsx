@@ -8,6 +8,7 @@ import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
 import { useInside } from './InsideTab'
 import { useWhatIf } from './WhatIfTab'
+import { PaperScaleTab } from './PaperScaleTab'
 import { useSourceChoice } from './LiveControls'
 import type { Download } from './client'
 import { describeError, getWithProgress } from './client'
@@ -141,6 +142,8 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
     {tab ? <>
       <div className="demo-hud-column">{tab.hud}</div>
       <FloorRail floors={data.manifest.floors} floor={floor} onFloor={setFloor} />
+      {/* Ask shows the credit in its building panel; the other building tabs show the same building, so they carry it here. */}
+      {scenario !== 'ask' && <p className="demo-scene-credit">{data.building.attribution}</p>}
       {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : 'Explain'} onClose={() => setDrawer(null)}
         tabs={<div className="demo-segmented" role="group" aria-label="Drawer">
           <button type="button" aria-pressed={drawer === 'results'} onClick={() => setDrawer('results')}>{tab.resultsTitle || 'Results'}</button>
@@ -151,8 +154,7 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
       <div className="demo-corner">
         <button type="button" className="demo-ghost" onClick={() => setReset(value => value + 1)} title="Fit the building (F)">Fit view</button>
       </div>
-    </> : <section className="demo-panel demo-wide"><p className="demo-eyebrow">At paper scale</p>
-      <p className="demo-muted">The paper’s nuclei × vessel race, recorded in one session. This tab is being built.</p></section>}
+    </> : <PaperScaleTab data={data} live={live} />}
     {status && <p className="demo-status" role="status">{status}</p>}
   </div>
 }
