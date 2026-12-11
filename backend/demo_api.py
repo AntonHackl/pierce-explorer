@@ -23,7 +23,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import demo_query, demo_rules as rules, demo_sweeps
-from .demo_directions import flags_for, load_flags
+from .demo_directions import flags_for, load_flags, recording as direction_recording
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
 from .ifc_api import WarmJob
@@ -430,8 +430,12 @@ def query(body: QueryRequest, request: Request):
         directions = directions.get(job[0]) if isinstance(directions, dict) else None
         metrics = {**_metrics(result, runner, directions=directions, sizing=sizing), "warmup": warmup,
                    "directionRuns": "two extra untimed runs, one per direction"}
+        recorded_at = None
     else:
         pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
+        # The direction runs reproduced the verified pairs exactly, so their date stands for the replayed answer.
+        directions = direction_recording(directory) if flags is not None else None
+        recorded_at = directions["recordedAt"] if directions else None
     masked_by = None if not options else demo_query.WORKER if source == "live" else demo_query.BACKEND
     answer = demo_query.answer(manifest, a, b, pairs, flags, floors, masked_by=masked_by, active_edges=active_edges,
                                move=move)
@@ -441,7 +445,7 @@ def query(body: QueryRequest, request: Request):
     return {"bundleId": bundle_id, "pairs": answer["pairs"], "counts": answer["counts"],
             "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
             "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]}, "move": move,
-            "livePairsEqualRecorded": same, "source": source}
+            "livePairsEqualRecorded": same, "recordedAt": recorded_at, "source": source}
 
 
 @router.post("/pair-hits")
@@ -677,4 +681,6 @@ def rule(body: RuleRequest, request: Request):
                         **rules.verifier_r3(read(check), fire["datasets"]["openings"]["elements"], result["rows"],
                                             services=body.services)}
     return {**result, "verifier": verifier, "bundleId": bundle_id, "source": source, "livePairsEqualRecorded": same,
-            "backendMs": backend_ms, "warmup": warmup}
+            "backendMs": backend_ms, "warmup": warmup,
+            # Replay: the fire joins were run and verified by Pierce when the fire datasets were prepared.
+            "recordedAt": None if source == "live" else fire.get("preparedAt")}

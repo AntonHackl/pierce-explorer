@@ -156,6 +156,9 @@ export type QueryResponse = {
   move: Move | null
   /** Live only: whether the live pairs equal the recorded, verified ones (null for a move: nothing recorded). */
   livePairsEqualRecorded: boolean | null
+  /** Replay: when Pierce recorded the pairs and direction bits (the direction runs, which reproduced the verified
+   *  pairs exactly); null live or without a direction recording. */
+  recordedAt: string | null
   source: Source
 }
 
@@ -278,6 +281,8 @@ export type RuleResponse<Row = PassageRow | OpeningRow> = {
   verifier: (Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier : Verifier | OpeningVerifier) | null
   source: Source; livePairsEqualRecorded: boolean; backendMs: number
   warmup: Warmup | null
+  /** Replay: when Pierce ran and verified the fire joins (the fire datasets' preparation); null live. */
+  recordedAt: string | null
 }
 
 // --- planned (not served yet) --------------------------------------------------------------------------------

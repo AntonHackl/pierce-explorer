@@ -48,6 +48,7 @@ def write_bundle(root):
         cells.append({"a": a, "b": b, "pairCount": len(pairs), "file": name})
     (directory / "fire" / "skins-0.bin").write_bytes(b"mesh")
     fire = {**FIRE, "ratings": {"structure": {"0": 120}, "architecture": {"5": 30}}, "cells": cells,
+            "preparedAt": "2026-12-11T10:00:00+00:00",
             "skinRule": {"face": 0.005, "cos": 0.9}, "chunks": [{"file": "skins-0.bin", "discipline": "skins"}]}
     (directory / "fire" / "manifest.json").write_text(json.dumps(fire))
     (directory / "fire-check.json").write_text(json.dumps({"rows": [
@@ -83,7 +84,7 @@ class DemoApiTests(unittest.TestCase):
                              [("plumbing", 1), ("ventilation", 8)])
             self.assertEqual(r1["verifier"]["matched"], 1)
             self.assertEqual(r1["verifier"]["onlyPierce"], [["ventilation", 8, "architecture", 5]])
-            self.assertEqual(r1["source"], "replay")
+            self.assertEqual((r1["source"], r1["recordedAt"]), ("replay", "2026-12-11T10:00:00+00:00"))
             self.assertIsNone(r1["steps"][0]["ms"])
             r3 = client.post("/api/demo/rule", json={"rule": "openings-use", "services": ["plumbing"]}).json()
             self.assertEqual([(r["opening"], r["used"]) for r in r3["rows"]], [(0, True), (1, False)])
@@ -156,6 +157,12 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual(body["pairs"], [[0, 1, 2], [0, 6, 3]])
             self.assertEqual(body["counts"], {"total": 2, "fromAOnly": 0, "fromBOnly": 1, "both": 1})
             self.assertEqual((body["source"], body["cell"]["swapped"]), ("replay", False))
+            self.assertIsNone(body["recordedAt"])  # no direction recording manifest in this bundle
+            (Path(root) / "runs" / BUNDLE / "directions" / "manifest.json").write_text(
+                json.dumps({"recordedAt": "2026-12-11T14:58:57+00:00"}))
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"},
+                                                        "b": {"discipline": "ventilation"}}).json()
+            self.assertEqual(body["recordedAt"], "2026-12-11T14:58:57+00:00")
             # The other order: sides and direction bits swap.
             body = client.post("/api/demo/query", json={"a": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]},
                                                         "b": {"discipline": "structure"}}).json()
