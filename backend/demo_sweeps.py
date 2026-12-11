@@ -1,7 +1,9 @@
 """Recorded sweeps of the What-if presets, so a replay backend can answer POST /api/demo/sweep for them.
 
 `python -m backend.demo_sweeps` starts the backend in this process, warms the demo up and asks the live route
-for each preset (the E3 presets: the moved discipline, its axis, 41 offsets from -1 to +1 m). It stores each
+for each preset (the E3 presets: the moved discipline, its axis, 41 offsets from -1 to +1 m) twice: the first
+sweep only teaches the backend the counts along the range, so the recorded second one is sized from them
+(`sizing.source` "nearest-offset", as any sweep after the first) instead of regrowing its table. It stores each
 answer as `<bundle>/sweeps/<stored a>-<stored b>-<moved stored side>-<axis>.json` with the date, the GPU and the
 Pierce commit. Replay serves an answer only for exactly the recorded request (same cell, moved side, axis,
 range and steps, no masks) and labels it with its recording date. Runs the GPU: only when asked.
@@ -73,6 +75,7 @@ def record(force=False):
         for a, b, moved, axis in PRESETS:
             request = {"bundleId": bundle_id, "a": {"discipline": a}, "b": {"discipline": b}, "moved": moved,
                        "axis": axis, "from": START, "to": STOP, "steps": STEPS}
+            client.post("/api/demo/sweep", json={**request, "source": "live"})  # sizing only, not recorded
             response = client.post("/api/demo/sweep", json={**request, "source": "live"})
             if response.status_code != 200:
                 raise SystemExit(f"{a} x {b}: {response.status_code} {response.text}")
