@@ -238,6 +238,18 @@ def _all_jobs(bundle_id, directory, manifest, fire):
             + [_job(bundle_id, directory, manifest, cell, fire) for cell in fire["cells"]])
 
 
+def _masks_warmer(bundle_id, directory, manifest, fire):
+    """A masked job for warm-ups: the extended program with both source selections, a sparse list (skins of slabs
+    rated 120 min) and a dense mask (ventilation without its fire dampers). Their first use in a worker process
+    costs once (measured 2026-12-11: about 0.2 s for the extended program, 0.29 s for the first edge list, then
+    6 ms), which belongs in the untimed warm-up, not in a timed pass."""
+    cell = next(c for c in fire["cells"] if (c["a"], c["b"]) == ("skins", "ventilation"))
+    masks = rules.join_masks(fire, "through-rated-no-opening", min_rating=120, groups={"slab"},
+                             services=("ventilation",),
+                             service_counts={"ventilation": len(manifest["elements"]["ventilation"])})
+    return _job(bundle_id, directory, manifest, cell, fire, demo_query.worker_masks(*masks[("skins", "ventilation")]))
+
+
 class DemoWarmJob(WarmJob):
     """Loads every cell of the demo bundle and its fire cells, after unloading other IFC bundles (the pilot's), and
     warms the GPU up. "ready" also requires that every cell is still resident: a reset elsewhere makes it cold."""
@@ -287,7 +299,7 @@ def prepare(request: Request):
     jobs = _all_jobs(bundle_id, directory, manifest, fire)
     if _warm_state(bundle_id, runner, jobs)["state"] == "cold":
         demo_warm.reset()
-    demo_warm.start(bundle_id, runner, jobs)
+    demo_warm.start(bundle_id, runner, jobs + [_masks_warmer(bundle_id, directory, manifest, fire)])
     return _warm_state(bundle_id, runner, jobs)
 
 
@@ -299,7 +311,7 @@ def query(body: QueryRequest, request: Request):
     import numpy as np
 
     started = time.perf_counter()
-    bundle_id, directory, manifest, _ = demo_bundle(body.bundleId)
+    bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
     if body.predicate != "overlap":
         raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
                            "not_available")
@@ -321,7 +333,8 @@ def query(body: QueryRequest, request: Request):
         runner = request.app.state.pierce_runner
         job = _job(bundle_id, directory, manifest, cell, options=options)
         everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
-        [result], warmup = _live(request, [job], warmup_jobs=everything)
+        warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]
+        [result], warmup = _live(request, [job], warmup_jobs=everything + warmers)
         # Two more runs, one per direction, untimed: they attribute each pair and never enter a timing.
         from_a, from_b = runner.ifc_directions([job])[job[0]]
         pairs = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
@@ -380,7 +393,8 @@ def rule(body: RuleRequest, request: Request):
         runner = request.app.state.pierce_runner
         jobs = [_job(bundle_id, directory, manifest, c, fire, demo_query.worker_masks(*masks[(c["a"], c["b"])]))
                 for c in cells]
-        results, warmup = _live(request, jobs)
+        warmers = [_masks_warmer(bundle_id, directory, manifest, fire)]
+        results, warmup = _live(request, jobs, warmup_jobs=jobs + warmers)
         joins = {}
         for cell, result in zip(cells, results):
             joins[(cell["a"], cell["b"])] = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)

@@ -274,8 +274,10 @@ class DemoApiTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(client.get("/api/demo/state").json()["state"], "ready")
-            # One bundle cell and the six fire cells, after unloading other bundles.
-            self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 7)
+            # One bundle cell, the six fire cells and the masked warm-up job, after unloading other bundles.
+            warmed = runner.time_ifc_matrix.call_args.args[0]
+            self.assertEqual(len(warmed), 8)
+            self.assertEqual((warmed[-1][0].split("-", 2)[2], sorted(warmed[-1][4])), ("skins-ventilation", ["maskA", "maskB"]))
             runner.unload_ifc_except.assert_called_once_with(BUNDLE)
             runner.resident = {}
             self.assertEqual(client.get("/api/demo/state").json()["state"], "cold")
