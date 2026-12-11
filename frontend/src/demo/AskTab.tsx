@@ -76,6 +76,12 @@ function useRuleRun(data: DemoData, request: RuleRequest, active: boolean) {
   return { result, error, pending: pending && !error }
 }
 
+/** "6 joins": every cell of every Pierce step is one join. */
+function joinCount(steps: RuleResponse['steps']) {
+  const joins = steps.filter(item => item.kind === 'pierce').reduce((sum, item) => sum + Math.max(item.cells?.length ?? 1, 1), 0)
+  return joins + (joins === 1 ? ' join' : ' joins')
+}
+
 export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floor: number | null,
   setFloor: (floor: number | null) => void, openDrawer: (kind: DrawerKind) => void): TabOutput {
   const { manifest, fire } = data
@@ -146,7 +152,7 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     select(shown[index < 0 ? delta > 0 ? 0 : shown.length - 1 : (index + delta + shown.length) % shown.length])
   }, [shown, selectedKey, select])
 
-  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(fire.preparedAt) }
+  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(response?.recordedAt ?? fire.preparedAt) }
 
   const scene = useMemo((): TabOutput['scene'] => {
     const highlights: Highlight[] = []
@@ -292,7 +298,7 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
               <SourceTag source={provenance} />
             </div>
             <p className="demo-result-time">
-              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {response.steps.filter(item => item.kind === 'pierce').length} joins
+              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {joinCount(response.steps)}
                 {' · '}backend: {ms(response.backendMs)}</>
                 : <>Recorded pairs: no timing. Choose “Live on the GPU” to time the joins.</>}
             </p>

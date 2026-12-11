@@ -19,6 +19,8 @@ export type Explanation = {
   /** Extra lines under the plan, e.g. how the direction bits were obtained. */
   notes?: string[]
   backendMs?: number
+  /** What backendMs covers; default: the backend's set operations. */
+  backendLabel?: string
   query?: { sql: string; plan?: string[] }
   verifier?: ReactNode
   livePairsEqualRecorded?: boolean
@@ -214,8 +216,8 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
       {cells.map(({ cell, step }) => <JoinDetail key={step + cell.a + cell.b} cell={cell} step={step} longest={longestPhase} provenance={provenance} />)}
     </section>}
     {backendMs !== undefined && <section>
-      <h3>Backend overhead</h3>
-      <p>Set operations in Python: <strong>{ms(backendMs)}</strong> <SourceTag source={{ kind: 'backend' }} /></p>
+      <h3>{explanation.backendLabel ? 'Server time' : 'Backend overhead'}</h3>
+      <p>{explanation.backendLabel ?? 'Set operations in Python'}: <strong>{ms(backendMs)}</strong> <SourceTag source={{ kind: 'backend' }} /></p>
     </section>}
     {residents.length > 0 && <section>
       <h3>GPU memory</h3>

@@ -145,9 +145,7 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
     select(only[(index + 1) % only.length])
   }
 
-  // QueryResponse.recordedAt (string | null) arrives with the backend's /sweep PR; read it without depending on it.
-  const recordedAt = (response as { recordedAt?: string | null } | undefined)?.recordedAt ?? undefined
-  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(recordedAt) }
+  const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(response?.recordedAt ?? undefined) }
 
   const scene = useMemo((): TabOutput['scene'] => {
     const layers: Record<Discipline, LayerStyle> = {
@@ -187,6 +185,9 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
         + (response.source === 'live' ? ', run after the timed query.' : '; replay serves the bits those runs recorded.'),
     ],
     backendMs: metrics?.backendMs, query: response.query,
+    backendLabel: response.source === 'live'
+      ? 'The whole request on the server, including the warm-up, the timed passes and the two direction runs'
+      : 'The whole request on the server (reading the recorded pairs and bits)',
     livePairsEqualRecorded: response.source === 'live' ? response.livePairsEqualRecorded ?? undefined : undefined,
     warmup: metrics?.warmup ?? null,
   } : null
