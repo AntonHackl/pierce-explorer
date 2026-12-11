@@ -244,7 +244,9 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
             <SourceTag source={recordedHere ? baselineSource : sweepSource} />
           </div>
           <p className="demo-result-time">{sweepResponse.offsets.length} offsets in <strong>{ms(sweepResponse.nativeMs)}</strong>
-            {' '}(median of {sweepResponse.runsMs.length} runs){sweepIndex >= 0 ? <> · {ms(sweepResponse.queryMs[sweepIndex] ?? 0)} for this offset within the sweep</> : ''}</p>
+            {' '}(median of {sweepResponse.runsMs.length} runs){sweepIndex >= 0 ? <> · {ms(sweepResponse.queryMs[sweepIndex] ?? 0)} for this offset within the sweep</> : ''}
+            {/* The count above is the baselines' session; the sweep keeps its own source. */}
+            {recordedHere && <>{' '}<SourceTag source={sweepSource} /></>}</p>
           <SweepChart response={sweepResponse} index={sweepIndex} onIndex={next => { switchMode('sweep'); setIndex(next) }} moved={labels[preset.b]}
             recorded={recorded?.map(item => [item.offset, item.pairs] as [number, number]) ?? []} recordedIndex={comparing ? index : -1} />
           <p className="demo-muted">The per-offset time covers clearing the table, the traces and the count. It is not a
