@@ -2,8 +2,9 @@
 
     python -m backend.ifc_baselines [--bundle ID | --demo] [--pierce-only]
 
-TOUCH and Face run in WSL (as in the scale experiment). TOUCH is built with backend/baseline_counters.patch:
-it counts its box and triangle tests exactly and times each phase, without changing the algorithm. Face is built unchanged. TOUCH builds its tree on the
+TOUCH and Face run in WSL (as in the scale experiment), built with backend/baseline_counters.patch: TOUCH counts its
+box and triangle tests exactly and times each phase, and Face times building its triangle tree; neither algorithm
+changes. TOUCH builds its tree on the
 discipline with fewer elements: tested on all nine cells, that direction was the faster one or tied.
 Pierce runs through the demo's own live runner on the GPU. Pierce must return exactly the bundle's recorded pairs,
 and TOUCH and Face must return them too. Face and TOUCH count surfaces that only touch, which Pierce's edge test
@@ -306,7 +307,7 @@ def record(bundle_id=None, *, demo=False):
                      "candidates, as in the paper; building the tree and the per-element triangle trees is "
                      "reported separately. Tree on the discipline with fewer elements.",
             "face": f"Median of {FACE_RUNS} runs after one warm-up, in WSL. Query time without building its "
-                    "triangle tree.",
+                    "triangle tree; building it is reported separately (treeBuildMedianMs).",
             "verified": "Pierce returned exactly the bundle's recorded pairs in every cell, and TOUCH and Face "
                         "returned all of them. Extra baseline pairs (touchOnlyExtra) are pairs whose surfaces only "
                         "touch; any other difference fails the recording.",

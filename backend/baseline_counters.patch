@@ -221,3 +221,22 @@
 +
      return 0;
  }
+--- a/src/overlap_query.cpp
++++ b/src/overlap_query.cpp
+@@ -119,6 +119,7 @@
+     GeometryData dataB = RaySpace::IO::readBinaryFile(fileB);
+ 
+     std::cout << "Building AABB Tree for Dataset B..." << std::endl;
++    auto startBuild = std::chrono::steady_clock::now();
+     std::vector<IndexedTriangle> trisB;
+     trisB.reserve(dataB.indices.size());
+     for (size_t i = 0; i < dataB.indices.size(); ++i) {
+@@ -135,6 +136,8 @@
+ 
+     AABB_Tree treeB(trisB.begin(), trisB.end());
+     treeB.build();
++    std::cout << "Tree Build Time: " << std::chrono::duration_cast<std::chrono::microseconds>(
++        std::chrono::steady_clock::now() - startBuild).count() << " us" << std::endl;
+ 
+     std::cout << "Grouping Dataset A into objects..." << std::endl;
+     int maxObjA = -1;
