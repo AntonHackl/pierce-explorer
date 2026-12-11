@@ -114,5 +114,80 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result["onlyVerifier"], [])
 
 
+# R2: two rated hosts per discipline. Structure: slab 0 (120 min, floor 0), column 1 (60 min, floor 1), wall 2 unrated.
+# Architecture: wall 0 (30 min, floor 1), door 1 (30 min, floor 0).
+R2_MANIFEST = {"elements": {
+    "structure": [{"class": "IfcSlab"}, {"class": "IfcColumn"}, {"class": "IfcWallStandardCase"}],
+    "architecture": [{"class": "IfcWall"}, {"class": "IfcDoor"}]}}
+R2_FIRE = {"ratings": {"structure": {"0": 120, "1": 60}, "architecture": {"0": 30, "1": 30}}}
+R2_FLOORS = {"elements": {"structure": [0, 1, 0], "architecture": [1, 0]}}
+
+
+def r2_joins():
+    pairs = lambda rows: np.asarray(rows, dtype=np.int64).reshape(-1, 2)
+    # Pipe 4 inside slab 0, pipe 5 inside column 1, pipe 6 inside the unrated wall 2; cable 9 inside wall 0.
+    return {("structure", "plumbing"): pairs([[0, 4], [1, 5], [2, 6]]), ("structure", "electrical"): pairs([]),
+            ("architecture", "plumbing"): pairs([]), ("architecture", "electrical"): pairs([[0, 9]])}
+
+
+@unittest.skipIf(np is None, "Install numpy for the rule tests")
+class EmbeddedTests(unittest.TestCase):
+    services = ("plumbing", "electrical")
+
+    def masks(self, **kwargs):
+        return rules.r2_masks(R2_MANIFEST, R2_FIRE, services=self.services, floor_index=R2_FLOORS, **kwargs)
+
+    def test_host_masks_select_rating_group_and_floor(self):
+        mask = lambda **kw: rules.host_mask(R2_MANIFEST, R2_FIRE, "structure", floor_index=R2_FLOORS, **kw).tolist()
+        self.assertEqual(mask(min_rating=20), [True, True, False])  # the unrated wall never
+        self.assertEqual(mask(min_rating=120), [True, False, False])
+        self.assertEqual(mask(min_rating=20, groups={"column"}), [False, True, False])
+        self.assertEqual(mask(min_rating=20, floors={0}), [True, False, False])
+
+    def test_r2_keeps_services_inside_selected_hosts(self):
+        masks = self.masks(min_rating=60)
+        result = rules.r2(R2_MANIFEST, R2_FIRE, r2_joins(), masks, {"structure": 0, "architecture": 1},
+                          services=self.services)
+        self.assertEqual(keys(result["rows"]), {("plumbing", 4, "structure", 0), ("plumbing", 5, "structure", 1)})
+        self.assertEqual([(r["rating"], r["group"]) for r in result["rows"]], [(120, "slab"), (60, "column")])
+        self.assertEqual([(s["host"], s["kind"], s["pairs"], s["masks"], s["hostsNotClosed"], s["ambiguous"])
+                          for s in result["steps"]],
+                         [("structure", "pierce", 2, {"structure": 2}, 0, 0),
+                          ("architecture", "pierce", 0, {"architecture": 0}, 1, 0)])
+        self.assertEqual(result["skipped"], {"hostsNotClosed": 1, "byDiscipline": {"structure": 0, "architecture": 1}})
+        self.assertIn("CONTAINS(h.geom, s.geom)", result["query"]["sql"])
+
+    def test_r2_lists_ambiguous_pairs_inside_the_masks(self):
+        ambiguous = {("architecture", "electrical"): np.asarray([[0, 8], [1, 8]], dtype=np.int64)}
+        result = rules.r2(R2_MANIFEST, R2_FIRE, r2_joins(), self.masks(min_rating=20, floors={1}), {},
+                          services=self.services, ambiguous=ambiguous)
+        self.assertEqual(keys(result["rows"]), {("plumbing", 5, "structure", 1), ("electrical", 9, "architecture", 0)})
+        self.assertEqual(keys(result["ambiguous"]), {("electrical", 8, "architecture", 0)})  # door 1 is on floor 0
+        self.assertEqual([s["ambiguous"] for s in result["steps"]], [0, 1])
+
+    def test_r2_without_a_host_cell_has_no_step(self):
+        joins = {key: value for key, value in r2_joins().items() if key[0] == "structure"}
+        result = rules.r2(R2_MANIFEST, R2_FIRE, joins, self.masks(min_rating=20), {}, services=self.services)
+        self.assertEqual([s["host"] for s in result["steps"]], ["structure"])
+
+    def test_r2_comparison_with_the_containment_check(self):
+        check = {"hosts": {"structure": {"openHosts": [{"id": 2, "class": "IfcWall", "name": "w", "reasons": ["x"]}]},
+                           "architecture": {"openHosts": [{"id": 1, "class": "IfcDoor", "name": "d",
+                                                           "reasons": ["boundary edges"]}]}},
+                 "cells": [{"a": "structure", "b": "plumbing", "inside": [[0, 4], [1, 5], [2, 6], [0, 3]]},
+                           {"a": "architecture", "b": "electrical", "inside": [[0, 9]]},
+                           {"a": "openings", "b": "plumbing", "inside": [[0, 4]]}]}
+        masks = self.masks(min_rating=30)
+        expected, open_hosts = rules.verifier_r2(check, masks, services=self.services)
+        # The unrated wall 2 is not selected, so neither its pipe nor its open status counts.
+        self.assertEqual(expected, {("plumbing", 4, "structure", 0), ("plumbing", 5, "structure", 1),
+                                    ("plumbing", 3, "structure", 0), ("electrical", 9, "architecture", 0)})
+        self.assertEqual([(h["discipline"], h["id"]) for h in open_hosts], [("architecture", 1)])
+        rows = rules.r2(R2_MANIFEST, R2_FIRE, r2_joins(), masks, {}, services=self.services)["rows"]
+        result = rules.compare(rows, expected, "embedded")
+        self.assertEqual((result["kind"], result["matched"], result["onlyPierce"], result["onlyVerifier"]),
+                         ("embedded", 3, [], [("plumbing", 3, "structure", 0)]))
+
+
 if __name__ == "__main__":
     unittest.main()

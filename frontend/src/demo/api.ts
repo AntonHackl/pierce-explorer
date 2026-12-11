@@ -290,18 +290,28 @@ export type SweepResponse = {
 
 // --- rule cards ----------------------------------------------------------------------------------------------
 
+/** R1 and R3. R2 ('embedded-in-rated', services inside rated elements) has its own response type: EmbeddedResponse,
+ *  fetched with demoApi.embedded. */
 export type RuleId = 'through-rated-no-opening' | 'openings-use'
-/** POST /api/demo/rule. `floors` keeps hosts (R1) or openings (R3) on those floors. */
+export type EmbeddedRuleId = 'embedded-in-rated'
+/** Element groups of rated hosts (ifc_fire_check.group). Rated structure: wall, column, beam, slab; rated
+ *  architecture: wall, board/cladding, door, window. */
+export type HostGroup = 'wall' | 'slab' | 'board/cladding' | 'column' | 'beam' | 'door' | 'window'
+/** POST /api/demo/rule. `floors` keeps hosts (R1, R2) or openings (R3) on those floors; `groups` filters the rated
+ *  hosts of R1 and R2 (R3 ignores it). */
 export type RuleRequest = {
   bundleId?: string; rule: RuleId; minRating?: 20 | 30 | 60 | 120; services?: Service[]
-  groups?: ('wall' | 'slab' | 'board/cladding')[]; floors?: number[]; source?: Source
+  groups?: HostGroup[]; floors?: number[]; source?: Source
 }
-export type StepCell = { a: 'skins' | 'openings'; b: Service; metrics: DemoMetrics | null }
+/** R2's request: RuleRequest without `rule` (demoApi.embedded sends rule 'embedded-in-rated'). */
+export type EmbeddedRequest = Omit<RuleRequest, 'rule'>
+/** One join of a step: the outer dataset (skins or openings for R1/R3, the host discipline for R2) × a service. */
+export type StepCell = { a: 'skins' | 'openings' | 'structure' | 'architecture'; b: Service; metrics: DemoMetrics | null }
 export type RuleStep = {
   label: string; kind: 'pierce' | 'backend' | 'outside-pierce'; pairs: number
   /** Pierce steps, live: the sum of their joins' native times. Otherwise null. */
   ms: number | null
-  /** Objects each mask selects, by dataset (skins, openings). */
+  /** Objects each mask selects, by dataset (skins, openings; for R2 the host discipline). */
   masks?: Record<string, number>
   /** Who applied the masks (see DemoMetrics.masksAppliedBy). */
   masksAppliedBy?: string
@@ -309,10 +319,19 @@ export type RuleStep = {
   fireDampersExcluded?: number
   cells?: StepCell[]
   dropped?: number; used?: number
+  /** R2: the step's host discipline (one containment join per service, B inside A). */
+  host?: 'structure' | 'architecture'
+  /** R2: selected hosts that are open (not closed and consistently wound): skipped, so they contain nothing. */
+  hostsNotClosed?: number
+  /** R2: pairs whose three sample points disagreed: neither inside nor outside, listed in `ambiguous`. */
+  ambiguous?: number
 }
 export type ElementInfo = ElementRef & { name: string; class: string; storey: number | null }
 /** R1 row: a service that crosses both outer skins of a rated host, with no modelled opening of that host. */
 export type PassageRow = { service: ElementInfo; host: ElementInfo; rating: number; group: string }
+/** R2 row: a service that lies inside a closed rated host (all three sample points inside); the same shape as
+ *  PassageRow. */
+export type EmbeddedRow = PassageRow
 /** R3 row: an opening in a rated host and the services that cross its surface. */
 export type OpeningRow = { opening: number; host: ElementRef; hostRating: number; hostClass: string; services: ElementRef[]; used: boolean }
 /** R1: agreement of the rows with the CPU check's passages without an opening. */
@@ -321,6 +340,16 @@ export type Verifier = {
   /** [service discipline, service id, host discipline, host id] */
   onlyPierce: [Discipline, number, Discipline, number][]
   onlyVerifier: [Discipline, number, Discipline, number][]
+}
+/** R2: agreement of the rows with the independent winding-number check (containment-check.json, plan B4). */
+export type EmbeddedVerifier = {
+  source: 'containment-check.json'; kind: 'embedded'; matched: number
+  /** [service discipline, service id, host discipline, host id] */
+  onlyPierce: [Discipline, number, Discipline, number][]
+  onlyVerifier: [Discipline, number, Discipline, number][]
+  /** The selected hosts the check found open, with its reasons ("boundary edges", "non-manifold edges",
+   *  "inconsistent winding"). Pierce skips the same hosts (step.hostsNotClosed): both use the same rule. */
+  openHosts: { discipline: 'structure' | 'architecture'; id: number; class: string; name: string; reasons: string[] }[]
 }
 /** R3: agreement of each listed opening's used/unused status with the CPU check. */
 export type OpeningVerifier = {
@@ -332,13 +361,30 @@ export type OpeningVerifier = {
   /** Why the two can differ; show it next to the differences. */
   note: string
 }
-export type RuleResponse<Row = PassageRow | OpeningRow> = {
+type DefaultVerifier<Row> = Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier
+  : Verifier | OpeningVerifier
+export type RuleResponse<Row = PassageRow | OpeningRow, V = DefaultVerifier<Row>> = {
   bundleId: string; rows: Row[]; steps: RuleStep[]; query: { sql: string; plan: string[] }
   /** Agreement with the independent CPU check: Verifier for R1, OpeningVerifier for R3; null without fire-check.json. */
-  verifier: (Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier : Verifier | OpeningVerifier) | null
+  verifier: V | null
+  /** Live: the joins equal the recorded joins inside the same masks. */
   source: Source; livePairsEqualRecorded: boolean; backendMs: number
   warmup: Warmup | null
   /** Replay: when Pierce ran and verified the fire joins (the fire datasets' preparation); null live. */
+  recordedAt: string | null
+}
+/** R2 (POST /api/demo/rule with rule 'embedded-in-rated'): services inside rated elements, from one containment join
+ *  (B inside A) per host discipline and service. Steps: one per host discipline (structure, architecture). */
+export type EmbeddedResponse = Omit<RuleResponse<EmbeddedRow, EmbeddedVerifier>, 'livePairsEqualRecorded'> & {
+  /** Agreement with the winding-number check; null without containment-check.json. */
+  verifier: EmbeddedVerifier | null
+  /** Live: the joins equal the containment recording inside the same masks; null live without a recording. */
+  livePairsEqualRecorded: boolean | null
+  /** Selected hosts skipped as open, in total and per discipline. Show it next to the count. */
+  skipped: { hostsNotClosed: number; byDiscipline: Record<'structure' | 'architecture', number> }
+  /** Pairs neither inside nor outside (sample points disagree), in the rows' shape; empty on the demo bundle. */
+  ambiguous: EmbeddedRow[]
+  /** Replay: when the containment recording was made; null live. */
   recordedAt: string | null
 }
 
@@ -424,6 +470,9 @@ export const demoApi = {
   query: (request: QueryRequest, signal?: AbortSignal) => post<QueryResponse>('/query', request, signal),
   rule: <Row extends PassageRow | OpeningRow = PassageRow | OpeningRow>(request: RuleRequest, signal?: AbortSignal) =>
     post<RuleResponse<Row>>('/rule', request, signal),
+  /** R2: services inside rated elements. */
+  embedded: (request: EmbeddedRequest, signal?: AbortSignal) =>
+    post<EmbeddedResponse>('/rule', { ...request, rule: 'embedded-in-rated' satisfies EmbeddedRuleId }, signal),
   sweep: (request: SweepRequest, signal?: AbortSignal) => post<SweepResponse>('/sweep', request, signal),
   pairHits: (request: PairHitsRequest, signal?: AbortSignal) => post<PairHitsResponse>('/pair-hits', request, signal),
   whatIfBaselines: (signal?: AbortSignal) => get<WhatIfBaselines>('/what-if/baselines', signal),
