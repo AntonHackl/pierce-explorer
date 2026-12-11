@@ -21,6 +21,11 @@ type Filter = 'all' | Found
 type Item = { key: string; a: Element; b: Element; found: Found | null; center: Point; floor: number | null; box: [Point, Point] }
 type Result = { request: QueryRequest; response: QueryResponse }
 type CellId = `${Discipline}-${Discipline}`
+/** The recorded baselines of the demo bundle (GET /api/ifc/{bundle}/baselines, workstream E2); only what this tab shows. */
+type Baselines = {
+  measuredAt: string
+  cells: { a: Discipline; b: Discipline; pairCount: number; treeSide: Discipline; touch: { candidates: number; accepted: number } }[]
+}
 
 const count = (value: number) => value.toLocaleString('en-US')
 const listLimit = 300
@@ -42,6 +47,19 @@ function swatch(found: Found) {
 
 /** Pairs found from both sides: the two direction colours in diagonal stripes. */
 const stripes = `repeating-linear-gradient(135deg, ${directionColors.a} 0 5px, ${directionColors.b} 5px 10px)`
+
+/** The recorded baselines, once per bundle; null when they are missing or unreadable (the panel then stays hidden). */
+function useBaselines(bundleId: string, enabled: boolean) {
+  const [baselines, setBaselines] = useState<Baselines | null>(null)
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (!enabled || asked) return
+    setAsked(true)
+    fetch(`/api/ifc/${bundleId}/baselines`).then(response => response.ok ? response.json() : null)
+      .then((value: Baselines | null) => setBaselines(value?.cells ? value : null)).catch(() => setBaselines(null))
+  }, [bundleId, enabled, asked])
+  return baselines
+}
 
 function useQueryRun(data: DemoData, request: QueryRequest, enabled: boolean) {
   const [result, setResult] = useState<Result | null>(null)
@@ -83,6 +101,7 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
   // Sides in the stored cell's order, so the response's metrics and pairs need no swapping.
   const request = useMemo((): QueryRequest => ({ a: { discipline: cell.a }, b: { discipline: cell.b }, source: live.source }), [cell, live.source])
   const { result, error, pending } = useQueryRun(data, request, active && live.ready)
+  const baselines = useBaselines(manifest.id, active)
   const response = result?.response
   const shownCell = result ? [result.request.a.discipline, result.request.b.discipline] as [Discipline, Discipline] : null
   const stale = pending || (result !== null && JSON.stringify(result.request) !== JSON.stringify(request))
@@ -232,6 +251,7 @@ export function useInside(data: DemoData, live: SourceChoice, active: boolean, f
       </div>
       {selected && <PairLine item={selected} nameA={nameA} nameB={nameB} />}
     </section>}
+    {response && shownCell && baselines && <TouchFunnel baselines={baselines} cell={shownCell} pairs={response.counts.total} provenance={provenance} />}
   </>
 
   const results = <PairList items={shown} total={filtered.length} floors={floors} floor={floor} selectedKey={selectedKey}
@@ -315,4 +335,30 @@ function PairList({ items, total, floors, floor, selectedKey, nameA, nameB, onSe
       </li>)}</ul>
     </section>)}
   </div>
+}
+
+/** TOUCH's recorded funnel for the cell next to Pierce's pairs: pairs against pairs, one scale, no ratio. */
+function TouchFunnel({ baselines, cell, pairs, provenance }: { baselines: Baselines; cell: [Discipline, Discipline]; pairs: number; provenance: Provenance }) {
+  const entry = baselines.cells.find(item => item.a === cell[0] && item.b === cell[1])
+  if (!entry) return null
+  const touch: Provenance = { kind: 'baseline', system: 'TOUCH', date: dateOf(baselines.measuredAt) }
+  const rows = [
+    { label: 'TOUCH candidates', value: entry.touch.candidates, source: touch, title: 'Pairs TOUCH’s tree proposes, before its triangle tests' },
+    { label: 'TOUCH accepted', value: entry.touch.accepted, source: touch, title: 'Candidates whose triangles TOUCH found to meet' },
+    { label: 'Pierce pairs', value: pairs, source: provenance, title: 'Pairs Pierce returned; each comes from a ray hit' },
+  ]
+  const longest = Math.max(...rows.map(row => row.value), 1)
+  return <section className="demo-panel" aria-label="TOUCH's candidates">
+    <p className="demo-eyebrow">The same pairs, another way</p>
+    <p className="demo-muted">TOUCH builds a tree on {labels[entry.treeSide].toLowerCase()}, proposes candidate pairs from it and
+      then tests their triangles. Pierce has no candidate pairs: each pair comes from a ray hit.</p>
+    <figure className="demo-bars demo-funnel" aria-label="Pairs at each stage">
+      {rows.map(row => <div key={row.label} className="demo-bar-row" title={row.title}>
+        <span>{row.label}</span>
+        <span className="demo-bar-track"><i style={{ width: (100 * row.value / longest) + '%' }} /></span>
+        <span>{count(row.value)}</span>
+      </div>)}
+    </figure>
+    <p className="demo-step-facts"><SourceTag source={touch} /><SourceTag source={provenance} /></p>
+  </section>
 }

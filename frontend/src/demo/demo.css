@@ -289,3 +289,4 @@
 .demo-split-legend span { flex: 1; }
 .demo-split-legend strong { font-variant-numeric: tabular-nums; }
 .demo-pair-line { display: flex; align-items: baseline; gap: .1rem; margin-top: .6rem !important; font-size: 12.5px; }
+.demo-funnel .demo-bar-row { grid-template-columns: 118px minmax(0, 1fr) 56px; }
