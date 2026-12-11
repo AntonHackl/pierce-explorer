@@ -439,6 +439,32 @@ export type PaperScale = {
     pierceLoop: { windowMs: number; completedMs: number[]; queryMedianMs: number }; pierceLoadMs: number; pierceBvhMs: number; peakGpuBytes?: number; live: boolean }[]
 }
 
+// --- paper scale, live --------------------------------------------------------------------------------------
+
+/** POST /api/demo/paper-scale/pierce: Pierce live on a paper-scale block (5x5x5 is recorded only). */
+export type PaperScaleLiveRequest = { block?: '1x1x1' | '3x3x3'; /** 100–10000, default 3000. */ windowMs?: number }
+/** One live loop: the block is loaded next to the building, warmed up for `warmupS` with the same loop, then queried
+ *  back to back (the paper's mode: closest hit per edge ray) until the queries' own native time fills `windowMs`,
+ *  and unloaded. `answered` is counted, not derived. A different session from the recorded race: never put it in a
+ *  ratio with the recorded baselines. Errors: 409 busy, 422 not_available (block not prepared), 422 not_recorded
+ *  (a replay-only backend). */
+export type PaperScaleLive = {
+  block: '1x1x1' | '3x3x3'; vessels: number; nuclei: number
+  windowMs: number; warmupS: number; warmupQueries: number
+  /** When each query finished on the running sum of native query times (ms). */
+  completedMs: number[]; answered: number
+  queryMedianMs: number | null; queryMinMs: number | null; queryMaxMs: number | null
+  pairs: number
+  /** Most attempts any timed query took (1 when sized from the recorded exact count). */
+  hashAttempts: number
+  sizing: { source: 'recorded' | 'grid-estimate'; pairs: number }; gridEstimate: number
+  /** The recorded race's exact pairs (Pierce = Face = TOUCH there) and the date; null before it is recorded. */
+  recordedPairs: number | null; pairsEqualRecorded: boolean | null; recordedAt: string | null
+  /** Reading and uploading both blocks' .pre files plus building their BVHs, in the worker (not in the loop). */
+  loadMs: number
+  source: 'live'; backendMs: number
+}
+
 // --- errors and requests -------------------------------------------------------------------------------------
 
 export type ApiErrorCode = 'busy' | 'memory_budget_exceeded' | 'not_available' | 'not_recorded' | 'stale_bundle'
@@ -470,6 +496,8 @@ export const demoApi = {
   query: (request: QueryRequest, signal?: AbortSignal) => post<QueryResponse>('/query', request, signal),
   rule: <Row extends PassageRow | OpeningRow = PassageRow | OpeningRow>(request: RuleRequest, signal?: AbortSignal) =>
     post<RuleResponse<Row>>('/rule', request, signal),
+  paperScalePierce: (request: PaperScaleLiveRequest, signal?: AbortSignal) =>
+    post<PaperScaleLive>('/paper-scale/pierce', request, signal),
   /** R2: services inside rated elements. */
   embedded: (request: EmbeddedRequest, signal?: AbortSignal) =>
     post<EmbeddedResponse>('/rule', { ...request, rule: 'embedded-in-rated' satisfies EmbeddedRuleId }, signal),

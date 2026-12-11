@@ -200,7 +200,18 @@ class RunnerTests(unittest.TestCase):
             # The pair is gone from the worker and from the runner's registry.
             self.assertNotIn("scale-test", self.runner.resident)
             self.assertNotIn("scale-test", self.runner.ifc_counts)
+            # The demo's paper-scale loop sizes every query and picks the closest-hit mode; the default sends neither.
+            sized = self.runner.repeat_query("paper-test", files, (2, 2), window_ms=10, warmup_s=0.01,
+                                             expected_pairs=7, collect_all_hits=False)
+            self.assertEqual((sized["sizedPairCount"], sized["hashAttempts"]), (7, 1))
+            self.assertGreaterEqual(sized["loadMs"], 0)
         self.assertFalse(self.runner.lock.locked())
+        session, = self.runner.runs_dir.iterdir()
+        queries = [json.loads(line)["request"] for line in (session / "requests.jsonl").read_text().splitlines()]
+        queries = [r for r in queries if r["command"] == "query"]
+        self.assertTrue(queries and all(r["expectedPairCount"] == 7 and r["collectAllHits"] is False
+                                        for r in queries if "expectedPairCount" in r))
+        self.assertTrue(any("expectedPairCount" not in r and "collectAllHits" not in r for r in queries))
 
     def test_missing_ptx(self):
         self.prepare()

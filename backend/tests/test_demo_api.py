@@ -240,6 +240,43 @@ class DemoApiTests(unittest.TestCase):
         np.array([3], dtype=np.uint8).tofile(folder / "structure.closed.u8")
         np.array([3, 3, 1, 3, 3, 3, 3, 1, 1], dtype=np.uint8).tofile(folder / "ventilation.closed.u8")
 
+    def test_paper_scale_runs_live_and_sizes_from_the_recorded_race(self):
+        from backend import demo_api
+
+        with tempfile.TemporaryDirectory() as root:
+            paper, recorded = Path(root) / "paper-scale", Path(root) / "paper-scale.json"
+            for name, value in (("PAPER_SCALE_ROOT", paper), ("PAPER_SCALE_RECORDED", recorded)):
+                patcher = patch.object(demo_api, name, value)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            loop = {"completedMs": [10.0, 20.5, 30.25], "nativeMs": [10.0, 10.5, 9.75], "resultCount": 4242,
+                    "warmupQueries": 90, "loadMs": 812.0, "hashAttempts": 1, "sizedPairCount": 4242,
+                    "estimatedPairCount": 3900}
+            runner = Mock(repeat_query=Mock(return_value=loop))
+            client = self.client(root, runner)
+            ask = lambda **body: client.post("/api/demo/paper-scale/pierce", json=body)
+            self.assertEqual(ask().json()["code"], "not_available")  # not prepared
+            self.assertEqual(ask(block="5x5x5").status_code, 422)  # recorded only
+            (paper / "3x3x3").mkdir(parents=True)
+            for name in ("a.pre", "b.pre"):
+                (paper / "3x3x3" / name).touch()
+            (paper / "blocks.json").write_text(json.dumps({"blocks": {"3x3x3": {
+                "vessels": {"objects": 27}, "nuclei": {"objects": 21600}}}}))
+            body = ask(windowMs=500).json()
+            args, kwargs = runner.repeat_query.call_args
+            self.assertEqual((args[0], args[2], args[3], kwargs), ("paper-3x3x3", (27, 21600), 500.0,
+                                                                   {"expected_pairs": None, "collect_all_hits": False}))
+            self.assertEqual((body["answered"], body["queryMedianMs"], body["sizing"], body["pairsEqualRecorded"]),
+                             (3, 10.0, {"source": "grid-estimate", "pairs": 4242}, None))
+            recorded.write_text(json.dumps({"measuredAt": "2026-12-12T01:00:00+00:00",
+                                            "points": [{"id": "3x3x3", "pairs": 4242}]}))
+            body = ask().json()
+            self.assertEqual(runner.repeat_query.call_args.kwargs["expected_pairs"], 4242)
+            self.assertEqual((body["sizing"]["source"], body["pairsEqualRecorded"], body["recordedAt"], body["source"]),
+                             ("recorded", True, "2026-12-12T01:00:00+00:00", "live"))
+            with patch.dict(os.environ, {"PIERCE_DEMO_SOURCE": "replay"}):
+                self.assertEqual(ask().json()["code"], "not_recorded")
+
     def test_what_if_baselines_are_served_once_recorded(self):
         with tempfile.TemporaryDirectory() as root:
             directory = write_bundle(root)
