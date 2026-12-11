@@ -3,8 +3,8 @@
 Runs under WSL's python3 with the standard library only and prints one JSON object.
 Called by backend/ifc_baselines.py; never imported by the FastAPI process.
 
-Both come from one source tree with backend/baseline_counters.patch applied. The patch only changes TOUCH:
-it adds exact work counters and per-phase timers and leaves its algorithm unchanged. The build lives apart
+Both come from one source tree with backend/baseline_counters.patch applied. The patch adds exact work counters
+and per-phase timers to TOUCH and a tree-build timer to Face, and leaves both algorithms unchanged. The build lives apart
 from the scale experiment's, which keeps the unpatched baselines, in this checkout's own folder under
 scale_wsl.CHECKOUT_BUILDS. The staged inputs are shared between checkouts.
 
@@ -81,6 +81,16 @@ def stage(bundle_dir, bundle_id, *names):
     return {"staged": list(names)}
 
 
+def stage_moved(bundle_id, key, moved_source, moved, fixed):
+    """A data folder `key` with a translated copy of `moved` and the staged, unmoved `fixed` (hard-linked)."""
+    target = HOME / "data" / key
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True)
+    shutil.copyfile(moved_source, target / f"{moved}.pre")
+    os.link(HOME / "data" / bundle_id / f"{fixed}.pre", target / f"{fixed}.pre")
+    return {"staged": [moved, fixed]}
+
+
 def microseconds(label, text):
     match = re.search(rf"^{label}: (\d+) us", text, re.M)
     if not match:
@@ -131,9 +141,13 @@ def run_face(bundle_id, a, b, runs, out_dir):
     data = HOME / "data" / bundle_id
     pairs = HOME / f"face-{a}-{b}.csv"
     command = [str(BUILD / "face_overlap"), str(data / f"{a}.pre"), str(data / f"{b}.pre"), "--output-csv", str(pairs)]
-    measured, _ = timed(command, runs, lambda text: microseconds("Query Time", text))
+    measured, _ = timed(command, runs, lambda text: {"queryMs": microseconds("Query Time", text),
+                                                       "treeBuildMs": microseconds("Tree Build Time", text)})
     shutil.copyfile(pairs, Path(out_dir) / "face-pairs.csv")
-    return {"runsMs": measured, "medianMs": statistics.median(measured)}
+    queries = [run["queryMs"] for run in measured]
+    return {"runsMs": queries, "medianMs": statistics.median(queries),
+            "treeBuildRunsMs": [run["treeBuildMs"] for run in measured],
+            "treeBuildMedianMs": statistics.median(run["treeBuildMs"] for run in measured)}
 
 
 def hardware():
@@ -147,6 +161,7 @@ if __name__ == "__main__":
     commands = {
         "build": lambda: build(*args),
         "stage": lambda: stage(*args),
+        "stage-moved": lambda: stage_moved(*args),
         "touch": lambda: run_touch(args[0], args[1], args[2], int(args[3]), args[4]),
         "face": lambda: run_face(args[0], args[1], args[2], int(args[3]), args[4]),
     }
