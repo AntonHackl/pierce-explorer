@@ -102,6 +102,28 @@ class FireCheckTests(unittest.TestCase):
                             np.array([[[1, 0, 0], [2, 1, 1]], [[1.06, 0, 0], [2, 1, 1]], [[4, 5, 1], [5, 6, 2]]]))
         np.testing.assert_allclose(gaps, [0, 0.06, 5])
 
+    def test_non_convex_openings_are_tested_exactly(self):
+        opening = l_prism(-0.1, 0.3)
+        self.assertIsNone(fire.halfspaces(*opening, 0.001))
+        enters = lambda pipe: bool(fire.segments_enter_mesh(*opening, *edges(pipe)).any())
+        # In the L's bounding box but outside the L itself.
+        self.assertFalse(enters(box((1.4, 1.4, -1), (1.6, 1.6, 1))))
+        self.assertTrue(enters(box((0.4, 0.4, -1), (0.6, 0.6, 1))))
+        # Entirely inside: no edge crosses the surface, but its ends lie inside.
+        self.assertTrue(enters(box((0.4, 0.4, 0), (0.6, 0.6, 0.2))))
+
+
+def l_prism(z0, z1):
+    """A closed L-shaped prism: the square (0..2)^2 without its (1..2)^2 quarter."""
+    outline = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]
+    vertices = np.array([(x, y, z) for z in (z0, z1) for x, y in outline], dtype=np.float64)
+    fan = [(3, 4, 5), (3, 5, 0), (3, 0, 1), (3, 1, 2)]  # from the reflex corner (1, 1)
+    faces = [f for f in fan] + [(a + 6, c + 6, b + 6) for a, b, c in fan]
+    for i in range(6):
+        j = (i + 1) % 6
+        faces += [(i, j, j + 6), (i, j + 6, i + 6)]
+    return vertices, np.array(faces)
+
 
 if __name__ == "__main__":
     unittest.main()

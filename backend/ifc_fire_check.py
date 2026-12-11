@@ -19,8 +19,9 @@ the source data; nothing is estimated and no intent is guessed.
   when a ray along H's thin axis (slightly skewed) hits H an odd number of times (closed H), or, for an open H,
   hits a face of H within its thickness on both sides. "through solid material": all cut points are in
   material; "partly in material": some are; "through a hole": none are.
-- Modelled opening: one of M's triangle edges enters an IfcOpeningElement that voids H (str.ifc), shrunk by
-  openingShrink; exact for convex openings, the bounding box otherwise. The architecture model has no
+- Modelled opening: one of M's triangle edges enters an IfcOpeningElement that voids H (str.ifc). A convex
+  opening is shrunk by openingShrink first; a non-convex one (21 of 1,284 in Sixty5) is tested exactly, without
+  the shrink: an edge end lies inside it (ray parity) or the edge crosses its surface. The architecture model has no
   service openings, only door and window openings.
 - Clean passage: M lies in an opening of a rated structural element without touching it, so Pierce records
   no crossing; found from the opening volumes alone.
@@ -218,6 +219,58 @@ def segments_enter(planes, p0, p1):
     return (np.maximum(t_enter, 0) <= np.minimum(t_leave, 1)) & ~outside
 
 
+SKEW = (0.3127, 0.1693, 0.9346)
+
+
+def points_inside(vertices, faces, points):
+    """Ray parity of each point against a closed mesh, along one skewed direction."""
+    import numpy as np
+
+    direction = np.asarray(SKEW) / np.linalg.norm(SKEW)
+    a = vertices[faces[:, 0]]
+    e1, e2 = vertices[faces[:, 1]] - a, vertices[faces[:, 2]] - a
+    pvec = np.cross(direction, e2)
+    det = np.einsum("ij,ij->i", e1, pvec)
+    keep = np.abs(det) > 1e-14
+    a, e1, e2, pvec, inverse = a[keep], e1[keep], e2[keep], pvec[keep], 1.0 / det[keep]
+    inside = np.zeros(len(points), dtype=bool)
+    for start in range(0, len(points), 2048):
+        tvec = points[start:start + 2048, None, :] - a[None, :, :]
+        u = np.einsum("pij,ij->pi", tvec, pvec) * inverse
+        qvec = np.cross(tvec, e1[None, :, :])
+        v = (qvec @ direction) * inverse
+        t = np.einsum("pij,ij->pi", qvec, e2) * inverse
+        inside[start:start + 2048] = ((u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-12)).sum(axis=1) % 2 == 1
+    return inside
+
+
+def segments_cross(vertices, faces, p0, p1):
+    """Which segments p0->p1 cross a triangle of the mesh."""
+    import numpy as np
+
+    a = vertices[faces[:, 0]]
+    e1, e2 = vertices[faces[:, 1]] - a, vertices[faces[:, 2]] - a
+    crossed = np.zeros(len(p0), dtype=bool)
+    for start in range(0, len(p0), 1024):
+        q0, d = p0[start:start + 1024], p1[start:start + 1024] - p0[start:start + 1024]
+        pvec = np.cross(d[:, None, :], e2[None, :, :])
+        det = np.einsum("tj,stj->st", e1, pvec)
+        ok = np.abs(det) > 1e-18
+        inverse = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tvec = q0[:, None, :] - a[None, :, :]
+        u = np.einsum("stj,stj->st", tvec, pvec) * inverse
+        qvec = np.cross(tvec, e1[None, :, :])
+        v = np.einsum("sj,stj->st", d, qvec) * inverse
+        t = np.einsum("tj,stj->st", e2, qvec) * inverse
+        crossed[start:start + 1024] = np.any(ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t >= 0) & (t <= 1), axis=1)
+    return crossed
+
+
+def segments_enter_mesh(vertices, faces, p0, p1):
+    """Which segments meet the volume of a closed (possibly non-convex) mesh: an end inside, or a surface crossing."""
+    return points_inside(vertices, faces, p0) | points_inside(vertices, faces, p1) | segments_cross(vertices, faces, p0, p1)
+
+
 def box_gap(bounds, others):
     """Euclidean gap between one box and each of many boxes (0 where they touch or overlap)."""
     import numpy as np
@@ -358,7 +411,10 @@ def check(bundle, inputs, thresholds=Thresholds()):
         shrink = thresholds.openingShrink
         if np.any(bounds[0] >= opening["hi"] - shrink) or np.any(bounds[1] <= opening["lo"] + shrink):
             return False
-        return opening["planes"] is None or bool(segments_enter(opening["planes"], *bundle.segments(discipline, element_id)).any())
+        segments = bundle.segments(discipline, element_id)
+        if opening["planes"] is None:
+            return bool(segments_enter_mesh(opening["vertices"], opening["faces"], *segments).any())
+        return bool(segments_enter(opening["planes"], *segments).any())
 
     frames, rows = {}, []
     for host_discipline in HOSTS:
