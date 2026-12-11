@@ -328,5 +328,11 @@ def rule(body: RuleRequest, request: Request):
             found = [{"service": {"discipline": r["service"]["discipline"], "id": r["service"]["id"]},
                       "host": {"discipline": r["host"]["discipline"], "id": r["host"]["id"]}} for r in result["rows"]]
             verifier = {"source": "fire-check.json", **rules.compare(found, expected)}
+    else:
+        check = directory / "fire-check.json"
+        if check.is_file():
+            verifier = {"source": "fire-check.json",
+                        **rules.verifier_r3(read(check), fire["datasets"]["openings"]["elements"], result["rows"],
+                                            services=body.services)}
     return {**result, "verifier": verifier, "bundleId": bundle_id, "source": source, "livePairsEqualRecorded": same,
             "backendMs": backend_ms, "warmup": warmup}

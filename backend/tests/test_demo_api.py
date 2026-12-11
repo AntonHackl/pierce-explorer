@@ -75,6 +75,9 @@ class DemoApiTests(unittest.TestCase):
             self.assertIsNone(r1["steps"][0]["ms"])
             r3 = client.post("/api/demo/rule", json={"rule": "openings-use", "services": ["plumbing"]}).json()
             self.assertEqual([(r["opening"], r["used"]) for r in r3["rows"]], [(0, True), (1, False)])
+            # No clean passages and no opening GlobalIds in this check: the CPU check saw no opening used.
+            self.assertEqual((r3["verifier"]["kind"], r3["verifier"]["matched"], r3["verifier"]["onlyPierce"]),
+                             ("openings", 1, [0]))
             self.assertEqual(client.post("/api/demo/rule", json={"rule": "nope"}).status_code, 422)
 
     def test_live_rule_times_the_pierce_steps(self):
