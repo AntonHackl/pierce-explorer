@@ -112,6 +112,22 @@ class FireCheckTests(unittest.TestCase):
         # Entirely inside: no edge crosses the surface, but its ends lie inside.
         self.assertTrue(enters(box((0.4, 0.4, 0), (0.6, 0.6, 0.2))))
 
+    def test_outer_skins_hold_the_outer_faces_only(self):
+        from backend.prepare_ifc_fire import outer_skins
+
+        # Two layers: a 0.2 m slab and a 0.05 m topping; only the topping's top and the slab's bottom are outer.
+        layered = merge(self.slab, box((0, 0, 0.2), (4, 4, 0.25)))
+        frame = fire.plate_frame(layered[0])
+        top, bottom = outer_skins(*layered, frame)
+        corners = layered[0][layered[1]]
+        np.testing.assert_allclose(corners[top][:, :, 2], 0.25)
+        np.testing.assert_allclose(corners[bottom][:, :, 2], 0.0)
+        self.assertEqual((top.sum(), bottom.sum()), (2, 2))
+        # A face wound the wrong way still belongs to its skin.
+        flipped = (layered[0], layered[1].copy())
+        flipped[1][top] = flipped[1][top][:, ::-1]
+        np.testing.assert_array_equal(outer_skins(*flipped, frame)[0], top)
+
 
 def l_prism(z0, z1):
     """A closed L-shaped prism: the square (0..2)^2 without its (1..2)^2 quarter."""

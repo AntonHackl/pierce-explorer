@@ -66,15 +66,19 @@ def check_alignment(storey_groups, side_bounds):
             raise ValueError(f"{discipline} does not align with the structural model.")
 
 
-def join_cell(directory, compare, elements, a, b):
-    """Run the verifier on one cell: the shared and per-object strategies must agree three times."""
+def join_cell(directory, compare, elements, a, b, *, sources=None):
+    """Run the verifier on one cell: the shared and per-object strategies must agree three times.
+
+    `sources` maps a side to its .pre file when it is not <directory>/<side>.pre.
+    """
+    sources = sources or {}
     check = directory / f"{a}-{b}"
     check.mkdir(exist_ok=True)
     env = {**os.environ, "PIERCE_COMPARE_PAIRS_OUTPUT": str(check / "pairs.csv"),
            # Any-hit collection reports every target along an edge, including coincident faces.
            "PIERCE_COMPARE_ALL_HITS": "1"}
-    run_step([compare, directory / f"{a}.pre", directory / f"{b}.pre", compare.parent, "3", "16", "--parallel-only"],
-             check, "compare.log", env=env)
+    run_step([compare, sources.get(a, directory / f"{a}.pre"), sources.get(b, directory / f"{b}.pre"),
+              compare.parent, "3", "16", "--parallel-only"], check, "compare.log", env=env)
     with (check / "pairs.csv").open(newline="") as stream:
         pairs = [(int(row["object_id_mesh1"]), int(row["object_id_mesh2"])) for row in csv.DictReader(stream)]
     if pairs != sorted(set(pairs)) or any(
