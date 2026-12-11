@@ -87,6 +87,47 @@ def stage_inputs(point, prepared):
     return {"staged": str(target)}
 
 
+def stage_paper(point, prepared):
+    """Copy one paper-scale block (plan F2) to WSL's own disk: the .pre files for Face and TOUCH, and the block's
+    TDBase tiles unchanged (they are the paper's compressed tiles, cut record by record)."""
+    target = HOME / f"paper-{point}"
+    target.mkdir(parents=True, exist_ok=True)
+    for source, name in (("a.pre", "a.pre"), ("b.pre", "b.pre"),
+                         ("vessels.dt", "a.compressed.dt"), ("nuclei.dt", "b.compressed.dt")):
+        source, destination = Path(prepared) / source, target / name
+        if not destination.is_file() or destination.stat().st_size != source.stat().st_size \
+                or destination.stat().st_mtime < source.stat().st_mtime:
+            shutil.copyfile(source, destination)
+    return {"staged": str(target)}
+
+
+def write_pairs(system, point, output):
+    """Write the pair set of Face or TOUCH on a staged point to `output` (CSV a,b), outside any timed run.
+
+    Face: the CSV its last timed run wrote (run_system runs it in the point's folder, where it writes
+    mesh_overlap_results.csv). TOUCH prints only a count, so the work-counting build (ifc_baselines_wsl.py, built
+    with baseline_counters.patch) runs once, untimed, and its accepted candidates are the pairs."""
+    import csv
+
+    data = HOME / point
+    if system == "face":
+        with (data / "mesh_overlap_results.csv").open(newline="") as stream:
+            pairs = [(row["a_object_id"], row["b_object_id"]) for row in csv.DictReader(stream)]
+    elif system == "touch":
+        prefix = data / "touch-work"
+        subprocess.run([str(CHECKOUT_BUILDS / "ifc-face-build" / "touch_overlap"), str(data / "a.pre"),
+                        str(data / "b.pre"), "--work-output", str(prefix)], check=True, capture_output=True,
+                       timeout=7200)
+        with Path(f"{prefix}-candidates.csv").open(newline="") as stream:
+            pairs = [(row["a"], row["b"]) for row in csv.DictReader(stream) if row["accepted"] == "1"]
+    else:
+        raise ValueError(system)
+    with open(output, "w", newline="") as stream:
+        stream.write("a,b\n")
+        stream.writelines(f"{a},{b}\n" for a, b in pairs)
+    return {"pairs": len(pairs)}
+
+
 def generate_spheres(generator, template, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -302,6 +343,8 @@ if __name__ == "__main__":
     commands = {
         "build-baselines": lambda: {**build_baselines(args[0]), "tdbaseTimerPatched": use_monotonic_tdbase_timer()},
         "stage": lambda: stage_inputs(args[0], args[1]),
+        "stage-paper": lambda: stage_paper(args[0], args[1]),
+        "pairs": lambda: write_pairs(args[0], args[1], args[2]),
         "generate-spheres": lambda: generate_spheres(*args),
         "pack-tdbase": lambda: pack_tdbase(args[0], args[1], int(args[2])),
         "run": lambda: run_system(args[0], args[1], int(args[2]), float(args[3]), int(args[4]) if len(args) > 4 else 0),
