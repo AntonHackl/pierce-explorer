@@ -100,12 +100,16 @@ export type DemoMetrics = {
   selectedObjects?: [number, number] | null
   /** How each direction picked its source edges: all, list (a compacted edge list) or mask (skipped in raygen). */
   sourceSelection?: [SourceSelection, SourceSelection] | null
-  /** 'plain' without masks (the unrestricted program), 'extended' with them. */
+  /** 'plain' without masks or move (the unrestricted program), 'extended' with them. */
   program?: 'plain' | 'extended' | null
+  /** The move the worker applied to the stored cell's A side (float32 values), [0, 0, 0] without one. */
+  offset?: Point | null
   resultCount?: number
   /** Pierce's grid estimate of the pair count (whole disciplines; ignores masks and moves). */
   gridEstimate?: number
-  /** The count the hash table was sized for, and where it came from. */
+  /** The count the hash table was sized for, and where it came from: the recorded unmoved count (exact for any
+   *  mask), or, for a move, the larger count seen at the nearest offset already run. A move can find more pairs
+   *  than either; then hashAttempts > 1. */
   sizing?: { source: 'recorded' | 'nearest-offset'; pairs: number }
   slots?: number; hashAttempts?: number; hashTableBytes?: number; resultBufferBytes?: number
   /** Dataset reads, uploads and index builds this request caused (0 when resident). */
@@ -125,9 +129,12 @@ export type DemoMetrics = {
 /** `floors` are indices into the manifest's floors (an element's IFC storey, plan B3). */
 export type Side = { discipline: Discipline; classes?: string[]; floors?: number[] }
 export type Predicate = 'overlap' | 'containment' | 'intersection'
+/** Moves one side of the request by a vector in metres (bundle frame, z up), each component within ±5 m. Pierce
+ *  moves the rays instead of the data: nothing is rebuilt. */
 export type Move = { side: 'a' | 'b'; vector: Point }
 /** POST /api/demo/query. a.discipline !== b.discipline; architecture × structure is not a cell.
- *  `predicate` other than overlap and `offset` return 422 not_available until plans A5 and A3. */
+ *  `predicate` other than overlap returns 422 not_available until plan A5. A query with `offset` runs live only
+ *  (replay: 422 not_recorded); its pairs have no recording to compare with (livePairsEqualRecorded null). */
 export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; offset?: Move; source?: Source }
 
 /** Bits of a pair's flags. fromA/fromB: whose edges found the pair (from two extra, untimed single-direction runs). */
@@ -145,9 +152,83 @@ export type QueryResponse = {
   metrics: DemoMetrics
   /** The stored cell that answered; swapped when the request names its sides in the other order. */
   cell: { a: Discipline; b: Discipline; swapped: boolean }
-  /** Live only: whether the live pairs equal the recorded, verified ones. */
+  /** The request's move, or null. */
+  move: Move | null
+  /** Live only: whether the live pairs equal the recorded, verified ones (null for a move: nothing recorded). */
   livePairsEqualRecorded: boolean | null
+  /** Replay: when Pierce recorded the pairs and direction bits (the direction runs, which reproduced the verified
+   *  pairs exactly); null live or without a direction recording. */
+  recordedAt: string | null
   source: Source
+}
+
+// --- inside pierce -------------------------------------------------------------------------------------------
+
+/** POST /api/demo/pair-hits: how the join finds one pair. Live only (replay: 422 not_recorded). One diagnostic run
+ *  of a query restricted to the two elements, plus writing every hit: never show its time as a join time.
+ *  `limit` (default 10000) caps the hits returned; hitCount counts them all. */
+export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; limit?: number; source?: Source }
+/** A traced edge: [edge index, x0, y0, z0, x1, y1, z1], scene frame (the moved side moved, the other fixed). */
+export type Ray = [number, number, number, number, number, number, number]
+export type PairHit = {
+  /** Whose edge crossed the other's triangle, in request order. */
+  from: 'a' | 'b'
+  edge: number; triangle: number
+  /** Distance from the edge's start to the crossing; `point` = start + t · direction (from Pierce's t). */
+  t: number; point: Point | null
+  /** The crossed triangle's corners, scene frame. */
+  vertices: [Point, Point, Point]
+}
+export type PairHitsResponse = {
+  bundleId: string
+  cell: { a: Discipline; b: Discipline; swapped: boolean }
+  a: ElementRef; b: ElementRef; move: Move | null
+  /** Whether the join finds this pair; without it there are no hits. */
+  found: boolean
+  /** Every traced edge of each element, in request order; empty for a direction not traced. A ventilation element
+   *  can have about 15k edges (replies up to about 1.2 MB). */
+  rays: { a: Ray[]; b: Ray[] }
+  hits: PairHit[]
+  /** Hits in `hits` by side; hitCount counts every hit, truncated when more than `limit` were found. */
+  counts: { fromA: number; fromB: number }
+  hitCount: number; truncated: boolean; limit: number
+  metrics: { source: 'live'; queryMs: number | null; rawHits: number | null; activeEdges: [number, number] | null
+    program: 'plain' | 'extended' | null; diagnostic: string; backendMs: number }
+  source: 'live'
+}
+
+// --- what if -------------------------------------------------------------------------------------------------
+
+/** POST /api/demo/sweep: pair counts while the `moved` side slides along `axis` from `from` to `to` metres in
+ *  `steps` offsets (1–201, each within ±5 m). One worker sweep: nothing is rebuilt, one hash table serves every
+ *  offset. Live runs it 3 times and reports the median run. Replay answers only the recorded What-if presets
+ *  (E3: −1 to +1 m in 41 steps, no masks); anything else is 422 not_recorded. */
+export type SweepRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; from: number; to: number; steps: number; source?: Source }
+export type SweepResponse = {
+  bundleId: string
+  cell: { a: Discipline; b: Discipline; swapped: boolean }
+  moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'
+  /** The moved side's displacement per offset, in metres (the float32 values the worker applied). */
+  offsets: number[]
+  counts: number[]
+  /** Per offset: from its start to its count (clearing the table, the traces, any regrow, counting). Not a
+   *  query's queryMs: a single query also estimates, allocates its table and downloads its pairs. */
+  queryMs: number[]; traceMs: number[]; attempts: number[]
+  /** The whole sweep (estimate, masks, allocation, every offset), median of the runs; runsMs has each run. */
+  nativeMs: number; runsMs: number[]
+  estimationMs: number; estimateCached: boolean; masksMs: number
+  sizing: { source: 'recorded' | 'nearest-offset'; pairs: number }; gridEstimate: number
+  /** Stored cell order, as in DemoMetrics. */
+  selectedObjects: [number, number]; activeEdges: [number, number]; sourceSelection: [SourceSelection, SourceSelection]
+  masksAppliedBy: string | null
+  /** Whether the count at offset 0 equals the recorded pairs inside the masks; null when 0 is not an offset. */
+  zeroEqualsRecorded: boolean | null
+  query: { sql: string; plan: string[] }
+  /** Live only. */
+  warmup?: Warmup
+  /** Replay only: when the answer was recorded live, on which GPU and Pierce commit. */
+  recordedAt?: string; device?: string | null; pierceCommit?: string | null
+  backendMs: number; source: Source
 }
 
 // --- rule cards ----------------------------------------------------------------------------------------------
@@ -200,16 +281,12 @@ export type RuleResponse<Row = PassageRow | OpeningRow> = {
   verifier: (Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier : Verifier | OpeningVerifier) | null
   source: Source; livePairsEqualRecorded: boolean; backendMs: number
   warmup: Warmup | null
+  /** Replay: when Pierce ran and verified the fire joins (the fire datasets' preparation); null live. */
+  recordedAt: string | null
 }
 
 // --- planned (not served yet) --------------------------------------------------------------------------------
 
-/** POST /api/demo/sweep (plans A3, A7). */
-export type SweepRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; from: number; to: number; steps: number; source?: Source }
-export type SweepResponse = { offsets: number[]; counts: number[]; queryMs: number[]; attempts: number[]; nativeMs: number; backendMs: number; source: Source }
-/** POST /api/demo/pair-hits (plan A6). */
-export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; source?: Source }
-export type PairHitsResponse = { rays: { a: number[][]; b: number[][] }; hits: { from: 'a' | 'b'; ray: number; triangle: number; point: Point }[]; metrics: DemoMetrics }
 /** Recorded baseline costs per move (plan E3). */
 export type WhatIfBaselines = {
   measuredAt: string; hardware: object
@@ -226,8 +303,9 @@ export type PaperScale = {
 
 // --- errors and requests -------------------------------------------------------------------------------------
 
-export type ApiErrorCode = 'busy' | 'memory_budget_exceeded' | 'not_available' | 'stale_bundle'
-/** 409 busy (the GPU is in use; retry), 409 stale_bundle (reload), 422 not_available or memory_budget_exceeded. */
+export type ApiErrorCode = 'busy' | 'memory_budget_exceeded' | 'not_available' | 'not_recorded' | 'stale_bundle'
+/** 409 busy (the GPU is in use; retry), 409 stale_bundle (reload), 422 not_available, not_recorded (replay has no
+ *  recording of this question; ask live) or memory_budget_exceeded. */
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code: ApiErrorCode | null) { super(message) }
 }
@@ -254,4 +332,6 @@ export const demoApi = {
   query: (request: QueryRequest, signal?: AbortSignal) => post<QueryResponse>('/query', request, signal),
   rule: <Row extends PassageRow | OpeningRow = PassageRow | OpeningRow>(request: RuleRequest, signal?: AbortSignal) =>
     post<RuleResponse<Row>>('/rule', request, signal),
+  sweep: (request: SweepRequest, signal?: AbortSignal) => post<SweepResponse>('/sweep', request, signal),
+  pairHits: (request: PairHitsRequest, signal?: AbortSignal) => post<PairHitsResponse>('/pair-hits', request, signal),
 }

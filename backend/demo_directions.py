@@ -65,6 +65,14 @@ def load_flags(directory, a, b, count):
     return flags if len(flags) == count else None
 
 
+def recording(directory):
+    """The direction recording's manifest (recordedAt, pierceCommit, per-cell counts), or None."""
+    path = Path(directory) / FOLDER / "manifest.json"
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def record(bundle_id=None, runner=None):
     import numpy as np
 
