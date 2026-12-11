@@ -12,6 +12,18 @@ from backend.tests.test_demo_rules import FIRE, joins, np
 BUNDLE = "b" * 32
 
 
+def masked(pairs, options):
+    """What the worker returns for a masked query: the whole join's pairs inside maskA and maskB (RUNTIME.md)."""
+    import base64
+
+    pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    for column, name in ((0, "maskA"), (1, "maskB")):
+        if name in options:
+            bits = np.unpackbits(np.frombuffer(base64.b64decode(options[name]), dtype=np.uint8), bitorder="little")
+            pairs = pairs[bits[pairs[:, column]].astype(bool)]
+    return pairs.tolist()
+
+
 def element(name="x", cls="IfcFlowSegment"):
     return {"name": name, "class": cls, "storey": 0.0}
 
@@ -87,11 +99,13 @@ class DemoApiTests(unittest.TestCase):
 
             def time_matrix(jobs, runs, **options):
                 results = []
-                for key, paths, counts, expected in jobs:
+                for key, paths, counts, expected, query_options in jobs:
                     a, b = key.split("-")[-2:]
-                    results.append({"pairs": recorded[(a, b)].tolist(), "queryExecutionMs": 2.0,
-                                    "queryRunsMs": [2.0] * runs, "resultCount": len(recorded[(a, b)]),
-                                    "hashAttempts": 1, "datasetReads": 0, "residentGpuBytes": 1})
+                    pairs = masked(recorded[(a, b)], query_options)
+                    results.append({"pairs": pairs, "queryExecutionMs": 2.0, "queryRunsMs": [2.0] * runs,
+                                    "resultCount": len(pairs), "hashAttempts": 1, "datasetReads": 0,
+                                    "residentGpuBytes": 1, "activeEdges": [10, 20],
+                                    "program": "extended" if query_options else "plain"})
                 return results, {"passes": 3}
 
             runner = Mock(time_ifc_matrix=Mock(side_effect=time_matrix))
@@ -101,9 +115,27 @@ class DemoApiTests(unittest.TestCase):
             self.assertTrue(body["livePairsEqualRecorded"])
             pierce = [s for s in body["steps"] if s["kind"] == "pierce"]
             self.assertEqual([s["ms"] for s in pierce], [6.0, 6.0])
-            self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 6)
+            jobs = {job[0].split("-", 2)[2]: job[4] for job in runner.time_ifc_matrix.call_args.args[0]}
+            self.assertEqual(len(jobs), 6)
+            # At >= 20 every skin and opening counts, so only ventilation is masked: its fire damper (7) is left out.
+            self.assertEqual({name: sorted(options) for name, options in jobs.items() if options},
+                             {"skins-ventilation": ["maskB"]})
+            self.assertEqual(masked([[0, 6], [0, 7], [0, 8]], jobs["skins-ventilation"]), [[0, 6], [0, 8]])
+            self.assertEqual((pierce[0]["masksAppliedBy"], pierce[0]["fireDampersExcluded"]),
+                             ("worker (query-time masks)", 1))
             self.assertEqual(pierce[0]["cells"][0]["metrics"]["source"], "live")
+            self.assertEqual(pierce[0]["cells"][0]["metrics"]["activeEdges"], [10, 20])
             self.assertEqual(body["query"]["plan"][0], "Pierce: overlap(services, skins of rated plates)")
+            # At >= 60 only slab 0's skins count: the skins side is masked too, and the rows match replay.
+            body = client.post("/api/demo/rule", json={"rule": "through-rated-no-opening", "minRating": 60,
+                                                       "source": "live"}).json()
+            jobs = {job[0].split("-", 2)[2]: job[4] for job in runner.time_ifc_matrix.call_args.args[0]}
+            self.assertEqual(sorted(jobs["skins-plumbing"]), ["maskA"])
+            self.assertTrue(body["livePairsEqualRecorded"])
+            replay = client.post("/api/demo/rule", json={"rule": "through-rated-no-opening", "minRating": 60}).json()
+            self.assertEqual(body["rows"], replay["rows"])
+            self.assertEqual([s["pairs"] for s in body["steps"]], [s["pairs"] for s in replay["steps"]])
+            self.assertEqual(replay["steps"][0]["masksAppliedBy"], "backend filter of the recorded pairs")
 
     def test_assets(self):
         with tempfile.TemporaryDirectory() as root:
@@ -129,7 +161,8 @@ class DemoApiTests(unittest.TestCase):
                                                         "b": {"discipline": "structure"}}).json()
             self.assertEqual(body["pairs"], [[6, 0, 3]])
             self.assertEqual(body["selection"]["a"], {"elements": 4, "of": 9, "edges": None})
-            self.assertEqual(body["metrics"]["masksAppliedBy"], "backend filter on the whole join")
+            self.assertEqual(body["metrics"]["masksAppliedBy"], "backend filter of the recorded pairs")
+            self.assertEqual(body["query"]["plan"][1], "backend: keep the recorded pairs inside the masks")
             self.assertIn("a.class IN ('IfcFlowFitting')", body["query"]["sql"])
             for request, status, code in [
                 ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 503, "not_available"),
@@ -183,6 +216,41 @@ class DemoApiTests(unittest.TestCase):
             # The timed run is the plain query; the direction runs come separately.
             self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 1)
             self.assertEqual(len(runner.ifc_directions.call_args.args[0]), 1)
+            self.assertEqual(runner.time_ifc_matrix.call_args.args[0][0][4], {})
+            self.assertIsNone(body["metrics"]["masksAppliedBy"])
+
+    def test_live_query_masks_in_the_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            recorded = [[0, 1], [0, 6]]
+
+            def time_matrix(jobs, runs, **options):
+                pairs = masked(recorded, jobs[0][4])
+                return [{"pairs": pairs, "queryExecutionMs": 1.0, "queryRunsMs": [1.0] * runs,
+                         "resultCount": len(pairs), "activeEdges": [12, 40], "program": "extended",
+                         "selectedObjects": [1, 4], "sourceSelection": ["all", "list"]}], {"passes": 0}
+
+            runner = Mock(time_ifc_matrix=Mock(side_effect=time_matrix), memory=None,
+                          ifc_directions=Mock(side_effect=lambda jobs: {jobs[0][0]: ([[0, 6]], [[0, 6]])}),
+                          last_directions={f"ifc-{BUNDLE}-structure-ventilation": {"rawHitsByDirection": [3, 9]}})
+            client = self.client(root, runner)
+            # Asked in the other order: the ventilation mask goes to the stored cell's B side.
+            body = client.post("/api/demo/query", json={
+                "a": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]}, "b": {"discipline": "structure"},
+                "source": "live"}).json()
+            job = runner.time_ifc_matrix.call_args.args[0][0]
+            self.assertEqual(sorted(job[4]), ["maskB"])
+            self.assertEqual(runner.ifc_directions.call_args.args[0][0][4], job[4])
+            self.assertEqual(body["pairs"], [[6, 0, 3]])
+            self.assertTrue(body["livePairsEqualRecorded"])
+            self.assertEqual(body["metrics"]["masksAppliedBy"], "worker (query-time masks)")
+            self.assertEqual(body["query"]["plan"], [
+                "Pierce: overlap join of the stored cell structure × ventilation with query-time masks"
+                " (answered in the other order)"])
+            # Active edges in the request's order; the metrics keep the stored cell's.
+            self.assertEqual((body["selection"]["a"]["edges"], body["selection"]["b"]["edges"]), (40, 12))
+            self.assertEqual(body["metrics"]["rawHitsByDirection"], [3, 9])
+            self.assertEqual(body["metrics"]["sourceSelection"], ["all", "list"])
 
     def test_prepare_warms_every_cell_and_state_follows_residency(self):
         import time

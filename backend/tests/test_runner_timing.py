@@ -1,6 +1,7 @@
 """PierceRunner.time_ifc_matrix: which pass it reports, and which warm-up it runs."""
 import time
 import unittest
+from pathlib import Path
 
 from backend.runner import PierceRunner
 
@@ -59,6 +60,45 @@ class TimingTests(unittest.TestCase):
         for bad in ([[2, 0]], [[0, 3]], [[-1, 0]], [[0]], [[0, 1.5]], [[0, 1, 2]]):
             self.assertIsNone(PierceRunner._valid_pairs(bad, 1, (2, 3)), bad)
         self.assertIsNone(PierceRunner._valid_pairs([[0, 1]], 2, (2, 3)))
+
+    def test_jobs_with_options_speak_protocol_4(self):
+        runner = PierceRunner()
+        runner.health = lambda: {}
+        runner._start = lambda: None
+        runner.last_status = {"datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "runtimeInitializationUs": 0,
+                              "datasetGpuBytes": 0}
+        sent = []
+
+        def exchange(command, version=3, **arguments):
+            sent.append((command, version, arguments))
+            direction = arguments.get("directions")
+            hits = {"aToB": [5, 0], "bToA": [0, 7]}.get(direction)
+            runner.resident = {"k": {"pairHandle": "h", "datasetLoadMs": 0.0, "lastResult": {
+                "resultCount": 1, "rawHitsByDirection": hits, "traceDirectionsMs": [0.5, 0.0] if direction else None}}}
+            return {"resultPairs": [[0, 1]]}
+
+        runner._exchange = exchange
+        runner.resident = {"k": {"pairHandle": "h", "datasetLoadMs": 0.0, "lastResult": None}}
+        paths = (Path("a.pre"), Path("b.pre"))
+        runner._run_ifc_cell("k", paths, (1, 2), 4)
+        runner._run_ifc_cell("k", paths, (1, 2), 4, {"maskB": "AQ=="})
+        self.assertEqual([(version, arguments.get("maskB")) for _, version, arguments in sent], [(3, None), (4, "AQ==")])
+        self.assertEqual(sent[1][2]["expectedPairCount"], 4)
+        sent.clear()
+        runner.ifc_directions([("k", paths, (1, 2), 4, {"maskA": "AQ=="})])
+        self.assertEqual([(version, arguments["directions"], arguments["maskA"]) for _, version, arguments in sent],
+                         [(4, "aToB", "AQ=="), (4, "bToA", "AQ==")])
+        self.assertEqual(runner.last_directions["k"]["rawHitsByDirection"], [5, 7])
+
+    def test_protocol_4_fields_are_validated(self):
+        fields = {"predicate": "overlap", "directions": "both", "program": "extended", "selectedObjects": [3, 9],
+                  "sourceSelection": ["list", "mask"], "activeEdges": [120, 4000], "rawHitsByDirection": None}
+        self.assertEqual(PierceRunner._v4_result(fields), fields)
+        self.assertEqual(PierceRunner._v4_result({"resultCount": 1}), {})  # a version-3 reply
+        for key, bad in (("activeEdges", [1]), ("activeEdges", [1, -1]), ("sourceSelection", ["all", 3]),
+                         ("program", None), ("selectedObjects", None)):
+            with self.assertRaises(ValueError, msg=key):
+                PierceRunner._v4_result({**fields, key: bad})
 
     def test_logs_leave_out_the_pairs(self):
         logged = PierceRunner._loggable({"ok": True, "data": {"resultPairs": [[0, 1]] * 3, "pairs": []}})

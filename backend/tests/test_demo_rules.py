@@ -52,7 +52,8 @@ class RuleTests(unittest.TestCase):
         result = rules.r1(FIRE, joins())
         self.assertEqual(keys(result["rows"]), {("plumbing", 1, "structure", 0), ("ventilation", 8, "architecture", 5)})
         self.assertEqual([s["kind"] for s in result["steps"]], ["pierce", "backend", "pierce", "backend"])
-        self.assertEqual(result["steps"][0]["masks"]["fireDampersLeftOut"], 2)
+        self.assertEqual(result["steps"][0]["masks"], {"skins": 4})
+        self.assertEqual(result["steps"][0]["fireDampersExcluded"], 1)  # elements, masked out before the join
         self.assertEqual(result["steps"][1]["pairs"], 3)
         self.assertEqual(result["steps"][3]["dropped"], 1)
         self.assertIn("NOT EXISTS", result["query"]["sql"])
@@ -62,6 +63,20 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(keys(rules.r1(FIRE, joins(), groups={"wall"})["rows"]), {("ventilation", 8, "architecture", 5)})
         with_dampers = rules.r1(FIRE, joins(), exclude_dampers=False)
         self.assertIn(("ventilation", 7, "architecture", 5), keys(with_dampers["rows"]))
+
+    def test_join_masks_are_what_the_rules_keep(self):
+        counts = {"ventilation": 9, "plumbing": 4, "electrical": 1}
+        masks = rules.join_masks(FIRE, "through-rated-no-opening", service_counts=counts, min_rating=60)
+        self.assertEqual(sorted(masks), sorted(joins()))
+        skins, ventilation = masks[("skins", "ventilation")]
+        self.assertEqual((skins.tolist(), ventilation.tolist()), ([True, True, False, False], [True] * 7 + [False, True]))
+        self.assertIsNone(masks[("skins", "plumbing")][1])
+        # Filtering every join by its masks first changes nothing in the rows.
+        kept = {key: rules.keep(pairs, masks[key]) for key, pairs in joins().items()}
+        self.assertEqual(rules.r1(FIRE, kept, min_rating=60), rules.r1(FIRE, joins(), min_rating=60))
+        self.assertEqual(kept[("skins", "ventilation")].tolist(), [])
+        r3 = rules.join_masks(FIRE, "openings-use", service_counts=counts, services=("plumbing",))
+        self.assertEqual(sorted(r3), [("openings", "plumbing")])
 
     def test_r3_reports_used_and_unused_openings(self):
         result = rules.r3(FIRE, joins())
