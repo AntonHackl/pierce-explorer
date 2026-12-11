@@ -1,12 +1,18 @@
 """Record how TOUCH, Face and Pierce spend their work on every cell of the Sixty5 clash matrix.
 
-    python -m backend.ifc_baselines [--bundle ID] [--pierce-only]
+    python -m backend.ifc_baselines [--bundle ID | --demo] [--pierce-only]
 
 TOUCH and Face run in WSL (as in the scale experiment). TOUCH is built with backend/baseline_counters.patch:
 it counts its box and triangle tests exactly and times each phase, without changing the algorithm. Face is built unchanged. TOUCH builds its tree on the
 discipline with fewer elements: tested on all nine cells, that direction was the faster one or tied.
-Pierce runs through the demo's own live runner on the GPU. Every system must return the bundle's recorded
-pairs, or the recording fails.
+Pierce runs through the demo's own live runner on the GPU. Pierce must return exactly the bundle's recorded pairs,
+and TOUCH and Face must return them too. Face and TOUCH count surfaces that only touch, which Pierce's edge test
+may not: a baseline may report extra pairs only if each of them only touches (backend/ifc_baselines_touch.py);
+they are recorded as their own category. Any other difference fails the recording. Each cell also records how
+many of its pairs only touch, by the same CPU test.
+
+Every measurement waits for a quiet machine: no other Pierce process on the GPU and no compiler running in
+Windows or WSL. The WSL steps hold the benchmark lock of scale_wsl.py.
 
 Writes <bundle>/baselines.json (times and totals per cell) and <bundle>/baselines/<a>-<b>.json (TOUCH's
 work per element and per candidate), which /api/ifc/{id}/baselines serves.
@@ -19,6 +25,7 @@ from pathlib import Path
 from statistics import median
 import struct
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
 from .paths import demo_dir
@@ -75,7 +82,54 @@ def check_pairs(system, found, recorded, cell):
                              f"the bundle records {len(recorded)}; they must be identical.")
 
 
-def record_touch(bundle_id, manifest, cell, recorded, scratch):
+def check_baseline_pairs(system, found, recorded, cell, touching):
+    """A baseline must find every recorded pair; extra pairs are allowed only when their surfaces only touch.
+
+    `touching(pairs)` classifies pairs ({'touch': [...], 'crossing': [...]}). Returns the touch-only extras."""
+    missing, extra = recorded - found, found - recorded
+    if missing:
+        raise RecordingError(f"{system} misses {len(missing)} of the recorded pairs for {cell['a']} x {cell['b']}, "
+                             f"for example {sorted(missing)[:5]}.")
+    if not extra:
+        return []
+    classes = touching(extra)
+    if classes["crossing"]:
+        raise RecordingError(f"{system} found {len(classes['crossing'])} pairs for {cell['a']} x {cell['b']} whose "
+                             f"surfaces cross but which Pierce did not record, e.g. {classes['crossing'][:5]}.")
+    return sorted(classes["touch"])
+
+
+COMPILERS = ("cl.exe", "nvcc.exe", "cicc.exe", "ptxas.exe", "link.exe")
+
+
+def busy(own_pids=()):
+    """What would distort a measurement right now: other Pierce GPU processes and running compilers."""
+    reasons = []
+    try:
+        gpu = subprocess.check_output(["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
+                                      text=True, timeout=30)
+        for line in gpu.splitlines():
+            pid, _, name = line.partition(",")
+            if "pierce_" in name and pid.strip().isdigit() and int(pid) not in own_pids:
+                reasons.append(f"GPU: {name.strip()} (pid {pid.strip()})")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    tasks = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True, errors="replace", timeout=30)
+    names = {line.split(",")[0].strip('"').lower() for line in tasks.splitlines() if line}
+    reasons += [f"Windows: {name}" for name in COMPILERS if name in names]
+    wsl_ps = subprocess.run(["wsl.exe", "-d", "Ubuntu-24.04", "--", "ps", "-eo", "comm="], capture_output=True,
+                            text=True, errors="replace", timeout=60).stdout.split()
+    reasons += [f"WSL: {name}" for name in ("cc1plus", "nvcc", "ninja", "make", "ld") if name in wsl_ps]
+    return reasons
+
+
+def wait_until_quiet(own_pids=(), poll_s=30):
+    while reasons := busy(own_pids):
+        print(f"  Waiting before measuring: {', '.join(reasons)}", flush=True)
+        time.sleep(poll_s)
+
+
+def record_touch(bundle_id, manifest, cell, recorded, scratch, touching):
     a, b = cell["a"], cell["b"]
     tree = tree_side(manifest, a, b)
     probe = b if tree == a else a
@@ -83,7 +137,8 @@ def record_touch(bundle_id, manifest, cell, recorded, scratch):
                  timeout=WSL_TIMEOUT_S, script="ifc_baselines_wsl.py")
     candidates, work = touch_work(scratch / "touch-candidates.csv", scratch / "touch-objects.csv",
                                   tree, a, len(manifest["elements"][probe]))
-    check_pairs("TOUCH", {(x, y) for x, y, accepted, _ in candidates if accepted}, recorded, cell)
+    extra = check_baseline_pairs("TOUCH", {(x, y) for x, y, accepted, _ in candidates if accepted}, recorded, cell,
+                                 touching)
     counters = result["counters"]
     if counters["candidates"] != len(candidates):
         raise RecordingError(f"TOUCH's candidate count disagrees with its own candidate file for {a} x {b}.")
@@ -94,7 +149,7 @@ def record_touch(bundle_id, manifest, cell, recorded, scratch):
     middle = median_run(runs, "queryMs")
     summary = {
         "medianMs": middle["queryMs"], "filterMs": middle["filterMs"], "refineMs": middle["refineMs"],
-        "runsMs": [run["queryMs"] for run in runs],
+        "runsMs": [run["queryMs"] for run in runs], "touchOnlyExtra": extra,
         "treeBuildMedianMs": median(run["treeBuildMs"] for run in runs),
         "objectTreesMedianMs": median(run["objectTreesMs"] for run in runs),
         **{key: counters[key] for key in ("candidates", "accepted", "descentTests", "leafTests", "objectTests",
@@ -104,13 +159,12 @@ def record_touch(bundle_id, manifest, cell, recorded, scratch):
     return tree, probe, summary, detail
 
 
-def record_face(bundle_id, cell, recorded, scratch):
+def record_face(bundle_id, cell, recorded, scratch, touching):
     result = wsl("face", bundle_id, cell["a"], cell["b"], FACE_RUNS, wsl_path(scratch),
                  timeout=WSL_TIMEOUT_S, script="ifc_baselines_wsl.py")
     with open(scratch / "face-pairs.csv", newline="") as stream:
         found = {(int(row["a_object_id"]), int(row["b_object_id"])) for row in csv.DictReader(stream)}
-    check_pairs("Face", found, recorded, cell)
-    return result
+    return {**result, "touchOnlyExtra": check_baseline_pairs("Face", found, recorded, cell, touching)}
 
 
 def pre_edges(path):
@@ -124,6 +178,7 @@ def record_pierce(bundle_id, directory, manifest, recorded_pairs):
     from .ifc_api import live_cell
 
     jobs = [live_cell(bundle_id, directory, manifest, entry) for entry in manifest["cells"]]
+    wait_until_quiet()
     runner = PierceRunner()
     rounds = []
     try:
@@ -157,11 +212,12 @@ def write_json(path, document):
     pending.replace(path)
 
 
-def load_bundle(bundle_id=None):
+def load_bundle(bundle_id=None, *, demo=False):
     """The bundle's ID, directory, manifest and recorded pair set per cell."""
     from .ifc_api import matrix_bundle
 
-    bundle_id = bundle_id or json.loads((IFC_ROOT / "building.json").read_text(encoding="utf-8"))["id"]
+    pointer = IFC_ROOT / ("demo-building.json" if demo else "building.json")
+    bundle_id = bundle_id or json.loads(pointer.read_text(encoding="utf-8"))["id"]
     directory, manifest = matrix_bundle(bundle_id)
     recorded = [set(struct.iter_unpack("<II", (directory / cell["file"]).read_bytes())) for cell in manifest["cells"]]
     return bundle_id, directory, manifest, recorded
@@ -171,9 +227,9 @@ def gpu_name():
     return subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
 
 
-def record_pierce_only(bundle_id=None):
+def record_pierce_only(bundle_id=None, *, demo=False):
     """Time Pierce again and keep the recorded TOUCH and Face results, which do not depend on it."""
-    bundle_id, directory, manifest, recorded = load_bundle(bundle_id)
+    bundle_id, directory, manifest, recorded = load_bundle(bundle_id, demo=demo)
     document = json.loads((directory / "baselines.json").read_text(encoding="utf-8"))
     if [(cell["a"], cell["b"]) for cell in document["cells"]] != [(cell["a"], cell["b"]) for cell in manifest["cells"]]:
         raise RuntimeError("baselines.json does not match the bundle's cells; record all systems again.")
@@ -186,8 +242,16 @@ def record_pierce_only(bundle_id=None):
     print(f"Wrote {directory / 'baselines.json'}", flush=True)
 
 
-def record(bundle_id=None):
-    bundle_id, directory, manifest, recorded = load_bundle(bundle_id)
+def touch_classifier(directory, a, b):
+    from .ifc_baselines_touch import classify_pairs
+    from .ifc_fire_check import Bundle
+
+    bundle = Bundle(directory)
+    return lambda pairs: classify_pairs(bundle, a, b, pairs)
+
+
+def record(bundle_id=None, *, demo=False):
+    bundle_id, directory, manifest, recorded = load_bundle(bundle_id, demo=demo)
     print("Building TOUCH (with work counters) and Face in WSL...", flush=True)
     wsl("build", wsl_path(ROOT / "Pierce/baselines/face"), wsl_path(ROOT / "backend/baseline_counters.patch"),
         timeout=WSL_TIMEOUT_S, script="ifc_baselines_wsl.py")
@@ -195,12 +259,19 @@ def record(bundle_id=None):
     cells, details = [], []
     for cell, pairs in zip(manifest["cells"], recorded):
         print(f"{cell['a']} x {cell['b']}: TOUCH and Face", flush=True)
+        touching = touch_classifier(directory, cell["a"], cell["b"])
         with TemporaryDirectory(prefix="pierce-ifc-baselines-") as temporary:
             scratch = Path(temporary)
-            tree, probe, touch, detail = record_touch(bundle_id, manifest, cell, pairs, scratch)
-            face = record_face(bundle_id, cell, pairs, scratch)
+            wait_until_quiet()
+            tree, probe, touch, detail = record_touch(bundle_id, manifest, cell, pairs, scratch, touching)
+            wait_until_quiet()
+            face = record_face(bundle_id, cell, pairs, scratch, touching)
+        print(f"{cell['a']} x {cell['b']}: which recorded pairs only touch (CPU)", flush=True)
+        recorded_classes = touching(pairs)
         cells.append({"a": cell["a"], "b": cell["b"], "pairCount": cell["pairCount"], "treeSide": tree,
-                      "probeSide": probe, "touch": touch, "face": face})
+                      "probeSide": probe, "touchOnly": {"count": len(recorded_classes["touch"]),
+                                                        "pairs": recorded_classes["touch"]},
+                      "touch": touch, "face": face})
         details.append(detail)
     print("Pierce on the GPU", flush=True)
     for entry, pierce in zip(cells, record_pierce(bundle_id, directory, manifest, recorded)):
@@ -221,7 +292,12 @@ def record(bundle_id=None):
                      "reported separately. Tree on the discipline with fewer elements.",
             "face": f"Median of {FACE_RUNS} runs after one warm-up, in WSL. Query time without building its "
                     "triangle tree.",
-            "verified": "TOUCH, Face and Pierce each returned exactly the bundle's recorded pairs in every cell.",
+            "verified": "Pierce returned exactly the bundle's recorded pairs in every cell, and TOUCH and Face "
+                        "returned all of them. Extra baseline pairs (touchOnlyExtra) are pairs whose surfaces only "
+                        "touch; any other difference fails the recording.",
+            "touchOnly": "Pairs where no edge of either element passes strictly through the other's surface: they "
+                         "meet only along a boundary (coplanar faces, an edge or vertex on a face). Exact CPU test "
+                         "on the float32 coordinates (backend/ifc_baselines_touch.py).",
         },
         "cells": cells,
     })
@@ -231,7 +307,8 @@ def record(bundle_id=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bundle", help="Bundle ID (default: the prepared whole-building bundle)")
+    parser.add_argument("--demo", action="store_true", help="Record the demo bundle (demo-building.json)")
     parser.add_argument("--pierce-only", action="store_true",
                         help="Time only Pierce again and keep the recorded TOUCH and Face results")
     arguments = parser.parse_args()
-    (record_pierce_only if arguments.pierce_only else record)(arguments.bundle)
+    (record_pierce_only if arguments.pierce_only else record)(arguments.bundle, demo=arguments.demo)
