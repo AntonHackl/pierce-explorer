@@ -9,7 +9,7 @@
 ## Running the demo
 
 - Ports are fixed per checkout. The main checkout always uses backend 8742 and frontend 5742, away from the common defaults (5173, 8000) that other local projects use. A worktree uses `PIERCE_API_PORT` (8742+N) and `PIERCE_WEB_PORT` (5742+N) from its `.worktree-env` file. Vite reads both and proxies `/api` to the backend.
-- `scripts/t3-dev.ps1 backend` and `scripts/t3-dev.ps1 frontend` start the servers with this checkout's ports and env; `scripts/t3-dev.ps1 test` runs the unit tests and the frontend build (no GPU). By hand: `python -m uvicorn backend.main:app --host 127.0.0.1 --port $env:PIERCE_API_PORT` from the repository root and `pnpm dev` from `frontend/`, after loading the env file.
+- `scripts/t3-dev.ps1 backend` and `scripts/t3-dev.ps1 frontend` start the servers with this checkout's ports and env; `scripts/t3-dev.ps1 replay-backend` starts the backend so that every `/api/demo` question is answered from recordings, never the GPU. `scripts/t3-dev.ps1 test` runs the unit tests and the frontend build (no GPU). By hand: `python -m uvicorn backend.main:app --host 127.0.0.1 --port $env:PIERCE_API_PORT` from the repository root and `pnpm dev` from `frontend/`, after loading the env file.
 - Before starting, check whether a server from this checkout is already listening on its ports and reuse it instead of starting a second one. If something else holds one of them, say so rather than moving the demo to another port; "address in use" does not mean your server is running.
 
 ## Dependencies

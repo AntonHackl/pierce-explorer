@@ -1,36 +1,95 @@
-"""Demo API: the "Ask the building" rule cards over the demo bundle and its fire datasets (plan C3/C5, first slice).
+"""Demo API over the demo bundle and its fire datasets (plan C3). Its contract is frontend/src/demo/api.ts.
 
-POST /api/demo/rule runs a rule card. With source "replay" the joins come from the bundle's verified pair files;
-with "live" the resident worker runs them (warm GPU, median of the timed passes) and the live pairs are compared
-with the recorded ones. Every step says whether Pierce or the backend did it.
+Assets: GET /building (summary), /manifest (the bundle manifest), /fire (the fire manifest), /fire/mesh/{name}.
+Questions: POST /rule runs a rule card (C5), POST /query a free overlap query between two disciplines (C2).
+
+Every question can be answered from recordings ("replay": the bundle's verified pair files and the recorded
+direction runs, no GPU) or by the resident worker ("live": warm GPU, median of the timed passes, live pairs
+compared with the recorded ones). PIERCE_DEMO_SOURCE=replay forces replay for the whole backend. Each response
+says which one answered, and every step says whether Pierce or the backend did it.
+
+Errors are {"detail": text, "code": "busy" | "memory_budget_exceeded" | "not_available" | "stale_bundle" | null}.
 """
 import json
+import os
 import re
 import time
 from functools import lru_cache
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
 
-from . import demo_rules as rules
+from . import demo_query, demo_rules as rules
+from .demo_directions import flags_for, load_flags
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
 from .runner import DemoError
 
-router = APIRouter(prefix="/api/demo")
 IFC_ROOT = demo_dir() / "ifc"
 LIVE_RUNS = 5
+Discipline = Literal["structure", "architecture", "ventilation", "plumbing", "electrical"]
 Service = Literal["ventilation", "plumbing", "electrical"]
+Source = Literal["replay", "live"]
+
+
+class DemoApiError(Exception):
+    def __init__(self, status, detail, code=None):
+        super().__init__(detail)
+        self.status, self.detail, self.code = status, detail, code
+
+
+class DemoRoute(APIRoute):
+    """Turns DemoApiError and the runner's DemoError into the contract's error body."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def route(request):
+            try:
+                return await handler(request)
+            except DemoApiError as error:
+                return JSONResponse({"detail": error.detail, "code": error.code}, error.status)
+            except DemoError as error:
+                code = error.code or ("busy" if error.status_code == 409 else None)
+                return JSONResponse({"detail": str(error), "code": code, **({"details": error.details}
+                                                                            if error.details else {})},
+                                    error.status_code)
+
+        return route
+
+
+router = APIRouter(prefix="/api/demo", route_class=DemoRoute)
+
+
+class Side(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    discipline: Discipline
+    classes: Optional[List[str]] = None
+    floors: Optional[List[int]] = None
+
+
+class QueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bundleId: Optional[str] = None
+    a: Side
+    b: Side
+    predicate: Literal["overlap", "containment", "intersection"] = "overlap"
+    offset: Optional[dict] = None
+    source: Source = "replay"
 
 
 class RuleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    bundleId: Optional[str] = None
     rule: Literal["through-rated-no-opening", "openings-use"]
     minRating: Literal[20, 30, 60, 120] = 60
-    services: List[Service] = list(rules.SERVICES)
+    services: List[Service] = Field(default_factory=lambda: list(rules.SERVICES))
     groups: Optional[List[Literal["wall", "slab", "board/cladding"]]] = None
-    source: Literal["replay", "live"] = "replay"
+    floors: Optional[List[int]] = None
+    source: Source = "replay"
 
 
 @lru_cache(maxsize=4)
@@ -38,23 +97,37 @@ def _read(path, stamp):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def read(path):
+def read(path, prepare="backend.prepare_ifc_fire"):
     try:
         return _read(path, path.stat().st_mtime_ns)
     except FileNotFoundError as error:
-        raise HTTPException(503, f"{path.name} is missing. Run python -m backend.prepare_ifc_fire.") from error
+        raise DemoApiError(503, f"{path.name} is missing. Run python -m {prepare}.", "not_available") from error
 
 
-def demo_bundle():
+def floor_index(directory, wanted):
+    """The bundle's floors.json (plan B3) when a request filters by floor, else None."""
+    return read(directory / "floors.json", "backend.prepare_ifc_floors") if wanted else None
+
+
+def demo_bundle(expected=None):
     pointer = IFC_ROOT / "demo-building.json"
     if not pointer.is_file():
-        raise HTTPException(503, "No demo bundle. Run python -m backend.prepare_ifc_building --include-open.")
+        raise DemoApiError(503, "No demo bundle. Run python -m backend.prepare_ifc_building --include-open.",
+                           "not_available")
     bundle_id = json.loads(pointer.read_text(encoding="utf-8"))["id"]
     if not re.fullmatch(r"[a-f0-9]{32}", bundle_id):
-        raise HTTPException(503, "The demo bundle pointer is invalid.")
+        raise DemoApiError(503, "The demo bundle pointer is invalid.")
+    if expected is not None and expected != bundle_id:
+        raise DemoApiError(409, "The demo bundle has changed. Reload the page.", "stale_bundle")
     directory = IFC_ROOT / "runs" / bundle_id
     return bundle_id, directory, read(directory / "manifest.json"), read(directory / rules.FIRE_DIR / "manifest.json")
 
+
+def source_of(requested):
+    return "replay" if os.environ.get("PIERCE_DEMO_SOURCE") == "replay" else requested
+
+
+# --- assets ---------------------------------------------------------------------------------------------------
 
 @router.get("/building")
 def building():
@@ -64,31 +137,129 @@ def building():
                      "fireDampers": len(fire["fireDampers"]),
                      "skins": len(fire["datasets"]["skins"]["elements"]),
                      "openings": len(fire["datasets"]["openings"]["elements"]),
-                     "skinRule": fire["skinRule"]}}
+                     "skinRule": fire["skinRule"]},
+            "forcedSource": "replay" if source_of("live") == "replay" else None}
 
 
-def _cells(fire, request):
-    datasets = ("skins", "openings") if request.rule == "through-rated-no-opening" else ("openings",)
-    return [cell for cell in fire["cells"] if cell["a"] in datasets and cell["b"] in request.services]
+@router.get("/manifest")
+def manifest_file():
+    """The demo bundle's manifest (elements, floors, chunks, cells), sent as a file: it is ~18 MB of JSON.
+    Its mesh chunks load through /api/ifc/{bundleId}/mesh/{name}."""
+    _, directory, _, _ = demo_bundle()
+    return FileResponse(directory / "manifest.json", media_type="application/json",
+                        headers={"Cache-Control": "no-cache"})
 
 
-def _live_joins(runner, bundle_id, directory, manifest, fire, cells):
-    counts = {**{k: len(v) for k, v in manifest["elements"].items()},
-              **{k: len(v["elements"]) for k, v in fire["datasets"].items()}}
-    jobs = [(f"fire-{bundle_id}-{c['a']}-{c['b']}", (directory / rules.FIRE_DIR / f"{c['a']}.pre",
-                                                     directory / f"{c['b']}.pre"),
-             (counts[c["a"]], counts[c["b"]]), c["pairCount"]) for c in cells]
+@router.get("/fire")
+def fire_file():
+    """The fire manifest: ratings, fire dampers, the skins and openings datasets, their chunks and cells."""
+    _, directory, _, _ = demo_bundle()
+    return FileResponse(directory / rules.FIRE_DIR / "manifest.json", media_type="application/json",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/fire/mesh/{name}")
+def fire_mesh(name: str):
+    _, directory, _, fire = demo_bundle()
+    if name not in {chunk["file"] for chunk in fire["chunks"]}:
+        raise DemoApiError(404, "Fire mesh chunk not found.")
+    return FileResponse(directory / rules.FIRE_DIR / name, media_type="application/octet-stream",
+                        headers={"Cache-Control": "public, max-age=86400, immutable"})
+
+
+# --- live helpers ---------------------------------------------------------------------------------------------
+
+def _job(bundle_id, directory, manifest, cell, fire=None):
+    """A runner job for a bundle cell, or for a fire cell when `fire` is given."""
+    if fire is None:
+        counts = (len(manifest["elements"][cell["a"]]), len(manifest["elements"][cell["b"]]))
+        return (f"ifc-{bundle_id}-{cell['a']}-{cell['b']}", (directory / f"{cell['a']}.pre",
+                                                             directory / f"{cell['b']}.pre"), counts, cell["pairCount"])
+    counts = (len(fire["datasets"][cell["a"]]["elements"]), len(manifest["elements"][cell["b"]]))
+    return (f"fire-{bundle_id}-{cell['a']}-{cell['b']}", (directory / rules.FIRE_DIR / f"{cell['a']}.pre",
+                                                          directory / f"{cell['b']}.pre"), counts, cell["pairCount"])
+
+
+def _metrics(result, runner, source="live"):
+    """DemoMetrics for one live join. Fields the worker cannot report yet are null (see api.ts)."""
+    memory = getattr(runner, "memory", None)
+    memory = memory if isinstance(memory, dict) else {}
+    return {"queryMs": result["queryExecutionMs"], "runsMs": result.get("queryRunsMs"),
+            "phasesMs": result.get("phaseTimingsMs"), "traceDirectionsMs": result.get("traceDirectionsMs"),
+            "rawHits": result.get("rawHitCount"), "rawHitsByDirection": None, "activeEdges": None,
+            "resultCount": result["resultCount"], "gridEstimate": result.get("estimatedPairCount"),
+            "sizing": {"source": "recorded", "pairs": result.get("sizedPairCount")},
+            "slots": (result["hashTableBytes"] // 8) if result.get("hashTableBytes") is not None else None,
+            "hashAttempts": result.get("hashAttempts"), "hashTableBytes": result.get("hashTableBytes"),
+            "resultBufferBytes": result.get("resultBufferBytes"), "reads": result.get("datasetReads"),
+            "uploads": result.get("datasetUploads"), "builds": result.get("indexBuilds"),
+            "residentGpuBytes": result.get("residentGpuBytes"),
+            "device": {key: memory.get(key) for key in ("totalBytes", "freeBytes", "reservedBytes")} if memory else None,
+            "source": source}
+
+
+def _live(request, jobs, warmup_jobs=None):
+    try:
+        return request.app.state.pierce_runner.time_ifc_matrix(jobs, LIVE_RUNS, warmup_jobs=warmup_jobs)
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+
+
+# --- questions ------------------------------------------------------------------------------------------------
+
+@router.post("/query")
+def query(body: QueryRequest, request: Request):
+    """Overlap pairs between two disciplines, with masks and the side whose edges found each pair."""
     import numpy as np
 
-    results, warmup = runner.time_ifc_matrix(jobs, LIVE_RUNS)
-    joins, metrics = {}, {}
-    for cell, result in zip(cells, results):
-        joins[(cell["a"], cell["b"])] = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
-        metrics[(cell["a"], cell["b"])] = {
-            "queryMs": result["queryExecutionMs"], "runsMs": result["queryRunsMs"],
-            "resultCount": result["resultCount"], "hashAttempts": result.get("hashAttempts"),
-            "datasetReads": result["datasetReads"], "residentGpuBytes": result["residentGpuBytes"]}
-    return joins, metrics, warmup
+    started = time.perf_counter()
+    bundle_id, directory, manifest, _ = demo_bundle(body.bundleId)
+    if body.predicate != "overlap":
+        raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
+                           "not_available")
+    if body.offset:
+        raise DemoApiError(422, "Moves need the worker's ray offsets (plan A3).", "not_available")
+    a, b = body.a.model_dump(), body.b.model_dump()
+    floors = floor_index(directory, a["floors"] or b["floors"])
+    try:
+        cell, _ = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
+        demo_query.side_mask(manifest, a, floors), demo_query.side_mask(manifest, b, floors)
+    except demo_query.QueryError as error:
+        raise DemoApiError(422, str(error), error.code) from error
+    recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
+    source = source_of(body.source)
+    metrics, same = {"source": "replay"}, None
+    if source == "live":
+        job = _job(bundle_id, directory, manifest, cell)
+        everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
+        [result], warmup = _live(request, [job], warmup_jobs=everything)
+        # Two more runs, one per direction, untimed: they attribute each pair and never enter a timing.
+        from_a, from_b = request.app.state.pierce_runner.ifc_directions([job])[job[0]]
+        pairs = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
+        try:
+            flags = flags_for(pairs, from_a, from_b)
+        except ValueError as error:
+            raise DemoApiError(500, f"The single-direction runs disagree with the full query: {error}") from error
+        same = bool(np.array_equal(pairs, recorded))
+        metrics = {**_metrics(result, request.app.state.pierce_runner), "warmup": warmup,
+                   "directionRuns": "two extra untimed runs, one per direction"}
+    else:
+        pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
+    answer = demo_query.answer(manifest, a, b, pairs, flags, floors)
+    metrics["backendMs"] = (time.perf_counter() - started) * 1000
+    metrics["masksAppliedBy"] = "backend filter on the whole join" if (
+        body.a.classes or body.a.floors or body.b.classes or body.b.floors) else None
+    return {"bundleId": bundle_id, "pairs": answer["pairs"], "counts": answer["counts"],
+            "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
+            "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]},
+            "livePairsEqualRecorded": same, "source": source}
+
+
+def _cells(fire, body):
+    datasets = ("skins", "openings") if body.rule == "through-rated-no-opening" else ("openings",)
+    return [cell for cell in fire["cells"] if cell["a"] in datasets and cell["b"] in body.services]
 
 
 def _element(manifest, discipline, element_id):
@@ -101,16 +272,22 @@ def _element(manifest, discipline, element_id):
 def rule(body: RuleRequest, request: Request):
     import numpy as np
 
-    bundle_id, directory, manifest, fire = demo_bundle()
+    bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
+    floors = floor_index(directory, body.floors)
+    if body.floors and any(not 0 <= f < len(manifest.get("floors", [])) for f in body.floors):
+        raise DemoApiError(422, f"Floors are numbered 0 to {len(manifest.get('floors', [])) - 1}.")
+    wanted = set(body.floors) if body.floors else None
     cells = _cells(fire, body)
     recorded = rules.recorded_joins(directory)
+    source = source_of(body.source)
     metrics, warmup = {}, None
-    if body.source == "live":
-        try:
-            joins, metrics, warmup = _live_joins(request.app.state.pierce_runner, bundle_id, directory, manifest,
-                                                 fire, cells)
-        except DemoError as error:
-            raise HTTPException(error.status_code, str(error)) from error
+    if source == "live":
+        runner = request.app.state.pierce_runner
+        results, warmup = _live(request, [_job(bundle_id, directory, manifest, c, fire) for c in cells])
+        joins = {}
+        for cell, result in zip(cells, results):
+            joins[(cell["a"], cell["b"])] = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
+            metrics[(cell["a"], cell["b"])] = _metrics(result, runner)
         same = all(np.array_equal(joins[key], recorded[key]) for key in joins)
     else:
         joins, same = {key: recorded[key] for key in ((c["a"], c["b"]) for c in cells)}, True
@@ -118,33 +295,38 @@ def rule(body: RuleRequest, request: Request):
     started = time.perf_counter()
     if body.rule == "through-rated-no-opening":
         result = rules.r1(fire, joins, min_rating=body.minRating, services=body.services,
-                          groups=set(body.groups) if body.groups else None)
+                          groups=set(body.groups) if body.groups else None, floors=wanted, floor_index=floors)
     else:
-        result = rules.r3(fire, joins, min_rating=body.minRating, services=body.services)
+        result = rules.r3(fire, joins, min_rating=body.minRating, services=body.services, floors=wanted,
+                          floor_index=floors)
     backend_ms = (time.perf_counter() - started) * 1000
 
     for step in result["steps"]:
         if step["kind"] == "pierce":
             dataset = "skins" if "skins" in step["label"] else "openings"
             used = [(dataset, s) for s in body.services]
-            step["cells"] = [{"a": a, "b": b, **metrics.get((a, b), {})} for a, b in used]
+            step["cells"] = [{"a": a, "b": b, "metrics": metrics.get((a, b))} for a, b in used]
             step["ms"] = sum(metrics[key]["queryMs"] for key in used) if metrics else None
             # The worker has no query-time masks yet (plan A4): each join runs whole, and the backend keeps the
             # pairs inside the masks. Said so in the response instead of presenting a masked query.
             step["masksAppliedBy"] = "backend filter on the whole join"
+        else:
+            step["ms"] = None
+    result["query"]["plan"] = [f"{'Pierce' if s['kind'] == 'pierce' else 'backend'}: {s['label']}"
+                               for s in result["steps"]]
 
+    verifier = None
     if body.rule == "through-rated-no-opening":
         for row in result["rows"]:
             row["service"] = _element(manifest, row["service"]["discipline"], row["service"]["id"])
             row["host"] = _element(manifest, row["host"]["discipline"], row["host"]["id"])
         check = directory / "fire-check.json"
-        verifier = None
         if check.is_file():
             expected = rules.verifier_r1(read(check), min_rating=body.minRating, services=body.services,
-                                         groups=set(body.groups) if body.groups else None)
+                                         groups=set(body.groups) if body.groups else None, floors=wanted,
+                                         floor_index=floors)
             found = [{"service": {"discipline": r["service"]["discipline"], "id": r["service"]["id"]},
                       "host": {"discipline": r["host"]["discipline"], "id": r["host"]["id"]}} for r in result["rows"]]
             verifier = {"source": "fire-check.json", **rules.compare(found, expected)}
-        result["verifier"] = verifier
-    return {**result, "bundleId": bundle_id, "source": body.source, "livePairsEqualRecorded": same,
+    return {**result, "verifier": verifier, "bundleId": bundle_id, "source": source, "livePairsEqualRecorded": same,
             "backendMs": backend_ms, "warmup": warmup}

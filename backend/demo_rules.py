@@ -59,13 +59,27 @@ def fire_damper_ids(fire):
     return set(fire["fireDampers"])
 
 
-def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, exclude_dampers=True):
-    """Rows (service, host) for R1, the steps that produced them, and the query text."""
+def on_floors(floor_index, dataset, floors, count):
+    """Mask of a fire dataset's objects on the given floors (all of them when floors is None)."""
+    import numpy as np
+
+    if floors is None:
+        return np.ones(count, dtype=bool)
+    return np.isin(np.asarray(floor_index["datasets"][dataset]), sorted(floors))
+
+
+def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None,
+       exclude_dampers=True):
+    """Rows (service, host) for R1, the steps that produced them, and the query text.
+
+    `floors` (a set of floor indices, with `floor_index` from floors.json) keeps the skins of hosts on those floors.
+    """
     import numpy as np
 
     skins = fire["datasets"]["skins"]["elements"]
     openings = fire["datasets"]["openings"]["elements"]
     skin_ok = np.array([s["rating"] >= min_rating and (groups is None or s["group"] in groups) for s in skins])
+    skin_ok &= on_floors(floor_index, "skins", floors, len(skins))
     opening_ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings])
     dampers = fire_damper_ids(fire) if exclude_dampers else set()
 
@@ -106,12 +120,13 @@ def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, exclude_da
             "steps": steps, "query": {"sql": R1_SQL}}
 
 
-def r3(fire, joins, *, min_rating=20, services=SERVICES):
+def r3(fire, joins, *, min_rating=20, services=SERVICES, floors=None, floor_index=None):
     """Every opening of a rated structural element, with the services that cross its surface."""
     import numpy as np
 
     openings = fire["datasets"]["openings"]["elements"]
     ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings])
+    ok &= on_floors(floor_index, "openings", floors, len(openings))
     users, total = collections.defaultdict(list), 0
     for service in services:
         pairs = joins[("openings", service)]
@@ -128,11 +143,15 @@ def r3(fire, joins, *, min_rating=20, services=SERVICES):
     return {"rows": rows, "steps": steps, "query": {"sql": R3_SQL}}
 
 
-def verifier_r1(check, *, min_rating=20, services=SERVICES, groups=None):
+def verifier_r1(check, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None):
     """The CPU check's (service, host) set for R1: passes through, no opening, not a fire damper."""
+    def on_floor(row):
+        return floors is None or floor_index["elements"][row["host"]][row["hostId"]] in floors
+
     return {(r["service"], r["serviceId"], r["host"], r["hostId"]) for r in check["rows"]
             if r["kind"] == "passes through" and not r.get("opening") and not r.get("fireDamper")
-            and r["rating"] >= min_rating and r["service"] in services and (groups is None or r["group"] in groups)}
+            and r["rating"] >= min_rating and r["service"] in services and (groups is None or r["group"] in groups)
+            and on_floor(r)}
 
 
 def compare(rows, expected):
