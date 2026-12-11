@@ -1,0 +1,210 @@
+// Contract of the demo API (/api/demo, backend/demo_api.py). The backend chat (workstream C) owns this file; if the
+// frontend needs a field, add it here in your PR and name it in the description so the backend implements it.
+//
+// Every question can be answered from recordings ("replay": verified pair files and recorded direction runs, no
+// GPU) or by the resident worker ("live"). Each response says which one answered in `source`; a backend started
+// with PIERCE_DEMO_SOURCE=replay (scripts/t3-dev.ps1 replay-backend) answers everything from replay.
+//
+// Fields marked "null until …" exist in the contract but need a part of the native worker that is not built yet.
+import type { Bundle, Discipline, Floor, Point } from '../ifcModel'
+
+export type { Discipline, Point }
+export type Source = 'live' | 'replay'
+export type Service = 'ventilation' | 'plumbing' | 'electrical'
+
+// --- assets --------------------------------------------------------------------------------------------------
+
+/** GET /api/demo/manifest: the demo bundle's manifest. Chunks load from /api/ifc/{bundleId}/mesh/{file}. */
+export type DemoManifest = Bundle & {
+  /** `storey` is the IFC storey's elevation. Floor indices live in the bundle's floors.json (plan B3), which the
+   *  backend uses for floor filters. */
+  elements: Record<Discipline, (Bundle['elements'][Discipline][number] & { closed?: boolean; consistentWinding?: boolean })[]>
+}
+
+export type ElementRef = { discipline: Discipline; id: number }
+
+export type Skin = {
+  id: number; globalId: string; class: 'Skin'; name: string
+  host: ElementRef; side: '+n' | '-n'; rating: number; group: string
+  thickness: number; normal: Point; storey: number | null; bounds: [Point, Point]
+}
+export type Opening = {
+  id: number; globalId: string; class: 'IfcOpeningElement'; name: string
+  host: ElementRef | null; hostClass: string | null; hostRating: number | null
+  storey: number | null; bounds: [Point, Point]; convex: boolean
+}
+export type FireChunk = { file: string; discipline: 'skins' | 'openings'; vertices: number; triangles: number; ranges: { id: number; first: number; count: number }[] }
+
+/** GET /api/demo/fire: ratings and fire dampers recorded in the IFC files, and the skins and openings datasets.
+ *  Chunks load from /api/demo/fire/mesh/{file}. */
+export type FireManifest = {
+  version: number; bundle: string; preparedAt: string
+  /** Recorded fire rating in minutes, keyed by element id as a string. */
+  ratings: Partial<Record<'structure' | 'architecture', Record<string, number>>>
+  fireDampers: number[]
+  skinRule: { face: number; cos: number; plate: Record<string, number>; summary: Record<string, number> }
+  datasets: { skins: { elements: Skin[] }; openings: { elements: Opening[] } }
+  chunks: FireChunk[]
+  cells: { a: 'skins' | 'openings'; b: Service; pairCount: number; file: string }[]
+  verified: boolean
+}
+
+/** GET /api/demo/building: the summary for the building panel. */
+export type BuildingSummary = {
+  bundleId: string
+  /** The credit line; show it as it is. */
+  attribution: string
+  floors: Floor[]
+  fire: { ratedElements: number; fireDampers: number; skins: number; openings: number; skinRule: FireManifest['skinRule'] }
+  /** 'replay' when the backend answers everything from recordings. */
+  forcedSource: 'replay' | null
+}
+
+// --- metrics -------------------------------------------------------------------------------------------------
+
+/** One live join, as the worker measured it. Replay answers carry only { source: 'replay', backendMs }. */
+export type DemoMetrics = {
+  source: Source
+  /** Server time of the whole request, including the set operations. */
+  backendMs?: number
+  /** Native query time: median of the timed passes. */
+  queryMs?: number
+  runsMs?: number[]
+  phasesMs?: { estimation: number; trace: number; compaction: number; download: number }
+  /** The trace's two launches: A's edges against B, B's edges against A. */
+  traceDirectionsMs?: [number, number] | null
+  rawHits?: number
+  /** null until the worker counts hits per direction (plan A2 follow-up). */
+  rawHitsByDirection?: [number, number] | null
+  /** null until the object → edges index (plan A4). */
+  activeEdges?: [number, number] | null
+  resultCount?: number
+  /** Pierce's grid estimate of the pair count (whole disciplines; ignores masks and moves). */
+  gridEstimate?: number
+  /** The count the hash table was sized for, and where it came from. */
+  sizing?: { source: 'recorded' | 'nearest-offset'; pairs: number }
+  slots?: number; hashAttempts?: number; hashTableBytes?: number; resultBufferBytes?: number
+  /** Dataset reads, uploads and index builds this request caused (0 when resident). */
+  reads?: number; uploads?: number; builds?: number
+  residentGpuBytes?: number
+  device?: { totalBytes: number; freeBytes: number; reservedBytes: number } | null
+  warmup?: { passes: number; ms: number; settled: boolean }
+  /** Set when masks were applied by filtering the whole join (until plan A4). Never show a masked query as faster. */
+  masksAppliedBy?: string | null
+  directionRuns?: string
+}
+
+// --- free queries --------------------------------------------------------------------------------------------
+
+/** `floors` are indices into the manifest's floors (an element's IFC storey, plan B3). */
+export type Side = { discipline: Discipline; classes?: string[]; floors?: number[] }
+export type Predicate = 'overlap' | 'containment' | 'intersection'
+export type Move = { side: 'a' | 'b'; vector: Point }
+/** POST /api/demo/query. a.discipline !== b.discipline; architecture × structure is not a cell.
+ *  `predicate` other than overlap and `offset` return 422 not_available until plans A5 and A3. */
+export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; offset?: Move; source?: Source }
+
+/** Bits of a pair's flags. fromA/fromB: whose edges found the pair (from two extra, untimed single-direction runs). */
+export const Flag = { fromA: 1, fromB: 2, aInsideB: 4, bInsideA: 8 } as const
+
+export type QueryResponse = {
+  bundleId: string
+  /** [idA, idB, flags] in the request's A/B order. */
+  pairs: [number, number, number][]
+  counts: { total: number; fromAOnly: number | null; fromBOnly: number | null; both: number | null }
+  selection: { a: { elements: number; of: number; edges: number | null }; b: { elements: number; of: number; edges: number | null }; containersSkipped: number | null }
+  query: { sql: string; plan: string[] }
+  metrics: DemoMetrics
+  /** The stored cell that answered; swapped when the request names its sides in the other order. */
+  cell: { a: Discipline; b: Discipline; swapped: boolean }
+  /** Live only: whether the live pairs equal the recorded, verified ones. */
+  livePairsEqualRecorded: boolean | null
+  source: Source
+}
+
+// --- rule cards ----------------------------------------------------------------------------------------------
+
+export type RuleId = 'through-rated-no-opening' | 'openings-use'
+/** POST /api/demo/rule. `floors` keeps hosts (R1) or openings (R3) on those floors. */
+export type RuleRequest = {
+  bundleId?: string; rule: RuleId; minRating?: 20 | 30 | 60 | 120; services?: Service[]
+  groups?: ('wall' | 'slab' | 'board/cladding')[]; floors?: number[]; source?: Source
+}
+export type StepCell = { a: 'skins' | 'openings'; b: Service; metrics: DemoMetrics | null }
+export type RuleStep = {
+  label: string; kind: 'pierce' | 'backend' | 'outside-pierce'; pairs: number
+  /** Pierce steps, live: the sum of their joins' native times. Otherwise null. */
+  ms: number | null
+  cells?: StepCell[]; masks?: Record<string, number>; masksAppliedBy?: string
+  dropped?: number; used?: number
+}
+export type ElementInfo = ElementRef & { name: string; class: string; storey: number | null }
+/** R1 row: a service that crosses both outer skins of a rated host, with no modelled opening of that host. */
+export type PassageRow = { service: ElementInfo; host: ElementInfo; rating: number; group: string }
+/** R3 row: an opening in a rated host and the services that cross its surface. */
+export type OpeningRow = { opening: number; host: ElementRef; hostRating: number; hostClass: string; services: ElementRef[]; used: boolean }
+export type Verifier = {
+  source: 'fire-check.json'; matched: number
+  /** [service discipline, service id, host discipline, host id] */
+  onlyPierce: [Discipline, number, Discipline, number][]
+  onlyVerifier: [Discipline, number, Discipline, number][]
+}
+export type RuleResponse<Row = PassageRow | OpeningRow> = {
+  bundleId: string; rows: Row[]; steps: RuleStep[]; query: { sql: string; plan: string[] }
+  /** R1 only: agreement with the independent CPU check. */
+  verifier: Verifier | null
+  source: Source; livePairsEqualRecorded: boolean; backendMs: number
+  warmup: { passes: number; ms: number; settled: boolean } | null
+}
+
+// --- planned (not served yet) --------------------------------------------------------------------------------
+
+/** POST /api/demo/sweep (plans A3, A7). */
+export type SweepRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; from: number; to: number; steps: number; source?: Source }
+export type SweepResponse = { offsets: number[]; counts: number[]; queryMs: number[]; attempts: number[]; nativeMs: number; backendMs: number; source: Source }
+/** POST /api/demo/pair-hits (plan A6). */
+export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; source?: Source }
+export type PairHitsResponse = { rays: { a: number[][]; b: number[][] }; hits: { from: 'a' | 'b'; ray: number; triangle: number; point: Point }[]; metrics: DemoMetrics }
+/** Recorded baseline costs per move (plan E3). */
+export type WhatIfBaselines = {
+  measuredAt: string; hardware: object
+  presets: { a: Discipline; b: Discipline; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'
+    offsets: { offset: number; pairs: number; touch: { treeBuildMs: number; joinMs: number }; face: { buildMs: number; queryMs: number }; samePairs: boolean }[] }[]
+}
+/** frontend/src/demo/paper-scale.json (plan F4). */
+export type PaperScale = {
+  measuredAt: string; hardware: object; method: object
+  points: { id: '1x1x1' | '3x3x3' | '5x5x5'; vessels: number; nuclei: number; triangles: number; pairs: number
+    systems: Record<'pierce' | 'tdbase' | 'face' | 'touch', { medianMs?: number; runsMs?: number[]; pairs?: number; status: string }>
+    pierceLoop: { windowMs: number; completedMs: number[]; queryMedianMs: number }; pierceLoadMs: number; pierceBvhMs: number; peakGpuBytes?: number; live: boolean }[]
+}
+
+// --- errors and requests -------------------------------------------------------------------------------------
+
+export type ApiErrorCode = 'busy' | 'memory_budget_exceeded' | 'not_available' | 'stale_bundle'
+/** 409 busy (the GPU is in use; retry), 409 stale_bundle (reload), 422 not_available or memory_budget_exceeded. */
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string, readonly code: ApiErrorCode | null) { super(message) }
+}
+
+async function check<T>(response: Response): Promise<T> {
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new ApiError(response.status, body?.detail ?? response.statusText, body?.code ?? null)
+  return body as T
+}
+
+const get = async <T>(path: string, signal?: AbortSignal) => check<T>(await fetch('/api/demo' + path, { signal }))
+const post = async <T>(path: string, body: unknown, signal?: AbortSignal) => check<T>(await fetch('/api/demo' + path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+}))
+
+export const demoApi = {
+  building: (signal?: AbortSignal) => get<BuildingSummary>('/building', signal),
+  manifest: (signal?: AbortSignal) => get<DemoManifest>('/manifest', signal),
+  fire: (signal?: AbortSignal) => get<FireManifest>('/fire', signal),
+  meshUrl: (bundleId: string, file: string) => `/api/ifc/${bundleId}/mesh/${file}`,
+  fireMeshUrl: (file: string) => `/api/demo/fire/mesh/${file}`,
+  query: (request: QueryRequest, signal?: AbortSignal) => post<QueryResponse>('/query', request, signal),
+  rule: <Row extends PassageRow | OpeningRow = PassageRow | OpeningRow>(request: RuleRequest, signal?: AbortSignal) =>
+    post<RuleResponse<Row>>('/rule', request, signal),
+}
