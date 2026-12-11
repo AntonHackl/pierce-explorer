@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import demo_query, demo_rules as rules
+from . import demo_query, demo_rules as rules, demo_sweeps
 from .demo_directions import flags_for, load_flags
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
@@ -31,6 +31,9 @@ from .runner import DemoError
 
 IFC_ROOT = demo_dir() / "ifc"
 LIVE_RUNS = 5
+# A sweep runs this many times and reports the run with the median time; its counts must agree across runs.
+SWEEP_RUNS = 3
+MAX_SWEEP_STEPS = 201
 # How long the GPU clock stays up after work, measured on the RTX 5070 Laptop (2026-12-11, R1's six joins; the time
 # of a pass after idling, as a multiple of a warm pass): up to 0.25 s idle a pass is as fast as a warm one (median
 # 0.95-0.98, worst 1.09), so a live request skips the warm-up. From 0.5 to 3 s it is 1.13-1.22x (worst 1.53); a
@@ -79,13 +82,35 @@ class Side(BaseModel):
     floors: Optional[List[int]] = None
 
 
+class Move(BaseModel):
+    """Moves one side of the request by a vector in metres (the bundle frame, z up)."""
+    model_config = ConfigDict(extra="forbid")
+    side: Literal["a", "b"]
+    vector: List[float] = Field(min_length=3, max_length=3)
+
+
 class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bundleId: Optional[str] = None
     a: Side
     b: Side
     predicate: Literal["overlap", "containment", "intersection"] = "overlap"
-    offset: Optional[dict] = None
+    offset: Optional[Move] = None
+    source: Source = "replay"
+
+
+class SweepRequest(BaseModel):
+    """Pair counts while the `moved` side slides along `axis` from `from` to `to` metres in `steps` offsets."""
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    bundleId: Optional[str] = None
+    a: Side
+    b: Side
+    predicate: Literal["overlap", "containment", "intersection"] = "overlap"
+    moved: Literal["a", "b"]
+    axis: Literal["x", "y", "z"]
+    start: float = Field(alias="from")
+    stop: float = Field(alias="to")
+    steps: int = Field(ge=1, le=MAX_SWEEP_STEPS)
     source: Source = "replay"
 
 
@@ -177,12 +202,14 @@ def fire_mesh(name: str):
 
 # --- live helpers ---------------------------------------------------------------------------------------------
 
-def _job(bundle_id, directory, manifest, cell, fire=None, options=None):
+def _job(bundle_id, directory, manifest, cell, fire=None, options=None, expected=None):
     """A runner job for a bundle cell, or for a fire cell when `fire` is given. Demo jobs always speak protocol 4
     (`options`: its query fields, the masks), so the worker reports active edges and the program it ran; with no
     mask the worker runs the plain program, as for a version-3 query. The recorded count sizes the hash table:
-    it bounds every masked query of the cell exactly."""
+    it bounds every masked query of the cell exactly; a moved query passes its own `expected`."""
     options = {} if options is None else options
+    if expected is not None:
+        cell = {**cell, "pairCount": expected}
     if fire is None:
         counts = (len(manifest["elements"][cell["a"]]), len(manifest["elements"][cell["b"]]))
         return (f"ifc-{bundle_id}-{cell['a']}-{cell['b']}", (directory / f"{cell['a']}.pre",
@@ -198,7 +225,7 @@ MASKED_BY_WORKER = "worker (query-time masks)"
 MASKED_BY_BACKEND = "backend filter of the recorded pairs"
 
 
-def _metrics(result, runner, source="live", directions=None):
+def _metrics(result, runner, source="live", directions=None, sizing="recorded"):
     """DemoMetrics for one live join. Fields the worker cannot report yet are null (see api.ts).
 
     `directions` is what the two untimed single-direction runs measured (runner.last_directions[key]); the timed
@@ -211,8 +238,9 @@ def _metrics(result, runner, source="live", directions=None):
             "rawHits": result.get("rawHitCount"), "rawHitsByDirection": by_direction,
             "activeEdges": result.get("activeEdges"), "selectedObjects": result.get("selectedObjects"),
             "sourceSelection": result.get("sourceSelection"), "program": result.get("program"),
+            "offset": result.get("offset"),
             "resultCount": result["resultCount"], "gridEstimate": result.get("estimatedPairCount"),
-            "sizing": {"source": "recorded", "pairs": result.get("sizedPairCount")},
+            "sizing": {"source": sizing, "pairs": result.get("sizedPairCount")},
             "slots": (result["hashTableBytes"] // 8) if result.get("hashTableBytes") is not None else None,
             "hashAttempts": result.get("hashAttempts"), "hashTableBytes": result.get("hashTableBytes"),
             "resultBufferBytes": result.get("resultBufferBytes"), "reads": result.get("datasetReads"),
@@ -231,6 +259,33 @@ def _live(request, jobs, warmup_jobs=None):
         if error.status_code == 409 and not error.code:
             error.code = "busy"
         raise
+
+
+# Pair counts seen at moved positions, per job key and masks: {(key, masks): {worker offset: count}}. The recorded
+# count bounds an unmoved query exactly, but a move can find more pairs (the grid estimate ignores moves), so a
+# moved query is sized from the count at the nearest offset already run when that is larger (plan C2).
+_observed = {}
+
+
+def _mask_key(options):
+    return tuple(sorted((name, value) for name, value in options.items() if name != "offset"))
+
+
+def _sizing(key, options, offsets, recorded):
+    """(pair count to size the table for, "recorded" | "nearest-offset") for queries at `offsets`."""
+    seen = _observed.get((key, _mask_key(options)), {})
+    best, source = recorded, "recorded"
+    for offset in offsets:
+        if not seen:
+            break
+        nearest = min(seen, key=lambda known: sum((x - y) ** 2 for x, y in zip(known, offset)))
+        if seen[nearest] > best:
+            best, source = seen[nearest], "nearest-offset"
+    return best, source
+
+
+def _observe(key, options, offset, count):
+    _observed.setdefault((key, _mask_key(options)), {})[tuple(round(v, 6) for v in offset)] = count
 
 
 def _all_jobs(bundle_id, directory, manifest, fire):
@@ -315,23 +370,29 @@ def query(body: QueryRequest, request: Request):
     if body.predicate != "overlap":
         raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
                            "not_available")
-    if body.offset:
-        raise DemoApiError(422, "Moves need the worker's ray offsets (plan A3).", "not_available")
     a, b = body.a.model_dump(), body.b.model_dump()
+    move = body.offset.model_dump() if body.offset else None
     floors = floor_index(directory, a["floors"] or b["floors"])
     try:
         cell, _ = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
         demo_query.side_mask(manifest, a, floors), demo_query.side_mask(manifest, b, floors)
+        offset = demo_query.stored_offset(manifest, a, b, move) if move else None
     except demo_query.QueryError as error:
         raise DemoApiError(422, str(error), error.code) from error
     recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
     masks = demo_query.stored_masks(manifest, a, b, floors)
     options = demo_query.worker_masks(*masks)
     source = source_of(body.source)
+    if move and source != "live":
+        raise DemoApiError(422, "Moved queries run live only: replay has no recorded pairs for a move.",
+                           "not_recorded")
     metrics, same, active_edges = {"source": "replay"}, None, None
     if source == "live":
         runner = request.app.state.pierce_runner
-        job = _job(bundle_id, directory, manifest, cell, options=options)
+        key = _job(bundle_id, directory, manifest, cell)[0]
+        expected, sizing = _sizing(key, options, [offset], cell["pairCount"]) if move else (None, "recorded")
+        query_options = {**options, "offset": offset} if move else options
+        job = _job(bundle_id, directory, manifest, cell, options=query_options, expected=expected)
         everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
         warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]
         [result], warmup = _live(request, [job], warmup_jobs=everything + warmers)
@@ -342,24 +403,113 @@ def query(body: QueryRequest, request: Request):
             flags = flags_for(pairs, from_a, from_b)
         except ValueError as error:
             raise DemoApiError(500, f"The single-direction runs disagree with the full query: {error}") from error
-        # A masked query must equal the recorded whole join, filtered (the worker's contract).
-        same = bool(np.array_equal(pairs, demo_query.inside(recorded, *masks)))
+        # A masked query must equal the recorded whole join, filtered (the worker's contract). A moved one has
+        # no recording to compare with.
+        same = None if move else bool(np.array_equal(pairs, demo_query.inside(recorded, *masks)))
+        if move:
+            _observe(key, options, offset, result["resultCount"])
         active_edges = result.get("activeEdges")
         directions = getattr(runner, "last_directions", None)
         directions = directions.get(job[0]) if isinstance(directions, dict) else None
-        metrics = {**_metrics(result, runner, directions=directions), "warmup": warmup,
+        metrics = {**_metrics(result, runner, directions=directions, sizing=sizing), "warmup": warmup,
                    "directionRuns": "two extra untimed runs, one per direction"}
     else:
         pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
     masked_by = None if not options else demo_query.WORKER if source == "live" else demo_query.BACKEND
-    answer = demo_query.answer(manifest, a, b, pairs, flags, floors, masked_by=masked_by, active_edges=active_edges)
+    answer = demo_query.answer(manifest, a, b, pairs, flags, floors, masked_by=masked_by, active_edges=active_edges,
+                               move=move)
     metrics["backendMs"] = (time.perf_counter() - started) * 1000
     metrics["masksAppliedBy"] = {demo_query.WORKER: MASKED_BY_WORKER, demo_query.BACKEND: MASKED_BY_BACKEND,
                                  None: None}[masked_by]
     return {"bundleId": bundle_id, "pairs": answer["pairs"], "counts": answer["counts"],
             "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
-            "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]},
+            "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]}, "move": move,
             "livePairsEqualRecorded": same, "source": source}
+
+
+@router.post("/sweep")
+def sweep(body: SweepRequest, request: Request):
+    """Pair counts of one discipline pair while one side slides along an axis: one worker sweep, no pairs."""
+    import numpy as np
+
+    started = time.perf_counter()
+    bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
+    if body.predicate != "overlap":
+        raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
+                           "not_available")
+    a, b = body.a.model_dump(), body.b.model_dump()
+    floors = floor_index(directory, a["floors"] or b["floors"])
+    try:
+        cell, swapped = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
+        masks = demo_query.stored_masks(manifest, a, b, floors)
+        displacements, offsets = demo_query.sweep_offsets(manifest, a, b, body.moved, body.axis, body.start,
+                                                          body.stop, body.steps)
+    except demo_query.QueryError as error:
+        raise DemoApiError(422, str(error), error.code) from error
+    moves_a = demo_query.moves_stored_a(manifest, a, b, body.moved)
+    options = demo_query.worker_masks(*masks)
+    step = (body.stop - body.start) / (body.steps - 1) if body.steps > 1 else 0.0
+    translate = [0.0, 0.0, 0.0]
+    translate[demo_query.AXES[body.axis]] = 1.0
+    vector = ", ".join("t" if v else "0" for v in translate)
+    where = demo_query._filters("a", a) + demo_query._filters("b", b)
+    other = "b" if body.moved == "a" else "a"
+    query = {"sql": (f"SELECT t, COUNT(*)\nFROM generate_series({body.start:g}, {body.stop:g}, {step:g}) t,\n     "
+                     f"{a['discipline']} a JOIN {b['discipline']} b\n     ON OVERLAPS(TRANSLATE({body.moved}.geom, "
+                     f"{vector}), {other}.geom)" + (f"\nWHERE {' AND '.join(where)}" if where else "")
+                     + "\nGROUP BY t"),
+             "plan": [f"Pierce: one sweep of {body.steps} offsets over the stored cell {cell['a']} × {cell['b']}"
+                      f"{' with query-time masks' if options else ''}: rays moved, nothing rebuilt; one hash "
+                      "table, cleared between offsets" + (" (answered in the other order)" if swapped else "")]}
+    source = source_of(body.source)
+    if source != "live":
+        recording = None if options else demo_sweeps.find(directory, cell, moves_a, body.axis, body.start, body.stop,
+                                                          body.steps)
+        if recording is None:
+            raise DemoApiError(422, "Replay has recorded sweeps for the What-if presets only, without masks "
+                                    "(python -m backend.demo_sweeps).", "not_recorded")
+        return {**{k: v for k, v in recording.items() if k not in ("request", "warmup")}, "bundleId": bundle_id,
+                "source": "replay", "backendMs": (time.perf_counter() - started) * 1000}
+
+    runner = request.app.state.pierce_runner
+    key = _job(bundle_id, directory, manifest, cell)[0]
+    expected, sizing = _sizing(key, options, offsets, cell["pairCount"])
+    job = _job(bundle_id, directory, manifest, cell, options=options, expected=expected)
+    everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
+    warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]
+    try:
+        sweeps, warmup = runner.sweep_ifc(job, offsets, runs=SWEEP_RUNS, warmup_jobs=everything + warmers,
+                                          warm_hold_s=WARM_HOLD_S, short_warmup_s=SHORT_WARMUP_S)
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+    counts = [point["resultCount"] for point in sweeps[0]["points"]]
+    if any([point["resultCount"] for point in run["points"]] != counts for run in sweeps[1:]):
+        raise DemoApiError(500, "Repeated sweeps of the same offsets returned different pair counts.")
+    chosen = sorted(sweeps, key=lambda run: run["sweepMs"])[len(sweeps) // 2]
+    for point in chosen["points"]:
+        _observe(key, options, point["offset"], point["resultCount"])
+    axis, sign = demo_query.AXES[body.axis], 1.0 if moves_a else -1.0
+    zero = [index for index, value in enumerate(displacements) if value == 0.0]
+    recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
+    return {"bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped},
+            "moved": body.moved, "axis": body.axis,
+            # The moved side's displacement, from the float32 offsets the worker applied.
+            "offsets": [sign * point["offset"][axis] for point in chosen["points"]],
+            "counts": counts, "queryMs": [point["queryMs"] for point in chosen["points"]],
+            "traceMs": [point["traceMs"] for point in chosen["points"]],
+            "attempts": [point["hashAttempts"] for point in chosen["points"]],
+            "nativeMs": chosen["sweepMs"], "runsMs": [run["sweepMs"] for run in sweeps],
+            "estimationMs": chosen["estimationMs"], "estimateCached": chosen["estimateCached"],
+            "masksMs": chosen["masksMs"], "sizing": {"source": sizing, "pairs": chosen["sizedPairCount"]},
+            "gridEstimate": chosen["estimatedPairCount"], "selectedObjects": chosen["selectedObjects"],
+            "activeEdges": chosen["activeEdges"], "sourceSelection": chosen["sourceSelection"],
+            "masksAppliedBy": MASKED_BY_WORKER if options else None,
+            # At offset 0 the sweep must count exactly the recorded pairs inside the masks.
+            "zeroEqualsRecorded": (counts[zero[0]] == len(demo_query.inside(recorded, *masks))) if zero else None,
+            "query": query, "warmup": warmup, "source": "live",
+            "backendMs": (time.perf_counter() - started) * 1000}
 
 
 def _cells(fire, body):

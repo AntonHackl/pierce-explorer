@@ -356,10 +356,15 @@ class PierceRunner:
         for key in ("predicate", "directions", "program"):
             if not isinstance(raw.get(key), str):
                 raise ValueError(f"Invalid worker measurement: {key}")
+        offset = raw.get("offset")  # the move the query applied; [0, 0, 0] without one
+        if offset is not None and (not isinstance(offset, list) or len(offset) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in offset)):
+            raise ValueError("Invalid worker measurement: offset")
         return {"predicate": raw["predicate"], "directions": raw["directions"], "program": raw["program"],
                 "selectedObjects": pair_of("selectedObjects", int), "sourceSelection": pair_of("sourceSelection", str),
                 "activeEdges": pair_of("activeEdges", int),
-                "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True)}
+                "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True),
+                "offset": None if offset is None else [float(v) for v in offset]}
 
     def run_ifc_matrix(self, jobs):
         """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
@@ -407,16 +412,7 @@ class PierceRunner:
         try:
             self.health()
             self._start()
-            idle = None if self.last_gpu_end is None else time.perf_counter() - self.last_gpu_end
-            resident = idle is not None and all(job[0] in self.resident for job in jobs)
-            if resident and warm_hold_s is not None and idle < warm_hold_s:
-                warmup = {"kind": "none", "passes": 0, "ms": 0.0, "settled": None,
-                          "datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
-            elif resident and short_warmup_s is not None and idle < short_warmup_s:
-                warmup = {"kind": "short", **self._warm_ifc(jobs, min_s=0.0)}
-            else:
-                warmup = {"kind": "full", **self._warm_ifc(warmup_jobs or jobs)}
-            warmup["idleMs"] = None if idle is None else idle * 1000
+            warmup = self._warm_up(jobs, warmup_jobs, warm_hold_s, short_warmup_s)
             passes = [[self._run_ifc_cell(*job) for job in jobs] for _ in range(runs)]
             self.last_gpu_end = time.perf_counter()
         finally:
@@ -432,6 +428,81 @@ class PierceRunner:
                 chosen = passes[order[len(order) // 2]][index]
             results.append({**chosen, "queryExecutionMs": median(times), "queryRunsMs": times})
         return results, warmup
+
+    def _warm_up(self, jobs, warmup_jobs, warm_hold_s, short_warmup_s):
+        """The warm-up `time_ifc_matrix` describes, run under the caller's lock."""
+        idle = None if self.last_gpu_end is None else time.perf_counter() - self.last_gpu_end
+        resident = idle is not None and all(job[0] in self.resident for job in jobs)
+        if resident and warm_hold_s is not None and idle < warm_hold_s:
+            warmup = {"kind": "none", "passes": 0, "ms": 0.0, "settled": None,
+                      "datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
+        elif resident and short_warmup_s is not None and idle < short_warmup_s:
+            warmup = {"kind": "short", **self._warm_ifc(jobs, min_s=0.0)}
+        else:
+            warmup = {"kind": "full", **self._warm_ifc(warmup_jobs or jobs)}
+        warmup["idleMs"] = None if idle is None else idle * 1000
+        return warmup
+
+    def sweep_ifc(self, job, offsets, runs=3, warmup_jobs=None, warm_hold_s=None, short_warmup_s=None):
+        """Count one IFC job's pairs at many offsets with the worker's `sweep` (protocol 4), `runs` times.
+
+        `job` is a runner job whose options hold its masks (no offset); `offsets` are [dx, dy, dz] moves of the
+        job's A side. The warm-up is time_ifc_matrix's, over the job queried without a move. Returns (sweeps,
+        warmup): one parsed sweep per run (`_sweep_result`), in run order.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            warmup = self._warm_up([job], warmup_jobs, warm_hold_s, short_warmup_s)
+            key, _, _, expected_pairs, *rest = job
+            options = rest[0] if rest else {}
+            sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
+            sweeps = []
+            for _ in range(runs):
+                data = self._exchange("sweep", version=4, pairHandle=self.resident[key]["pairHandle"],
+                                      offsets=offsets, collectAllHits=True, **sizing, **options)
+                sweeps.append(self._sweep_result(data.get("sweep"), len(offsets)))
+            self.last_gpu_end = time.perf_counter()
+        finally:
+            self.lock.release()
+        return sweeps, warmup
+
+    @classmethod
+    def _sweep_result(cls, sweep, count):
+        """A worker sweep reply (RUNTIME.md, Sweep) validated, with times in ms; raises DemoError if malformed."""
+        try:
+            if not isinstance(sweep, dict) or not isinstance(sweep.get("points"), list) or len(sweep["points"]) != count:
+                raise ValueError("sweep points missing")
+            if type(sweep.get("estimateCached")) is not bool:
+                raise ValueError("estimateCached")
+            fields = cls._v4_result({**sweep, "program": "sweep", "rawHitsByDirection": None})
+            points = []
+            for point in sweep["points"]:
+                offset = point.get("offset") if isinstance(point, dict) else None
+                if (not isinstance(offset, list) or len(offset) != 3
+                        or not all(type(v) in (int, float) and math.isfinite(v) for v in offset)
+                        or not isinstance(point.get("program"), str)):
+                    raise ValueError("sweep point")
+                points.append({"offset": [float(v) for v in offset],
+                               "resultCount": cls._number(point, "resultCount", integer=True),
+                               "queryMs": cls._number(point, "queryUs") / 1000,
+                               "traceMs": cls._number(point, "traceUs") / 1000,
+                               "hashAttempts": cls._number(point, "hashAttempts", integer=True),
+                               "sizedPairCount": cls._number(point, "sizedPairCount", integer=True),
+                               "hashTableBytes": cls._number(point, "hashTableBytes", integer=True),
+                               "program": point["program"]})
+            return {"sweepMs": cls._number(sweep, "sweepUs") / 1000,
+                    "estimationMs": cls._number(sweep, "estimationUs") / 1000,
+                    "estimateCached": sweep["estimateCached"], "masksMs": cls._number(sweep, "masksUs") / 1000,
+                    "estimatedPairCount": cls._number(sweep, "estimatedPairCount", integer=True),
+                    "sizedPairCount": cls._number(sweep, "sizedPairCount", integer=True),
+                    "predicate": fields["predicate"], "directions": fields["directions"],
+                    "selectedObjects": fields["selectedObjects"], "activeEdges": fields["activeEdges"],
+                    "sourceSelection": fields["sourceSelection"], "points": points}
+        except ValueError as error:
+            raise DemoError(f"Worker returned an invalid sweep ({error}). Rebuild pierce_worker if needed.") from error
 
     def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0):
         """Load a pair and query it back to back until the queries' own time fills `window_ms`.

@@ -167,7 +167,7 @@ class DemoApiTests(unittest.TestCase):
             for request, status, code in [
                 ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 503, "not_available"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "predicate": "containment"}, 422, "not_available"),
-                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "offset": {"side": "a", "vector": [0, 0, 1]}}, 422, "not_available"),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "offset": {"side": "a", "vector": [0, 0, 1]}}, 422, "not_recorded"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "structure"}}, 422, None),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "plumbing"}}, 422, None),
                 ({"a": {"discipline": "structure", "classes": ["IfcDoor"]}, "b": {"discipline": "ventilation"}}, 422, None),
@@ -251,6 +251,91 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual((body["selection"]["a"]["edges"], body["selection"]["b"]["edges"]), (40, 12))
             self.assertEqual(body["metrics"]["rawHitsByDirection"], [3, 9])
             self.assertEqual(body["metrics"]["sourceSelection"], ["all", "list"])
+
+    def test_live_moved_query_and_sweep(self):
+        from backend import demo_api
+
+        demo_api._observed.clear()
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            seen = []
+
+            def time_matrix(jobs, runs, **options):
+                seen.append(jobs[0])
+                return [{"pairs": [[0, 6]], "queryExecutionMs": 1.5, "queryRunsMs": [1.5] * runs, "resultCount": 1,
+                         "sizedPairCount": jobs[0][3], "offset": jobs[0][4].get("offset")}], {"kind": "full"}
+
+            def sweep_ifc(job, offsets, runs, **options):
+                seen.append(job)
+                # Counts 3 at the ends, 2 (the recorded pairs) at zero; the second run is the median one.
+                points = lambda: [{"offset": o, "resultCount": 2 if o == [0.0, 0.0, 0.0] else 3, "queryMs": 1.0,
+                                   "traceMs": 0.8, "hashAttempts": 1, "sizedPairCount": job[3], "hashTableBytes": 64,
+                                   "program": "extended"} for o in offsets]
+                run = lambda ms: {"sweepMs": ms, "estimationMs": 0.5, "estimateCached": False, "masksMs": 0.0,
+                                  "estimatedPairCount": 2, "sizedPairCount": job[3], "predicate": "overlap",
+                                  "directions": "both", "selectedObjects": [1, 9], "activeEdges": [5, 50],
+                                  "sourceSelection": ["all", "all"], "points": points()}
+                return [run(30.0), run(10.0), run(20.0)], {"kind": "short"}
+
+            runner = Mock(time_ifc_matrix=Mock(side_effect=time_matrix), sweep_ifc=Mock(side_effect=sweep_ifc),
+                          ifc_directions=Mock(side_effect=lambda jobs: {jobs[0][0]: ([[0, 6]], [])}), memory=None,
+                          last_directions={})
+            client = self.client(root, runner)
+            # Moving ventilation (the stored B side) up by 0.3 m moves the stored A side down: the worker's offset.
+            body = client.post("/api/demo/query", json={
+                "a": {"discipline": "structure"}, "b": {"discipline": "ventilation"},
+                "offset": {"side": "b", "vector": [0, 0, 0.3]}, "source": "live"}).json()
+            self.assertEqual(seen[-1][4], {"offset": [-0.0, -0.0, -0.3]})
+            self.assertEqual((seen[-1][3], body["metrics"]["sizing"]["source"]), (2, "recorded"))
+            self.assertIsNone(body["livePairsEqualRecorded"])
+            self.assertEqual(body["move"], {"side": "b", "vector": [0.0, 0.0, 0.3]})
+            self.assertIn("TRANSLATE(b.geom, 0, 0, 0.3)", body["query"]["sql"])
+            self.assertIn("B moved by ray offsets", body["query"]["plan"][0])
+            # The sweep: ventilation from -1 to +1 m along z in 5 steps, the median run, offsets in request terms.
+            sweep = client.post("/api/demo/sweep", json={
+                "a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "moved": "b", "axis": "z",
+                "from": -1, "to": 1, "steps": 5, "source": "live"}).json()
+            job = seen[-1]
+            self.assertEqual([o[2] for o in runner.sweep_ifc.call_args.args[1]], [1.0, 0.5, 0.0, -0.5, -1.0])
+            self.assertEqual(sweep["offsets"], [-1.0, -0.5, 0.0, 0.5, 1.0])
+            self.assertEqual((sweep["counts"], sweep["nativeMs"], sweep["runsMs"]), ([3, 3, 2, 3, 3], 20.0, [30.0, 10.0, 20.0]))
+            self.assertTrue(sweep["zeroEqualsRecorded"])
+            self.assertEqual((job[3], sweep["sizing"]["source"]), (2, "recorded"))
+            self.assertIn("generate_series(-1, 1, 0.5)", sweep["query"]["sql"])
+            self.assertIn("TRANSLATE(b.geom, 0, 0, t)", sweep["query"]["sql"])
+            # A later move near those offsets is sized from the larger count seen there.
+            client.post("/api/demo/query", json={
+                "a": {"discipline": "ventilation"}, "b": {"discipline": "structure"},
+                "offset": {"side": "a", "vector": [0, 0, 0.45]}, "source": "live"})
+            self.assertEqual((seen[-1][3], seen[-1][4]), (3, {"offset": [-0.0, -0.0, -0.45]}))
+            # Bad sweeps.
+            for request in ({"from": 1, "to": -1, "steps": 5}, {"from": -9, "to": 1, "steps": 5},
+                            {"from": -1, "to": 1, "steps": 0}, {"from": -1, "to": 1, "steps": 5000}):
+                response = client.post("/api/demo/sweep", json={"a": {"discipline": "structure"},
+                                                                "b": {"discipline": "ventilation"}, "moved": "b",
+                                                                "axis": "z", "source": "live", **request})
+                self.assertEqual(response.status_code, 422, request)
+
+    def test_replayed_sweeps_come_from_recordings_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            client = self.client(root)
+            request = {"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "moved": "b",
+                       "axis": "z", "from": -1, "to": 1, "steps": 41}
+            missing = client.post("/api/demo/sweep", json=request)
+            self.assertEqual((missing.status_code, missing.json()["code"]), (422, "not_recorded"))
+            (directory / "sweeps").mkdir()
+            recording = {"offsets": [-1.0, 1.0], "counts": [0, 0], "nativeMs": 99.0, "recordedAt": "2026-12-11",
+                         "warmup": {"kind": "full"}, "source": "live",
+                         "request": {**request, "bundleId": BUNDLE}}
+            (directory / "sweeps" / "structure-ventilation-b-z.json").write_text(json.dumps(recording))
+            body = client.post("/api/demo/sweep", json=request).json()
+            self.assertEqual((body["source"], body["nativeMs"], body["recordedAt"]), ("replay", 99.0, "2026-12-11"))
+            self.assertNotIn("warmup", body)
+            # Another range, or masks, was not recorded.
+            masked = {**request, "b": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]}}
+            for other in ({**request, "steps": 21}, masked, {**request, "moved": "a"}):
+                self.assertEqual(client.post("/api/demo/sweep", json=other).json()["code"], "not_recorded", other)
 
     def test_prepare_warms_every_cell_and_state_follows_residency(self):
         import time
