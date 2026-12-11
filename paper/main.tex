@@ -1,0 +1,137 @@
+% SIGMOD 2027 demonstration track: 4 pages including references, ACM sigconf (9 pt), not anonymous.
+% Every number in this file is measured and traceable to a recording or check named in the plan
+% (~/.claude/plans/wobbly-sparking-fairy.md); see paper/NUMBERS.md for the source of each.
+\documentclass[sigconf]{acmart}
+
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+
+\settopmatter{printacmref=false}
+\setcopyright{none}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\acmConference[SIGMOD-Companion '27]{Companion of the 2027 International Conference on Management of Data}{2027}{}
+
+\newcommand{\pierce}{\textsc{Pierce}}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+
+\begin{document}
+
+% TODO(user): title and author list to confirm.
+\title{Asking a Building: Interactive Ray-Traced 3D Spatial Joins with \pierce{}}
+
+\author{Anton Hackl}
+\affiliation{\institution{Hasso Plattner Institute, University of Potsdam}\city{Potsdam}\country{Germany}}
+\author{Eleni Tzirita Zacharatou}
+\affiliation{\institution{Hasso Plattner Institute, University of Potsdam}\city{Potsdam}\country{Germany}}
+
+\begin{abstract}
+\pierce{} evaluates 3D spatial joins over polyhedral meshes as ray-tracing queries on the GPU's ray-tracing cores: it casts rays along the edges of one dataset against a BVH over the other, so one hardware traversal both filters and refines. We demonstrate \pierce{} as an interactive query engine on a real building: the Sixty5 design models, 66,008 elements with 33.4\,M triangles, 19,600 of which have open surfaces. Visitors ask questions that the building code and the project's own coordination workflow motivate, such as which services pass through walls and slabs with a recorded fire rating where no opening is modelled. Each question runs as a small plan of \pierce{} joins in milliseconds and is checked against an independent CPU implementation. Four scenarios show selections pushed into ray generation, what-if moves answered by offsetting rays instead of rebuilding indexes, a robust containment test for imperfect BIM geometry, and the ray-level evidence behind each result pair. A recorded race on \pierce{}'s original benchmark data shows the same engine against TDBase, TOUCH and a CGAL-based baseline.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+
+Three-dimensional spatial joins find pairs of objects across two datasets whose geometry interacts: overlapping, contained, or either. In building information modelling (BIM), such joins sit underneath routine coordination. When a pipe, duct or cable is installed through a separation that carries a fire-resistance requirement, the Dutch building code in force when our demo building was built requires that the resistance be checked afterwards (Bouwbesluit 2012, art.~1.16(2))~\cite{bouwbesluit2012}. Commercial checkers offer rules that find services clashing with compartment walls and floors ``where openings and or fire seals are missing''~\cite{solibri}, while a research checker for fire safety ``does not yet address the integrity of the fire separations in terms of protection of openings''~\cite{kincelova2020}. Plain clash detection does not settle the question either: practitioners report that half or more of the detected clashes are irrelevant, and pipes passing through slabs count as deliberate clashes~\cite{lin2019}.
+
+The geometric core of these questions is a join between many complex polyhedra: tens of thousands of elements, each with up to thousands of triangles, many of them not closed. Database research on BIM has defined spatial operators for such models~\cite{borrmann2009,daum2014}, and compliance-checking approaches move geometry into a separate preprocessing step~\cite{nuyts2024}.
+
+\pierce{}~\cite{pierce} reformulates the 3D spatial join as ray tracing. When two closed surfaces cross, an edge of one pierces a face of the other~\cite{boyse1979}; \pierce{} therefore casts a bounded ray along every unique edge of one dataset against a BVH over the other's triangles, in both directions, and records each edge--face hit as a pair. The GPU's RT cores prune distant geometry at inner BVH nodes and test triangles at the leaves, so one traversal replaces both filter and refinement. On digital-pathology data, \pierce{} is more than two orders of magnitude faster than TDBase~\cite{tdbase}. RT cores have served database indexing~\cite{rtindex}, scans~\cite{rtscan} and 2D spatial queries~\cite{rayjoin,librts}; \pierce{} applies them to joins over 3D polyhedral meshes and has not been demonstrated before.
+
+This demonstration turns \pierce{} from a batch join into an engine that answers questions about one building while the visitor watches. Its contributions are:
+\begin{itemize}
+\item \textbf{Rule checks as join plans.} Each question is a small plan of \pierce{} joins with selections, combined by set operations in the backend, and every result is compared with an independent CPU check (Section~\ref{sec:ask}).
+\item \textbf{Query features that follow from rays.} Selections are pushed into ray generation; a move of one dataset is answered by offsetting its rays, with no rebuilt index, and sweeps answer dozens of positions in one request; two single-direction runs explain which side's edges found each pair (Sections~\ref{sec:system}, \ref{sec:whatif}, \ref{sec:inside}).
+\item \textbf{Containment on imperfect geometry.} A point-in-solid test with signed crossings from three sample points, restricted to closed containers, reports ambiguous pairs instead of guessing (Section~\ref{sec:system}).
+\item \textbf{Honest numbers.} Every number on screen is tagged as live, recorded (with date), or computed in the browser, and comparisons use one recorded session (Section~\ref{sec:scale}).
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\fbox{\parbox[c][52mm][c]{0.97\textwidth}{\centering\small \todo{Teaser screenshot (Ask tab, R1 at $\geq$60\,min): rated hosts tinted by rating, passages in red, opening outlines, the results drawer and the Explain drawer with the plan's steps tagged ``Pierce'' / ``backend set operation'', per-join native times and the verifier line. Second panel: What-if sweep chart.}}}
+\caption{\todo{Caption once the screenshots exist.}}
+\label{fig:teaser}
+\end{figure*}
+
+\section{System}\label{sec:system}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=7mm}, >=Stealth]
+\node[box, text width=21mm] (ui) {Browser\\3D scene, rule cards,\\Explain drawer};
+\node[box, text width=24mm, right=5mm of ui] (api) {Backend (FastAPI)\\join plans, set operations,\\masks, sizing, replay};
+\node[box, text width=21mm, right=5mm of api] (w) {\pierce{} worker\\resident BVHs and edges\\(OptiX, RT cores)};
+\node[box, text width=24mm, below=4mm of api] (rec) {Recordings and verifiers\\pair files, CPU checks,\\baselines (WSL)};
+\draw[->] (ui) -- node[above]{JSON} (api);
+\draw[->] (api) -- node[above]{v4} (w);
+\draw[->] (rec) -- (api);
+\end{tikzpicture}
+\caption{Architecture. The worker keeps every dataset resident on the GPU; the backend turns questions into plans of joins.}
+\label{fig:arch}
+\end{figure}
+
+\paragraph{Resident worker.} A long-running \pierce{} process holds the datasets' triangles, unique edges and BVHs on the GPU and answers JSON requests (Figure~\ref{fig:arch}). The building's five disciplines and two derived datasets (below) stay resident, so a question pays only for its joins. Each join sizes its deduplicating hash table from the cell's recorded pair count, an exact upper bound for an unmoved query with selections, so the table never regrows.
+
+\paragraph{Selections in ray generation.} A query may carry a bitset over each side's objects. Unselected source objects launch no rays: sparse selections are compacted into an edge list in spatial order, dense ones are skipped in the ray-generation program. Unselected targets are dropped at the hit, but traversal still visits their triangles, so a selection does not make a join proportionally faster, and the demo never presents it so.
+
+\paragraph{Moves as ray offsets.} To ask what happens if one discipline moves by $\Delta$, \pierce{} does not rebuild a BVH: A's edge rays start at their endpoints plus $\Delta$ and are traced against B's BVH, and B's rays are traced at $-\Delta$ against A's. On all 15 cells, three offsets each, the result equals a join on translated input files pair for pair. A \emph{sweep} answers up to 1,024 offsets in one request and reuses one hash table.
+
+\paragraph{Containment on imperfect geometry.} \pierce{}'s original containment test casts one $+z$ ray from a vertex and counts parity~\cite{pierce}. BIM geometry breaks it: 19,600 elements are open, faces sit flush against each other, and rays graze shared edges. The demo's worker instead (i)~only lets closed, consistently wound elements contain, judged per element after welding vertices at equal positions, and counts the others as skipped; (ii)~takes three sample points per containee, centroids of large, spread-out triangles moved slightly inward; (iii)~casts them along one skewed direction and sums signed crossings into a winding number; and (iv)~reports a pair as inside only when all three points agree and as ambiguous otherwise. Pairs whose surfaces cross are excluded through the overlap join's hash table, so containment runs inside the same query and adds 1.0--5.6\,ms on the building's cells.
+
+\paragraph{No cost on the plain path.} New features run in a second program of the same OptiX module, so the plain join's PTX stayed byte-identical. After each change, a gate alternated the old and new worker over every cell, and a final gate compared the worker before and after all features with both resident and queries interleaved: a plain query changed by $+0.58\%$ over the building's cells and $+0.34\%$ on the $3^3$ block of Table~\ref{tab:race}, neither distinguishable from noise.
+
+\paragraph{Data and verification.} The demo building is the Sixty5 apartment block in Eindhoven (105 apartments, built 2018--2020)~\cite{sixty5}: structure, architecture, ventilation, plumbing and electrical, 66,008 elements and 33.4\,M triangles, including every element with open surfaces. Two datasets are derived once on the CPU: the 1,284 modelled openings, and the outer \emph{skins} of the 1,538 rated walls and slabs (2,719 skin objects). Every recorded pair file was checked three times with an independent BVH comparison. Rule results are checked against a CPU implementation of each rule, and containment against a generalized winding number over the elements' triangles that shares no code with the ray test.
+
+\section{Demonstration}
+
+The demo runs on a laptop (RTX~5070 Laptop GPU). Four tabs share one 3D view of the building; switching tabs never reloads data. Every question can run live or from a recording, and an Explain drawer shows the plan, per-join native times, phases, the hash table and GPU memory.
+
+\subsection{Ask the building}\label{sec:ask}
+
+Rule cards pose questions motivated by the code and by the project's own workflow: in Sixty5, the contractor ran automatic intersection checks, and when a pipe clashed with a wall, the installer modelled an opening that the structural engineer approved~\cite{sixty5}. Visitors pick the minimum recorded rating (20--120\,min), service disciplines, element groups and floors.
+\begin{itemize}
+\item \textbf{R1: services through rated walls and slabs with no modelled opening.} Plan: overlap of services with skins (masked by rating, group, floor); keep services that cross \emph{both} skins of a host; overlap of the same services with openings of that host; subtract. At $\geq$20\,min, \pierce{} returns 375 passages; all 373 passages of the CPU check are among them, and the 2 extras (an LED light at the edge of a 12.5\,mm board, a duct at the edge of a narrow corridor wall) are listed. Six masked joins take about 24\,ms of native time.
+\item \textbf{R2: services inside rated elements.} One containment join per host discipline and service. At $\geq$20\,min, 13,993 services lie inside rated hosts, all matched by the winding-number check; the 54 rated hosts that are open surfaces (47 of them doors) are skipped and listed with the reason. Six containment joins take 45--48\,ms live.
+\item \textbf{R3: openings in rated structure, used or unused.} At $\geq$60\,min, 955 openings are crossed by a service and 328 by none; 1,267 of 1,283 agree with the CPU check, and the 16 others are flush contacts that the drawer explains.
+\end{itemize}
+Each result lists the rows by floor and host; selecting one flies to it. The cards state what the geometry shows next to recorded data (``passes through'', ``no modelled opening''); whether a crossing was sealed in the real building is not in the model, and the cards say so.
+
+\subsection{What if}\label{sec:whatif}
+
+A slider moves one discipline along an axis and the matching pairs update. A sweep answers 41 offsets over $\pm$1\,m in 131--223\,ms (three presets, recorded). At five recorded offsets per preset, one recorded session compares the cost of a move: \pierce{}'s offset query took 4.6--8.4\,ms, TOUCH~\cite{touch} rebuilt its tree (1.5--11\,ms) and its per-element triangle trees (187--632\,ms) before a 30--364\,ms join, and Face, \pierce{}'s CGAL-based baseline~\cite{pierce}, rebuilt its triangle BVH (5.1--11.3\,s) before a 65--370\,ms query. All four methods (also \pierce{} on translated files) returned identical pair sets at all 15 offsets.
+
+\subsection{Inside Pierce}\label{sec:inside}
+
+For one cell, two untimed single-direction runs show which side's edges found each pair. In structure $\times$ ventilation, 665 of 865 pairs are found only by ventilation's edges, 200 by both sides, and none only by structure's. Visitors then open one pair: the worker returns both elements' edge rays and every hit, drawn in the scene per direction. Next to it, TOUCH's recorded candidate funnel shows how many candidate pairs a box-based filter must refine for the same cell. Visitors also see that \pierce{} counts touching surfaces: in architecture $\times$ electrical, 2,149 of 7,974 pairs only touch, most of them junction boxes seated flush in their walls; TOUCH and Face return the same pairs.
+
+\subsection{At paper scale}\label{sec:scale}
+
+\begin{table}[t]
+\caption{One recorded session on blocks of the nuclei $\times$ vessel data~\cite{pierce}: median query time (ms; \pierce{}: median of its back-to-back loop) and \pierce{}'s answers while the slowest baseline answers once. TDBase's count is shown as reported.}
+\label{tab:race}
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Block & Triangles & Pairs & \pierce{} & Face & TOUCH & TDBase (pairs) & Answers \\
+\midrule
+$1^3$ & 0.27\,M & 141 & 0.47 & 79.9 & 38.1 & 102.7 (141) & 174 \\
+$3^3$ & 7.26\,M & 3,944 & 5.51 & 142.9 & 1,253.9 & 407.2 (3,954) & 221 \\
+$5^3$ & 33.6\,M & 18,684 & 23.41 & 609.0 & 7,620.0 & 2,027.2 (18,715) & 321 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The last tab replays a race on cubes of $1^3$, $3^3$ and $5^3$ vessels from the paper's tissue data (800 nuclei per vessel; Table~\ref{tab:race}). All systems were measured in one session; \pierce{}, TOUCH and Face returned identical pair sets. Instead of a ratio of medians, the race counts how often \pierce{} answered, back to back, while the slowest baseline answered once. Reading and uploading the $5^3$ block (3.9\,s) and building its BVHs (0.23\,s) are shown separately. A button runs \pierce{} live on the $3^3$ block next to the resident building, tagged as live and never put in a ratio with the recorded baselines.
+
+\paragraph{Audience.} Visitors choose rules, thresholds and floors, move disciplines, and open individual pairs; the 3-minute walk-through follows Ask, What if, Inside and the race.
+
+\begin{acks}
+Sixty5 models: design models \copyright{} original authors (Diederendirrix, Adviesbureau Tielemans, Homij), provided by Stam + De Koning via buildingSMART Community Sample Test Files (SDK - S1), CC BY 4.0; copies from IFC-Bench.
+\end{acks}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
