@@ -1,6 +1,7 @@
 """Demo API over the demo bundle and its fire datasets (plan C3). Its contract is frontend/src/demo/api.ts.
 
-Assets: GET /building (summary), /manifest (the bundle manifest), /fire (the fire manifest), /fire/mesh/{name}.
+Assets: GET /building (summary), /manifest (the bundle manifest), /fire (the fire manifest), /fire/mesh/{name},
+/what-if/baselines (the recorded What-if baselines).
 Questions: POST /rule runs a rule card (C5), POST /query a free overlap query between two disciplines (C2).
 
 Every question can be answered from recordings ("replay": the bundle's verified pair files and the recorded
@@ -211,6 +212,18 @@ def fire_file():
                         headers={"Cache-Control": "no-cache"})
 
 
+@router.get("/what-if/baselines")
+def what_if_baselines():
+    """The What-if baselines (plan E3, backend.ifc_baselines_whatif): Pierce's offset query, TOUCH and Face at five
+    recorded offsets per preset, one session. 404 not_recorded until it has been recorded."""
+    _, directory, _, _ = demo_bundle()
+    path = directory / "whatif-baselines.json"
+    if not path.is_file():
+        raise DemoApiError(404, "The What-if baselines are not recorded (python -m backend.ifc_baselines_whatif).",
+                           "not_recorded")
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
 @router.get("/fire/mesh/{name}")
 def fire_mesh(name: str):
     _, directory, _, fire = demo_bundle()
@@ -302,9 +315,27 @@ def _mask_key(options):
     return tuple(sorted((name, value) for name, value in options.items() if name in ("maskA", "maskB")))
 
 
-def _sizing(key, options, offsets, recorded):
-    """(pair count to size the table for, "recorded" | "nearest-offset") for queries at `offsets`."""
-    seen = _observed.get((key, _mask_key(options)), {})
+def _recorded_offsets(directory, cell):
+    """Pierce's overlap counts at the What-if baselines' offsets of this cell (E3, whatif-baselines.json), as {worker
+    offset: count}. They bound a masked query at the same offset too: masks only remove pairs."""
+    path = directory / "whatif-baselines.json"
+    if not path.is_file():
+        return {}
+    seen = {}
+    for preset in read(path).get("presets", []):
+        if (preset.get("a"), preset.get("b")) != (cell["a"], cell["b"]):
+            continue
+        for point in preset.get("offsets", []):
+            applied = (point.get("pierce") or {}).get("offsetApplied")
+            if point.get("samePairs") and isinstance(applied, list) and len(applied) == 3:
+                seen[tuple(round(float(v), 6) for v in applied)] = int(point["pairs"])
+    return seen
+
+
+def _sizing(key, options, offsets, recorded, seeded=None):
+    """(pair count to size the table for, "recorded" | "nearest-offset") for queries at `offsets`. The offsets
+    already run are this process's (per masks) and `seeded`, the E3 recording's."""
+    seen = {**(seeded or {}), **_observed.get((key, _mask_key(options)), {})}
     best, source = recorded, "recorded"
     for offset in offsets:
         if not seen:
@@ -441,7 +472,8 @@ def query(body: QueryRequest, request: Request):
                                     "Rebuild Pierce.", "not_available")
         key = _job(bundle_id, directory, manifest, cell)[0]
         # Every predicate sizes the overlap table only: the recorded overlap count bounds it under any mask.
-        expected, sizing = _sizing(key, options, [offset], cell["pairCount"]) if move else (None, "recorded")
+        expected, sizing = (_sizing(key, options, [offset], cell["pairCount"], _recorded_offsets(directory, cell))
+                            if move else (None, "recorded"))
         query_options = {**options, **({"offset": offset} if move else {}),
                          **({"predicate": predicate, "includeFlags": True} if containing else {}),
                          **({"containment": stored_direction} if predicate == "containment" else {})}
@@ -663,7 +695,7 @@ def sweep(body: SweepRequest, request: Request):
 
     runner = request.app.state.pierce_runner
     key = _job(bundle_id, directory, manifest, cell)[0]
-    expected, sizing = _sizing(key, options, offsets, cell["pairCount"])
+    expected, sizing = _sizing(key, options, offsets, cell["pairCount"], _recorded_offsets(directory, cell))
     job = _job(bundle_id, directory, manifest, cell, options=options, expected=expected)
     everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
     warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]

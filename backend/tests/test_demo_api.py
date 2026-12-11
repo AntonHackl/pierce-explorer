@@ -240,6 +240,16 @@ class DemoApiTests(unittest.TestCase):
         np.array([3], dtype=np.uint8).tofile(folder / "structure.closed.u8")
         np.array([3, 3, 1, 3, 3, 3, 3, 1, 1], dtype=np.uint8).tofile(folder / "ventilation.closed.u8")
 
+    def test_what_if_baselines_are_served_once_recorded(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            client = self.client(root)
+            missing = client.get("/api/demo/what-if/baselines")
+            self.assertEqual((missing.status_code, missing.json()["code"]), (404, "not_recorded"))
+            (directory / "whatif-baselines.json").write_text(json.dumps({"measuredAt": "2026-12-11T19:55:56+00:00",
+                                                                         "presets": []}))
+            self.assertEqual(client.get("/api/demo/what-if/baselines").json()["measuredAt"], "2026-12-11T19:55:56+00:00")
+
     def test_replayed_containment_and_intersection(self):
         with tempfile.TemporaryDirectory() as root:
             directory = write_bundle(root)
@@ -404,6 +414,22 @@ class DemoApiTests(unittest.TestCase):
                 "a": {"discipline": "ventilation"}, "b": {"discipline": "structure"},
                 "offset": {"side": "a", "vector": [0, 0, 0.45]}, "source": "live"})
             self.assertEqual((seen[-1][3], seen[-1][4]), (3, {"offset": [-0.0, -0.0, -0.45]}))
+            # The What-if baselines' recorded counts (E3) seed the sizing: ventilation moved down by 2 m.
+            demo_api._observed.clear()
+            directory = Path(root) / "runs" / BUNDLE
+            (directory / "whatif-baselines.json").write_text(json.dumps({"presets": [
+                {"a": "structure", "b": "ventilation", "moved": "b", "axis": "z", "offsets": [
+                    {"offset": -2.0, "pairs": 7, "samePairs": True, "pierce": {"offsetApplied": [0, 0, 2.0]}},
+                    {"offset": 2.0, "pairs": 9, "samePairs": False, "pierce": {"offsetApplied": [0, 0, -2.0]}}]}]}))
+            body = client.post("/api/demo/query", json={
+                "a": {"discipline": "structure"}, "b": {"discipline": "ventilation"},
+                "offset": {"side": "b", "vector": [0, 0, -1.9]}, "source": "live"}).json()
+            self.assertEqual((seen[-1][3], body["metrics"]["sizing"]["source"]), (7, "nearest-offset"))
+            # A point whose pairs differed between the systems is not used (it would size for 9 here).
+            client.post("/api/demo/query", json={
+                "a": {"discipline": "structure"}, "b": {"discipline": "ventilation"},
+                "offset": {"side": "b", "vector": [0, 0, 2.0]}, "source": "live"})
+            self.assertEqual(seen[-1][3], 2)
             # Bad sweeps.
             for request in ({"from": 1, "to": -1, "steps": 5}, {"from": -9, "to": 1, "steps": 5},
                             {"from": -1, "to": 1, "steps": 0}, {"from": -1, "to": 1, "steps": 5000}):

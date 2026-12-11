@@ -109,8 +109,8 @@ export type DemoMetrics = {
   /** Pierce's grid estimate of the pair count (whole disciplines; ignores masks and moves). */
   gridEstimate?: number
   /** The count the hash table was sized for, and where it came from: the recorded unmoved count (exact for any
-   *  mask), or, for a move, the larger count seen at the nearest offset already run. A move can find more pairs
-   *  than either; then hashAttempts > 1. */
+   *  mask), or, for a move, the larger count seen at the nearest offset already run (live, or in the What-if
+   *  baselines' recording). A move can find more pairs than either; then hashAttempts > 1. */
   sizing?: { source: 'recorded' | 'nearest-offset'; pairs: number }
   slots?: number; hashAttempts?: number; hashTableBytes?: number; resultBufferBytes?: number
   /** Dataset reads, uploads and index builds this request caused (0 when resident). */
@@ -342,14 +342,49 @@ export type RuleResponse<Row = PassageRow | OpeningRow> = {
   recordedAt: string | null
 }
 
+// --- what-if baselines --------------------------------------------------------------------------------------
+
+/** One system's pairs against Pierce's at one offset: element pairs [idA, idB] in the preset's order. `touch` and
+ *  `crossing` sort the agreed pairs by whether the surfaces only touch or cross. */
+export type BaselineDifferences = { missing: [number, number][]; extra: [number, number][]; touch: [number, number][]; crossing: [number, number][] }
+
+/** One recorded offset of a preset: every system ran on the same move in one session (plan E3). */
+export type WhatIfOffset = {
+  /** The moved discipline's translation along the axis, metres (offsetMeaning). */
+  offset: number
+  /** Pierce's pair count with the offset. */
+  pairs: number
+  /** Agreed pairs whose surfaces only touch. */
+  touchOnly: number
+  /** Pierce's offset query = Pierce on the translated copy = TOUCH = Face. */
+  samePairs: boolean
+  differences?: { pierce: BaselineDifferences; touch: BaselineDifferences; face: BaselineDifferences }
+  /** Pierce's offset query on the resident data (nothing rebuilt): median of 5. offsetSent: the worker's offset
+   *  (it moves side A, so a move of B is sent negated); offsetApplied: the float32 values it applied. */
+  pierce: { medianMs: number; runsMs: number[]; offsetSent: Point; offsetApplied: Point; program: 'plain' | 'extended'
+    firstHashAttempts: number }
+  /** TOUCH on the translated copy: its tree, the per-element triangle trees, the join (median of 5 by join time). */
+  touch: { treeBuildMs: number; objectTreesMs: number; joinMs: number; treeSide: Discipline
+    runs: { queryMs: number; filterMs: number; refineMs: number; treeBuildMs: number; objectTreesMs: number }[] }
+  /** Face on the translated copy: building its triangle tree, and the query (median of 5). */
+  face: { buildMs: number; queryMs: number; buildRunsMs: number[]; queryRunsMs: number[] }
+}
+
+/** GET /api/demo/what-if/baselines: <bundle>/whatif-baselines.json as recorded (404 not_recorded before). Show each
+ *  cost with measuredAt, at these offsets only, and never as a ratio against a live number. */
+export type WhatIfBaselines = {
+  bundleId: string
+  measuredAt: string
+  hardware: { gpu: string; cpu: string; threads: number }
+  units: string
+  offsetMeaning: string
+  /** How each system was timed, in words, per system (and `pairs`). */
+  method: Record<string, string>
+  presets: { a: Discipline; b: Discipline; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; offsets: WhatIfOffset[] }[]
+}
+
 // --- planned (not served yet) --------------------------------------------------------------------------------
 
-/** Recorded baseline costs per move (plan E3). */
-export type WhatIfBaselines = {
-  measuredAt: string; hardware: object
-  presets: { a: Discipline; b: Discipline; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'
-    offsets: { offset: number; pairs: number; touch: { treeBuildMs: number; joinMs: number }; face: { buildMs: number; queryMs: number }; samePairs: boolean }[] }[]
-}
 /** frontend/src/demo/paper-scale.json (plan F4). */
 export type PaperScale = {
   measuredAt: string; hardware: object; method: object
@@ -391,4 +426,5 @@ export const demoApi = {
     post<RuleResponse<Row>>('/rule', request, signal),
   sweep: (request: SweepRequest, signal?: AbortSignal) => post<SweepResponse>('/sweep', request, signal),
   pairHits: (request: PairHitsRequest, signal?: AbortSignal) => post<PairHitsResponse>('/pair-hits', request, signal),
+  whatIfBaselines: (signal?: AbortSignal) => get<WhatIfBaselines>('/what-if/baselines', signal),
 }
