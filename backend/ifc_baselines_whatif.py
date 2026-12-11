@@ -121,7 +121,7 @@ class Worker:
         return next(pair["pairHandle"] for pair in data["pairs"] if pair["key"] == key)
 
     def query(self, handle, **fields):
-        data = self.call("query", pairHandle=handle, collectAllHits=True, **fields)
+        data = self.call("query", pairHandle=handle, **{"collectAllHits": True, **fields})
         result = self.pair(data, handle)["lastResult"]
         pairs = data.get("resultPairs")
         return result, (None if pairs is None else {tuple(pair) for pair in pairs})
