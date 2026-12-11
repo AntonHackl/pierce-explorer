@@ -250,8 +250,22 @@ def touch_classifier(directory, a, b):
     return lambda pairs: classify_pairs(bundle, a, b, pairs)
 
 
+def require_worker():
+    """Fail before the WSL baselines when the GPU half of the session could not run afterwards."""
+    from .runner import pierce_executable
+
+    executable = pierce_executable(ROOT / "Pierce/pierce", "query", "pierce_worker")
+    if not Path(executable).is_file():
+        raise RecordingError(f"{executable} is missing; build Pierce in this checkout before recording "
+                             "(. .\\.worktree-env.ps1; .\\Pierce\\build_windows.ps1 -Environment $env:PIERCE_CONDA_ENV).")
+
+
 def record(bundle_id=None, *, demo=False):
     bundle_id, directory, manifest, recorded = load_bundle(bundle_id, demo=demo)
+    require_worker()
+    # TOUCH's and Face's results so far, so a failure later in the session leaves them for inspection. The page
+    # never reads this file; a recording counts only as a whole session (baselines.json).
+    partial = directory / "baselines.partial.json"
     print("Building TOUCH (with work counters) and Face in WSL...", flush=True)
     wsl("build", wsl_path(ROOT / "Pierce/baselines/face"), wsl_path(ROOT / "backend/baseline_counters.patch"),
         timeout=WSL_TIMEOUT_S, script="ifc_baselines_wsl.py")
@@ -273,6 +287,7 @@ def record(bundle_id=None, *, demo=False):
                                                         "pairs": recorded_classes["touch"]},
                       "touch": touch, "face": face})
         details.append(detail)
+        write_json(partial, {"bundleId": bundle_id, "complete": False, "cells": cells})
     print("Pierce on the GPU", flush=True)
     for entry, pierce in zip(cells, record_pierce(bundle_id, directory, manifest, recorded)):
         entry["pierce"] = pierce
@@ -301,6 +316,7 @@ def record(bundle_id=None, *, demo=False):
         },
         "cells": cells,
     })
+    partial.unlink(missing_ok=True)
     print(f"Wrote {directory / 'baselines.json'}", flush=True)
 
 
