@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from .runner import ROOT, DemoError, PierceRunner
 from .ifc_api import router as ifc_router
+from .demo_api import router as demo_router
 
 runner = PierceRunner()
 
@@ -23,6 +24,7 @@ class WorkloadRequest(BaseModel):
 
 app = FastAPI(title='Pierce local demo', lifespan=lifespan)
 app.include_router(ifc_router)
+app.include_router(demo_router)
 app.state.pierce_runner = runner
 frontend = ROOT / "frontend" / "dist"
 if (frontend / "assets").is_dir():
