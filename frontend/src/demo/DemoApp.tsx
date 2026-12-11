@@ -6,6 +6,8 @@ import { floorLabel } from '../ifcModel'
 import { megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
+import { useInside } from './InsideTab'
+import { useSourceChoice } from './LiveControls'
 import type { Download } from './client'
 import { describeError, getWithProgress } from './client'
 import { DemoScene } from './DemoScene'
@@ -117,9 +119,10 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
   const openDrawer = useCallback((kind: DrawerKind) => setDrawer(previous => previous === kind ? null : kind), [])
 
   // Every tab keeps its state while another is shown.
-  const ask = useAsk(data, scenario === 'ask', floor, setFloor, openDrawer)
+  const live = useSourceChoice(data)
+  const ask = useAsk(data, live, scenario === 'ask', floor, setFloor, openDrawer)
   const whatIf = usePlaceholder('What if', 'Move a discipline and watch the crossings change. This tab is being built.')
-  const inside = usePlaceholder('Inside Pierce', 'Which side’s edges find each crossing, ray by ray. This tab is being built.')
+  const inside = useInside(data, live, scenario === 'inside', floor, openDrawer)
   const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
   const onBuilding = buildingTabs.includes(scenario)
 
