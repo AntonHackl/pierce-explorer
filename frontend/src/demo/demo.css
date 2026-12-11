@@ -322,3 +322,48 @@
 .demo-open-hosts { max-height: 220px; overflow: auto; }
 .demo-open-hosts li { margin: .15rem 0; }
 .demo-open-hosts small { display: block; opacity: .8; }
+
+/* At paper scale: a scrolling page instead of the 3D scene */
+.demo-page { position: absolute; inset: 0; overflow: auto; padding: 20px max(16px, calc((100% - 860px) / 2)) 40px; display: grid; gap: 12px; align-content: start; }
+.demo-page > .demo-panel { position: static; width: auto; }
+.demo-block-picker { margin: .7rem 0 .5rem; max-width: 420px; }
+.demo-facts-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1.1rem; font-size: 13px; color: var(--hud-muted); }
+.demo-facts-line strong { color: var(--hud-text); font-size: 15px; font-variant-numeric: tabular-nums; }
+.demo-race h2 { margin: 0; font-size: 17px; }
+.demo-race-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .8rem; align-items: flex-start; }
+.demo-race-controls { display: flex; gap: .5rem; align-items: center; }
+.demo-stopwatch { display: flex; align-items: baseline; gap: .8rem; margin: .7rem 0 .2rem; }
+.demo-stopwatch-time { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.demo-speed { padding: .12rem .5rem; border-radius: 999px; font-size: 12px; color: var(--hud-muted); background: rgba(230, 238, 240, .08); }
+.demo-speed[data-speed="slow"], .demo-speed[data-speed="fast"] { color: var(--hud-text); box-shadow: inset 0 0 0 1px var(--hud-line-strong); }
+.demo-race-legend { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; margin: .4rem 0; padding: 0; list-style: none; font-size: 13px; }
+.demo-race-legend i, .demo-finish-name i, .demo-race-tooltip i { display: inline-block; width: 10px; height: 10px; margin-right: .4rem; border-radius: 2px; vertical-align: -1px; }
+.demo-race-legend small { margin-left: .35rem; color: var(--hud-muted); }
+.demo-race-chart { position: relative; }
+.demo-race-chart svg { display: block; width: 100%; height: auto; }
+.demo-race-band { fill: rgba(230, 238, 240, .05); }
+.demo-race-grid line { stroke: rgba(176, 201, 214, .12); }
+.demo-race-grid text, .demo-race-x { fill: var(--hud-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.demo-race-x[data-current] { fill: var(--hud-text); font-weight: 600; }
+.demo-race-baseline { stroke: rgba(176, 201, 214, .4); }
+.demo-race-missing { fill: var(--hud-muted); font-size: 12px; }
+.demo-race-clock line { stroke: var(--hud-text); stroke-dasharray: 3 4; opacity: .5; }
+.demo-race-clock text { fill: var(--hud-text); font-size: 11px; font-variant-numeric: tabular-nums; }
+.demo-race-hit { fill: transparent; cursor: pointer; }
+.demo-race-tooltip { position: absolute; z-index: 2; transform: translate(-50%, calc(-100% - 10px)); min-width: 200px; padding: .5rem .65rem;
+  border-radius: 8px; background: var(--hud-bg-solid); box-shadow: 0 0 0 1px var(--hud-line-strong), 0 8px 24px rgba(0, 0, 0, .4);
+  display: grid; gap: .2rem; font-size: 12px; pointer-events: none; }
+.demo-race-tooltip span { display: flex; justify-content: space-between; gap: 1rem; color: var(--hud-muted); }
+.demo-race-tooltip b { color: var(--hud-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.demo-finish { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: .8rem 0 0; padding: 0; list-style: none; }
+.demo-finish li { display: grid; gap: .2rem; align-content: start; padding: .55rem .65rem; border-radius: 10px; background: rgba(0, 0, 0, .22); box-shadow: inset 0 0 0 1px var(--hud-line); font-size: 12.5px; }
+.demo-finish-name { font-weight: 600; font-size: 13px; }
+.demo-finish-time { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.demo-finish-ratio, .demo-finish-pairs { color: var(--hud-muted); }
+.demo-finish-count strong { font-variant-numeric: tabular-nums; }
+.demo-finish .source-tag { justify-self: start; margin-top: .15rem; }
+.demo-live-result { margin-top: .6rem; }
+.demo-table-scroll { overflow-x: auto; margin-top: .5rem; }
+.demo-table-scroll td, .demo-table-scroll th { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.demo-page-foot { display: grid; gap: .3rem; padding: 0 4px; }
+.demo-page-foot p { margin: 0; }

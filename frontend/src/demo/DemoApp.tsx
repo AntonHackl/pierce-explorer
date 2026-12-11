@@ -8,6 +8,7 @@ import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
 import { useInside } from './InsideTab'
 import { useWhatIf } from './WhatIfTab'
+import { PaperScaleTab } from './PaperScaleTab'
 import { useSourceChoice } from './LiveControls'
 import type { Download } from './client'
 import { describeError, getWithProgress } from './client'
@@ -151,8 +152,7 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
       <div className="demo-corner">
         <button type="button" className="demo-ghost" onClick={() => setReset(value => value + 1)} title="Fit the building (F)">Fit view</button>
       </div>
-    </> : <section className="demo-panel demo-wide"><p className="demo-eyebrow">At paper scale</p>
-      <p className="demo-muted">The paper’s nuclei × vessel race, recorded in one session. This tab is being built.</p></section>}
+    </> : <PaperScaleTab data={data} live={live} />}
     {status && <p className="demo-status" role="status">{status}</p>}
   </div>
 }
