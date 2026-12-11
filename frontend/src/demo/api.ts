@@ -258,7 +258,8 @@ export type PairHitsResponse = {
 /** POST /api/demo/sweep: pair counts while the `moved` side slides along `axis` from `from` to `to` metres in
  *  `steps` offsets (1–201, each within ±5 m). One worker sweep: nothing is rebuilt, one hash table serves every
  *  offset. Live runs it 3 times and reports the median run. Replay answers only the recorded What-if presets
- *  (E3: −1 to +1 m in 41 steps, no masks); anything else is 422 not_recorded. */
+ *  (E3: −1 to +1 m in 41 steps, no masks); anything else is 422 not_recorded. Overlap only: another
+ *  `predicate` is 422 not_available (the worker's sweep runs no containment test). */
 export type SweepRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; from: number; to: number; steps: number; source?: Source }
 export type SweepResponse = {
   bundleId: string

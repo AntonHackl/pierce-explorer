@@ -622,7 +622,7 @@ def sweep(body: SweepRequest, request: Request):
     started = time.perf_counter()
     bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
     if body.predicate != "overlap":
-        raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
+        raise DemoApiError(422, "A sweep counts overlap pairs only: the worker's sweep runs no containment test.",
                            "not_available")
     a, b = body.a.model_dump(), body.b.model_dump()
     floors = floor_index(directory, a["floors"] or b["floors"])
