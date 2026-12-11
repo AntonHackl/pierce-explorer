@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from backend.tests.test_demo_query import NOT_TESTED
 from backend.tests.test_demo_rules import FIRE, joins, np
 
 BUNDLE = "b" * 32
@@ -155,7 +156,7 @@ class DemoApiTests(unittest.TestCase):
             body = client.post("/api/demo/query", json={"a": {"discipline": "structure"},
                                                         "b": {"discipline": "ventilation"}}).json()
             self.assertEqual(body["pairs"], [[0, 1, 2], [0, 6, 3]])
-            self.assertEqual(body["counts"], {"total": 2, "fromAOnly": 0, "fromBOnly": 1, "both": 1})
+            self.assertEqual(body["counts"], {"total": 2, "fromAOnly": 0, "fromBOnly": 1, "both": 1, **NOT_TESTED})
             self.assertEqual((body["source"], body["cell"]["swapped"]), ("replay", False))
             self.assertIsNone(body["recordedAt"])  # no direction recording manifest in this bundle
             (Path(root) / "runs" / BUNDLE / "directions" / "manifest.json").write_text(
@@ -173,7 +174,7 @@ class DemoApiTests(unittest.TestCase):
             self.assertIn("a.class IN ('IfcFlowFitting')", body["query"]["sql"])
             for request, status, code in [
                 ({"a": {"discipline": "structure", "floors": [0]}, "b": {"discipline": "ventilation"}}, 503, "not_available"),
-                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "predicate": "containment"}, 422, "not_available"),
+                ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "predicate": "containment"}, 422, "not_recorded"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "offset": {"side": "a", "vector": [0, 0, 1]}}, 422, "not_recorded"),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "structure"}}, 422, None),
                 ({"a": {"discipline": "structure"}, "b": {"discipline": "plumbing"}}, 422, None),
@@ -225,6 +226,94 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual(len(runner.ifc_directions.call_args.args[0]), 1)
             self.assertEqual(runner.time_ifc_matrix.call_args.args[0][0][4], {})
             self.assertIsNone(body["metrics"]["masksAppliedBy"])
+
+    @staticmethod
+    def write_containment(directory):
+        """A containment recording of structure × ventilation: ventilation 2 inside the slab, ventilation 4 ambiguous;
+        ventilation 2, 7 and 8 cannot contain."""
+        folder = directory / "containment"
+        folder.mkdir()
+        (folder / "manifest.json").write_text(json.dumps({"recordedAt": "2026-12-12T09:00:00+00:00",
+                                                          "cells": {"structure-ventilation": {}}}))
+        np.array([[0, 2, 8]], dtype="<i4").tofile(folder / "structure-ventilation.bin")
+        np.array([[0, 4, 8]], dtype="<i4").tofile(folder / "structure-ventilation.ambiguous.bin")
+        np.array([3], dtype=np.uint8).tofile(folder / "structure.closed.u8")
+        np.array([3, 3, 1, 3, 3, 3, 3, 1, 1], dtype=np.uint8).tofile(folder / "ventilation.closed.u8")
+
+    def test_replayed_containment_and_intersection(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            client = self.client(root)
+            ask = {"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}}
+            self.assertEqual(client.post("/api/demo/query", json={**ask, "predicate": "intersection"}).json()["code"],
+                             "not_recorded")
+            self.write_containment(directory)
+            body = client.post("/api/demo/query", json={**ask, "predicate": "containment"}).json()
+            self.assertEqual((body["pairs"], body["ambiguousPairs"], body["containment"]), ([[0, 2, 8]], [[0, 4, 8]], "bInA"))
+            self.assertEqual((body["counts"]["insideBInA"], body["counts"]["insideAInB"], body["counts"]["fromBOnly"]),
+                             (1, 0, None))
+            self.assertEqual(body["selection"]["containersSkipped"], {"a": 0, "b": None})
+            self.assertEqual(body["recordedAt"], "2026-12-12T09:00:00+00:00")
+            self.assertIn("CONTAINS(a.geom, b.geom)", body["query"]["sql"])
+            # The other order: ventilation inside structure.
+            other = client.post("/api/demo/query", json={"a": ask["b"], "b": ask["a"], "predicate": "containment",
+                                                         "containment": "aInB"}).json()
+            self.assertEqual((other["pairs"], other["ambiguousPairs"]), ([[2, 0, 4]], [[4, 0, 4]]))
+            self.assertEqual(other["selection"]["containersSkipped"], {"a": None, "b": 0})
+            # The ventilation side cannot contain the slab in this recording.
+            reverse = client.post("/api/demo/query", json={**ask, "predicate": "containment", "containment": "aInB"})
+            self.assertEqual((reverse.json()["pairs"], reverse.json()["selection"]["containersSkipped"]),
+                             ([], {"a": None, "b": 3}))
+            both = client.post("/api/demo/query", json={**ask, "predicate": "intersection"}).json()
+            self.assertEqual(both["pairs"], [[0, 1, 2], [0, 2, 8], [0, 6, 3]])
+            self.assertEqual((both["counts"]["fromBOnly"], both["counts"]["both"], both["counts"]["insideBInA"]), (1, 1, 1))
+            self.assertIn("INTERSECTS(a.geom, b.geom)", both["query"]["sql"])
+            fittings = client.post("/api/demo/query", json={
+                "a": {"discipline": "structure"}, "b": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]},
+                "predicate": "intersection"}).json()
+            self.assertEqual((fittings["pairs"], fittings["ambiguousPairs"]), ([[0, 6, 3]], []))
+            self.assertEqual(fittings["selection"]["containersSkipped"], {"a": 0, "b": 2})
+            self.assertEqual(client.post("/api/demo/query", json={**ask, "containment": "bInA"}).status_code, 422)
+
+    def test_live_intersection_attributes_its_overlap_pairs(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            self.write_containment(directory)
+            stats = {"containees": 9, "containers": 1, "containersSkipped": 0, "inside": 1, "ambiguous": 1,
+                     "reruns": 0, "overflow": 0, "ms": 0.4}
+            block = {"direction": "both", "overlapPairCount": 2, "setupMs": 0.0, "bInA": stats,
+                     "aInB": {**stats, "containersSkipped": 3, "inside": 0, "ambiguous": 0},
+                     "ambiguous": 1, "overflow": 0}
+            result = {"pairs": [[0, 1], [0, 2], [0, 6]], "flags": [0, 8, 0], "ambiguousPairs": [[0, 4, 8]],
+                      "containment": block, "queryExecutionMs": 4.0, "queryRunsMs": [4.0] * 5, "resultCount": 3}
+            runner = Mock(time_ifc_matrix=Mock(return_value=([result], {"passes": 3})), memory=None,
+                          ifc_directions=Mock(side_effect=lambda jobs: {jobs[0][0]: ([[0, 6]], [[0, 1], [0, 6]])}),
+                          containment_available=Mock(return_value=True), last_status={"containmentGpuBytes": 61})
+            client = self.client(root, runner)
+            ask = {"a": {"discipline": "structure"}, "b": {"discipline": "ventilation"}, "source": "live"}
+            body = client.post("/api/demo/query", json={**ask, "predicate": "intersection"}).json()
+            self.assertEqual(body["pairs"], [[0, 1, 2], [0, 2, 8], [0, 6, 3]])
+            self.assertTrue(body["livePairsEqualRecorded"])
+            self.assertEqual(body["selection"]["containersSkipped"], {"a": 0, "b": 3})
+            self.assertEqual((body["metrics"]["containment"]["direction"], body["metrics"]["containmentGpuBytes"]),
+                             ("both", 61))
+            job = runner.time_ifc_matrix.call_args.args[0][0]
+            self.assertEqual((job[3], job[4]), (2, {"predicate": "intersection", "includeFlags": True}))
+            # The containment data is not built yet: the warm-up runs whatever the idle time.
+            self.assertEqual(runner.time_ifc_matrix.call_args.kwargs["warm_hold_s"], 0.0)
+            # A containment query runs no direction runs; asked in the other order it tests the stored aInB.
+            runner.ifc_directions.reset_mock()
+            result.update(pairs=[[0, 2]], flags=[8], resultCount=1,
+                          containment={**block, "direction": "bInA", "aInB": None})
+            body = client.post("/api/demo/query", json={"a": ask["b"], "b": ask["a"], "source": "live",
+                                                        "predicate": "containment", "containment": "aInB"}).json()
+            self.assertEqual(runner.time_ifc_matrix.call_args.args[0][0][4],
+                             {"predicate": "containment", "includeFlags": True, "containment": "bInA"})
+            runner.ifc_directions.assert_not_called()
+            self.assertEqual((body["pairs"], body["livePairsEqualRecorded"]), ([[2, 0, 4]], True))
+            runner.containment_available.return_value = False
+            response = client.post("/api/demo/query", json={**ask, "predicate": "intersection"})
+            self.assertEqual((response.status_code, response.json()["code"]), (422, "not_available"))
 
     def test_live_query_masks_in_the_worker(self):
         with tempfile.TemporaryDirectory() as root:
@@ -392,7 +481,8 @@ class DemoApiTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             write_bundle(root)
-            runner = Mock(resident={}, unload_ifc_except=Mock(return_value=[]))
+            runner = Mock(resident={}, unload_ifc_except=Mock(return_value=[]),
+                          containment_available=Mock(return_value=True))
 
             def warm(jobs, runs):
                 runner.resident = {job[0]: {} for job in jobs}
@@ -409,10 +499,12 @@ class DemoApiTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(client.get("/api/demo/state").json()["state"], "ready")
-            # One bundle cell, the six fire cells and the masked warm-up job, after unloading other bundles.
+            # One bundle cell, the six fire cells, the masked warm-up job and an intersection query per bundle cell
+            # (it builds the containment data), after unloading other bundles.
             warmed = runner.time_ifc_matrix.call_args.args[0]
-            self.assertEqual(len(warmed), 8)
-            self.assertEqual((warmed[-1][0].split("-", 2)[2], sorted(warmed[-1][4])), ("skins-ventilation", ["maskA", "maskB"]))
+            self.assertEqual(len(warmed), 9)
+            self.assertEqual((warmed[-2][0].split("-", 2)[2], sorted(warmed[-2][4])), ("skins-ventilation", ["maskA", "maskB"]))
+            self.assertEqual((warmed[-1][0], warmed[-1][4]), (warmed[0][0], {"predicate": "intersection"}))
             runner.unload_ifc_except.assert_called_once_with(BUNDLE)
             runner.resident = {}
             self.assertEqual(client.get("/api/demo/state").json()["state"], "cold")
