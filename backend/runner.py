@@ -132,9 +132,17 @@ class PierceRunner:
                      (self.executable.parent, self.executable.parent.parent, self.executable.parent.parent.parent)
                      if (directory / "mesh_overlap_edges.ptx").is_file()), None)
 
+    BUILD_COMMAND = ". .\\.worktree-env.ps1; .\\Pierce\\build_windows.ps1 -Environment $env:PIERCE_CONDA_ENV -Only query"
+
     def _start(self):
         if self.process is not None and self.process.poll() is None:
             return
+        if not self.executable.is_file():
+            raise DemoError(f"The Pierce worker is not built: {self.executable} is missing. Build it with "
+                            f"{self.BUILD_COMMAND}", 503)
+        if not self.ptx_path():
+            raise DemoError(f"mesh_overlap_edges.ptx is missing next to {self.executable}. Rebuild with "
+                            f"{self.BUILD_COMMAND}", 503)
         self._stop()
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.session_dir = Path(tempfile.mkdtemp(prefix="worker-", dir=self.runs_dir))
@@ -145,7 +153,8 @@ class PierceRunner:
                                        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="strict",
                                        bufsize=1)
         except OSError as error:
-            raise DemoError(f"Could not launch Pierce: {error}. Activate pierce_windows_build so DLLs are on PATH.") from error
+            raise DemoError(f"Could not launch {self.executable}: {error}. If a DLL is missing, load .worktree-env.ps1 "
+                            "first: it activates the Conda env that holds the worker's DLLs.") from error
         self.process, self.responses = process, responses
 
         def read_responses():

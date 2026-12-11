@@ -153,6 +153,24 @@ class TimingTests(unittest.TestCase):
             with self.assertRaises(DemoError):
                 PierceRunner._pair_hits_result(broken, 2, 5)
 
+    def test_a_missing_worker_names_its_path_and_the_build(self):
+        import tempfile
+
+        from backend.runner import DemoError
+
+        with tempfile.TemporaryDirectory() as root:
+            runner = PierceRunner(Path(root))
+            with self.assertRaises(DemoError) as missing:
+                runner._start()
+            self.assertEqual(missing.exception.status_code, 503)
+            self.assertIn(str(runner.executable), str(missing.exception))
+            self.assertIn("build_windows.ps1", str(missing.exception))
+            runner.executable.parent.mkdir(parents=True)
+            runner.executable.touch()
+            with self.assertRaises(DemoError) as no_ptx:
+                runner._start()
+            self.assertIn("mesh_overlap_edges.ptx", str(no_ptx.exception))
+
     def test_logs_leave_out_the_pairs(self):
         logged = PierceRunner._loggable({"ok": True, "data": {"resultPairs": [[0, 1]] * 3, "pairs": []}})
         self.assertEqual(logged["data"]["resultPairs"], "3 pairs (not logged)")
