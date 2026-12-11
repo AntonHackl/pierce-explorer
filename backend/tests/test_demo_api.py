@@ -377,6 +377,11 @@ class DemoApiTests(unittest.TestCase):
             body = client.post("/api/demo/sweep", json=request).json()
             self.assertEqual((body["source"], body["nativeMs"], body["recordedAt"]), ("replay", 99.0, "2026-12-11"))
             self.assertNotIn("warmup", body)
+            # Asked in the other order: the same recording, labelled for this request.
+            other = client.post("/api/demo/sweep", json={**request, "a": request["b"], "b": request["a"],
+                                                         "moved": "a"}).json()
+            self.assertEqual((other["nativeMs"], other["moved"], other["cell"]["swapped"]), (99.0, "a", True))
+            self.assertIn("TRANSLATE(a.geom, 0, 0, t)", other["query"]["sql"])
             # Another range, or masks, was not recorded.
             masked = {**request, "b": {"discipline": "ventilation", "classes": ["IfcFlowFitting"]}}
             for other in ({**request, "steps": 21}, masked, {**request, "moved": "a"}):

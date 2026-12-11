@@ -554,8 +554,11 @@ def sweep(body: SweepRequest, request: Request):
         if recording is None:
             raise DemoApiError(422, "Replay has recorded sweeps for the What-if presets only, without masks "
                                     "(python -m backend.demo_sweeps).", "not_recorded")
+        # The recording may have been asked in the other order: the counts and offsets are the same, the labels
+        # and the query text follow this request.
         return {**{k: v for k, v in recording.items() if k not in ("request", "warmup")}, "bundleId": bundle_id,
-                "source": "replay", "backendMs": (time.perf_counter() - started) * 1000}
+                "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped}, "moved": body.moved, "axis": body.axis,
+                "query": query, "source": "replay", "backendMs": (time.perf_counter() - started) * 1000}
 
     runner = request.app.state.pierce_runner
     key = _job(bundle_id, directory, manifest, cell)[0]
