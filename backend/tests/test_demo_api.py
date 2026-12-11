@@ -85,7 +85,7 @@ class DemoApiTests(unittest.TestCase):
             write_bundle(root)
             recorded = joins()
 
-            def time_matrix(jobs, runs, warmup_jobs=None):
+            def time_matrix(jobs, runs, **options):
                 results = []
                 for key, paths, counts, expected in jobs:
                     a, b = key.split("-")[-2:]
@@ -183,6 +183,36 @@ class DemoApiTests(unittest.TestCase):
             # The timed run is the plain query; the direction runs come separately.
             self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 1)
             self.assertEqual(len(runner.ifc_directions.call_args.args[0]), 1)
+
+    def test_prepare_warms_every_cell_and_state_follows_residency(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            runner = Mock(resident={}, unload_ifc_except=Mock(return_value=[]))
+
+            def warm(jobs, runs):
+                runner.resident = {job[0]: {} for job in jobs}
+                return [], {"passes": 3}
+
+            runner.time_ifc_matrix = Mock(side_effect=warm)
+            client = self.client(root, runner)
+            from backend import demo_api
+            demo_api.demo_warm.reset()
+            self.assertEqual(client.get("/api/demo/state").json()["state"], "cold")
+            client.post("/api/demo/prepare")
+            for _ in range(100):
+                if client.get("/api/demo/state").json()["state"] == "ready":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(client.get("/api/demo/state").json()["state"], "ready")
+            # One bundle cell and the six fire cells, after unloading other bundles.
+            self.assertEqual(len(runner.time_ifc_matrix.call_args.args[0]), 7)
+            runner.unload_ifc_except.assert_called_once_with(BUNDLE)
+            runner.resident = {}
+            self.assertEqual(client.get("/api/demo/state").json()["state"], "cold")
+            with patch.dict(os.environ, {"PIERCE_DEMO_SOURCE": "replay"}):
+                self.assertEqual(client.post("/api/demo/prepare").json()["state"], "replay")
 
     def test_busy_and_forced_replay(self):
         from backend.runner import DemoError

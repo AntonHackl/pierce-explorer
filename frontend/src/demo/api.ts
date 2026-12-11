@@ -60,14 +60,26 @@ export type BuildingSummary = {
   forcedSource: 'replay' | null
 }
 
+/** GET /api/demo/state, POST /api/demo/prepare: whether the demo's cells are resident on the GPU and the GPU is
+ *  warm. `prepare` starts loading in the background (unloading the IFC pilot's bundle); poll `state` until ready.
+ *  A replay-only backend answers 'replay'. */
+export type DemoState = { state: 'cold' | 'warming' | 'ready' | 'error' | 'replay'; bundleId: string; error: string | null }
+
 // --- metrics -------------------------------------------------------------------------------------------------
+
+/** Untimed passes before the timed ones, so the GPU clock is up. `kind` follows from how long the GPU had been
+ *  idle (`idleMs`, null before its first work): 'none' under 0.25 s, 'short' (the request's own joins until three
+ *  passes agree) under 3 s, otherwise 'full' (the whole matrix, at least 0.5 s). */
+export type Warmup = {
+  kind: 'none' | 'short' | 'full'; passes: number; ms: number; settled: boolean | null; idleMs: number | null
+}
 
 /** One live join, as the worker measured it. Replay answers carry only { source: 'replay', backendMs }. */
 export type DemoMetrics = {
   source: Source
   /** Server time of the whole request, including the set operations. */
   backendMs?: number
-  /** Native query time: median of the timed passes. */
+  /** Native query time: median of the timed passes. Phases and the other fields come from that median pass. */
   queryMs?: number
   runsMs?: number[]
   phasesMs?: { estimation: number; trace: number; compaction: number; download: number }
@@ -88,7 +100,7 @@ export type DemoMetrics = {
   reads?: number; uploads?: number; builds?: number
   residentGpuBytes?: number
   device?: { totalBytes: number; freeBytes: number; reservedBytes: number } | null
-  warmup?: { passes: number; ms: number; settled: boolean }
+  warmup?: Warmup
   /** Set when masks were applied by filtering the whole join (until plan A4). Never show a masked query as faster. */
   masksAppliedBy?: string | null
   directionRuns?: string
@@ -165,7 +177,7 @@ export type RuleResponse<Row = PassageRow | OpeningRow> = {
   /** Agreement with the independent CPU check: Verifier for R1, OpeningVerifier for R3; null without fire-check.json. */
   verifier: (Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier : Verifier | OpeningVerifier) | null
   source: Source; livePairsEqualRecorded: boolean; backendMs: number
-  warmup: { passes: number; ms: number; settled: boolean } | null
+  warmup: Warmup | null
 }
 
 // --- planned (not served yet) --------------------------------------------------------------------------------
@@ -211,6 +223,8 @@ const post = async <T>(path: string, body: unknown, signal?: AbortSignal) => che
 
 export const demoApi = {
   building: (signal?: AbortSignal) => get<BuildingSummary>('/building', signal),
+  state: (signal?: AbortSignal) => get<DemoState>('/state', signal),
+  prepare: (signal?: AbortSignal) => post<DemoState>('/prepare', {}, signal),
   manifest: (signal?: AbortSignal) => get<DemoManifest>('/manifest', signal),
   fire: (signal?: AbortSignal) => get<FireManifest>('/fire', signal),
   meshUrl: (bundleId: string, file: string) => `/api/ifc/${bundleId}/mesh/${file}`,
