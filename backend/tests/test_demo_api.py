@@ -316,6 +316,44 @@ class DemoApiTests(unittest.TestCase):
                                                                 "axis": "z", "source": "live", **request})
                 self.assertEqual(response.status_code, 422, request)
 
+    def test_pair_hits_in_request_order_and_scene_frame(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            calls = []
+
+            def pair_hits(job, object_a, object_b, offset, limit):
+                calls.append((job[0], object_a, object_b, offset, limit))
+                # Worker frame: structure (stored A) moved by the offset. One structure edge along x hits a
+                # ventilation triangle 1 m from its start; one ventilation edge hits a structure triangle.
+                return {"raysA": [[4, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]], "raysB": [[9, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0]],
+                        "hits": [[0, 4, 7, 1.0, 0, 0, 0, 1, 0, 0, 0, 1, 0], [1, 9, 2, 0.5, 0, 0, 0, 0, 1, 0, 1, 0, 0]],
+                        "hitCount": 2, "truncated": False, "limit": 10000, "found": True,
+                        "result": {"queryExecutionMs": 1.2, "rawHitCount": 2, "activeEdges": [1, 1],
+                                   "program": "extended"}}
+
+            runner = Mock(pair_hits=Mock(side_effect=pair_hits))
+            client = self.client(root, runner)
+            # Asked as ventilation 6 x structure 0, with ventilation (the stored B side) moved up 0.5 m.
+            body = client.post("/api/demo/pair-hits", json={
+                "a": {"discipline": "ventilation", "id": 6}, "b": {"discipline": "structure", "id": 0},
+                "offset": {"side": "a", "vector": [0, 0, 0.5]}, "source": "live"}).json()
+            self.assertEqual(calls, [(f"ifc-{BUNDLE}-structure-ventilation", 0, 6, [-0.0, -0.0, -0.5], None)])
+            self.assertTrue(body["found"])
+            # Shifted into the scene frame (structure fixed, ventilation up 0.5 m), sides in request order.
+            self.assertEqual(body["rays"]["a"], [[9, 1.0, 1.0, 1.5, 1.0, 1.0, 3.5]])
+            self.assertEqual(body["rays"]["b"], [[4, 0.0, 0.0, 0.5, 2.0, 0.0, 0.5]])
+            first, second = body["hits"]
+            self.assertEqual((first["from"], first["point"], first["vertices"][1]), ("b", [1.0, 0.0, 0.5], [1, 0, 0.5]))
+            self.assertEqual((second["from"], second["point"]), ("a", [1.0, 1.0, 2.0]))
+            self.assertEqual(body["counts"], {"fromA": 1, "fromB": 1})
+            self.assertIn("not a timed join", body["metrics"]["diagnostic"])
+            for request, code in (({"a": {"discipline": "ventilation", "id": 99}, "b": {"discipline": "structure", "id": 0},
+                                    "source": "live"}, None),
+                                  ({"a": {"discipline": "ventilation", "id": 1}, "b": {"discipline": "structure", "id": 0}},
+                                   "not_recorded")):
+                response = client.post("/api/demo/pair-hits", json=request)
+                self.assertEqual((response.status_code, response.json()["code"]), (422, code))
+
     def test_replayed_sweeps_come_from_recordings_only(self):
         with tempfile.TemporaryDirectory() as root:
             directory = write_bundle(root)

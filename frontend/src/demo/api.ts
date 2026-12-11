@@ -159,6 +159,41 @@ export type QueryResponse = {
   source: Source
 }
 
+// --- inside pierce -------------------------------------------------------------------------------------------
+
+/** POST /api/demo/pair-hits: how the join finds one pair. Live only (replay: 422 not_recorded). One diagnostic run
+ *  of a query restricted to the two elements, plus writing every hit: never show its time as a join time.
+ *  `limit` (default 10000) caps the hits returned; hitCount counts them all. */
+export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; limit?: number; source?: Source }
+/** A traced edge: [edge index, x0, y0, z0, x1, y1, z1], scene frame (the moved side moved, the other fixed). */
+export type Ray = [number, number, number, number, number, number, number]
+export type PairHit = {
+  /** Whose edge crossed the other's triangle, in request order. */
+  from: 'a' | 'b'
+  edge: number; triangle: number
+  /** Distance from the edge's start to the crossing; `point` = start + t · direction (from Pierce's t). */
+  t: number; point: Point | null
+  /** The crossed triangle's corners, scene frame. */
+  vertices: [Point, Point, Point]
+}
+export type PairHitsResponse = {
+  bundleId: string
+  cell: { a: Discipline; b: Discipline; swapped: boolean }
+  a: ElementRef; b: ElementRef; move: Move | null
+  /** Whether the join finds this pair; without it there are no hits. */
+  found: boolean
+  /** Every traced edge of each element, in request order; empty for a direction not traced. A ventilation element
+   *  can have about 15k edges (replies up to about 1.2 MB). */
+  rays: { a: Ray[]; b: Ray[] }
+  hits: PairHit[]
+  /** Hits in `hits` by side; hitCount counts every hit, truncated when more than `limit` were found. */
+  counts: { fromA: number; fromB: number }
+  hitCount: number; truncated: boolean; limit: number
+  metrics: { source: 'live'; queryMs: number | null; rawHits: number | null; activeEdges: [number, number] | null
+    program: 'plain' | 'extended' | null; diagnostic: string; backendMs: number }
+  source: 'live'
+}
+
 // --- what if -------------------------------------------------------------------------------------------------
 
 /** POST /api/demo/sweep: pair counts while the `moved` side slides along `axis` from `from` to `to` metres in
@@ -247,9 +282,6 @@ export type RuleResponse<Row = PassageRow | OpeningRow> = {
 
 // --- planned (not served yet) --------------------------------------------------------------------------------
 
-/** POST /api/demo/pair-hits (plan A6). */
-export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; source?: Source }
-export type PairHitsResponse = { rays: { a: number[][]; b: number[][] }; hits: { from: 'a' | 'b'; ray: number; triangle: number; point: Point }[]; metrics: DemoMetrics }
 /** Recorded baseline costs per move (plan E3). */
 export type WhatIfBaselines = {
   measuredAt: string; hardware: object
@@ -296,4 +328,5 @@ export const demoApi = {
   rule: <Row extends PassageRow | OpeningRow = PassageRow | OpeningRow>(request: RuleRequest, signal?: AbortSignal) =>
     post<RuleResponse<Row>>('/rule', request, signal),
   sweep: (request: SweepRequest, signal?: AbortSignal) => post<SweepResponse>('/sweep', request, signal),
+  pairHits: (request: PairHitsRequest, signal?: AbortSignal) => post<PairHitsResponse>('/pair-hits', request, signal),
 }

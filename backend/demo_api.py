@@ -99,6 +99,23 @@ class QueryRequest(BaseModel):
     source: Source = "replay"
 
 
+class ElementRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    discipline: Discipline
+    id: int = Field(ge=0)
+
+
+class PairHitsRequest(BaseModel):
+    """One pair of elements, optionally with one side moved: every edge ray of both and every hit between them."""
+    model_config = ConfigDict(extra="forbid")
+    bundleId: Optional[str] = None
+    a: ElementRef
+    b: ElementRef
+    offset: Optional[Move] = None
+    limit: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    source: Source = "replay"
+
+
 class SweepRequest(BaseModel):
     """Pair counts while the `moved` side slides along `axis` from `from` to `to` metres in `steps` offsets."""
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -425,6 +442,71 @@ def query(body: QueryRequest, request: Request):
             "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
             "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]}, "move": move,
             "livePairsEqualRecorded": same, "source": source}
+
+
+@router.post("/pair-hits")
+def pair_hits(body: PairHitsRequest, request: Request):
+    """How the join finds one pair: the two elements' edge rays and every hit between them (one diagnostic run)."""
+    import math
+
+    started = time.perf_counter()
+    bundle_id, directory, manifest, _ = demo_bundle(body.bundleId)
+    a, b = body.a.model_dump(), body.b.model_dump()
+    move = body.offset.model_dump() if body.offset else None
+    try:
+        cell, swapped = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
+        for side in (a, b):
+            if side["id"] >= len(manifest["elements"][side["discipline"]]):
+                raise demo_query.QueryError(f"{side['discipline']} has no element {side['id']}.")
+        offset = demo_query.stored_offset(manifest, a, b, move) if move else None
+    except demo_query.QueryError as error:
+        raise DemoApiError(422, str(error), error.code) from error
+    if source_of(body.source) != "live":
+        raise DemoApiError(422, "Pair hits run live only: replay has no recorded rays and hits.", "not_recorded")
+    stored_a, stored_b = (b, a) if swapped else (a, b)
+    runner = request.app.state.pierce_runner
+    try:
+        found = runner.pair_hits(_job(bundle_id, directory, manifest, cell), stored_a["id"], stored_b["id"], offset,
+                                 body.limit)
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+    # The worker's frame moves the stored A side by `offset`. The scene moves the request's moved side by its vector
+    # and keeps the other one: when that side is the stored B, everything shifts by the vector.
+    shift = move["vector"] if move and not demo_query.moves_stored_a(manifest, a, b, move["side"]) else [0.0] * 3
+
+    def moved(x, y, z):
+        return [x + shift[0], y + shift[1], z + shift[2]]
+
+    rays = {name: [[int(row[0]), *moved(*row[1:4]), *moved(*row[4:7])] for row in found[key]]
+            for name, key in (("a", "raysA"), ("b", "raysB"))}
+    if swapped:
+        rays = {"a": rays["b"], "b": rays["a"]}
+    by_edge = {name: {row[0]: row for row in rows} for name, rows in rays.items()}
+    hits = []
+    for direction, edge, triangle, t, *vertices in found["hits"]:
+        side = ("a" if direction == 0 else "b") if not swapped else ("b" if direction == 0 else "a")
+        ray = by_edge[side].get(int(edge))
+        point = None
+        if ray is not None:
+            start, end = ray[1:4], ray[4:7]
+            length = math.dist(start, end)
+            point = [s0 + t * (e0 - s0) / length for s0, e0 in zip(start, end)] if length else list(start)
+        hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
+                     "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
+    result = found["result"] or {}
+    return {"bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped}, "a": a, "b": b,
+            "move": move, "found": found["found"], "rays": rays, "hits": hits,
+            "counts": {"fromA": sum(hit["from"] == "a" for hit in hits),
+                       "fromB": sum(hit["from"] == "b" for hit in hits)},
+            "hitCount": found["hitCount"], "truncated": found["truncated"], "limit": found["limit"],
+            "metrics": {"source": "live", "queryMs": result.get("queryExecutionMs"), "rawHits": result.get("rawHitCount"),
+                        "activeEdges": result.get("activeEdges"), "program": result.get("program"),
+                        "diagnostic": "one run of a query restricted to these two elements, plus writing every "
+                                      "hit; not a timed join",
+                        "backendMs": (time.perf_counter() - started) * 1000},
+            "source": "live"}
 
 
 @router.post("/sweep")

@@ -127,6 +127,32 @@ class TimingTests(unittest.TestCase):
             with self.assertRaises(DemoError):
                 PierceRunner._sweep_result(broken, 1)
 
+    def test_pair_hits_ask_for_one_pair(self):
+        from backend.runner import DemoError
+
+        runner = PierceRunner()
+        runner.health = lambda: {}
+        runner._start = lambda: None
+        runner.resident = {"k": {"pairHandle": "h", "lastResult": {"resultCount": 1}}}
+        hits = {"objectA": 2, "objectB": 5, "limit": 10000, "hitCount": 1, "truncated": False,
+                "raysA": [[0, 0, 0, 0, 1, 0, 0]], "raysB": [],
+                "hits": [[0, 0, 3, 0.5, 0, 0, 0, 1, 0, 0, 0, 1, 0]]}
+        sent = []
+        runner._exchange = lambda command, version=3, **arguments: sent.append((command, version, arguments)) or {
+            "pairHits": hits, "resultPairs": [[2, 5]]}
+        found = runner.pair_hits(("k", (), (3, 6), 99, {"maskA": "AQ=="}), 2, 5, offset=[0, 0, 1.0])
+        command, version, arguments = sent[0]
+        self.assertEqual((command, version, arguments["collectPairHits"], arguments["expectedPairCount"],
+                          arguments["offset"]), ("query", 4, {"objectA": 2, "objectB": 5}, 1, [0, 0, 1.0]))
+        self.assertNotIn("maskA", arguments)  # masks never go with pair hits
+        self.assertTrue(found["found"])
+        with self.assertRaises(DemoError):
+            runner.pair_hits(("k", (), (3, 6), 99), 3, 5)  # no object 3 in A
+        for broken in ({**hits, "hits": [[2, 0, 3, 0.5] + [0] * 9]}, {**hits, "raysA": [[0, 1]]},
+                       {**hits, "objectB": 4}, {**hits, "truncated": None}):
+            with self.assertRaises(DemoError):
+                PierceRunner._pair_hits_result(broken, 2, 5)
+
     def test_logs_leave_out_the_pairs(self):
         logged = PierceRunner._loggable({"ok": True, "data": {"resultPairs": [[0, 1]] * 3, "pairs": []}})
         self.assertEqual(logged["data"]["resultPairs"], "3 pairs (not logged)")

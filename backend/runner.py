@@ -504,6 +504,56 @@ class PierceRunner:
         except ValueError as error:
             raise DemoError(f"Worker returned an invalid sweep ({error}). Rebuild pierce_worker if needed.") from error
 
+    def pair_hits(self, job, object_a, object_b, offset=None, limit=None):
+        """Every edge ray of two objects and every hit between them: one diagnostic query (protocol 4,
+        `collectPairHits`), not a timed join. `job` names the pair (its options are not sent: masks must not go
+        with pair hits); `offset` moves the job's A side. Returns the validated `pairHits`, whether the join finds
+        the pair, and the query's lastResult. Coordinates are in the worker's frame: A moved by `offset`.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            key, paths, counts, expected_pairs, *_ = job
+            if not (0 <= object_a < counts[0] and 0 <= object_b < counts[1]):
+                raise DemoError("Pair hits need object ids of the pair's datasets.", 422)
+            if key not in self.resident:
+                self._run_ifc_cell(key, paths, counts, expected_pairs, {})
+            collect = {"objectA": object_a, "objectB": object_b, **({"limit": limit} if limit else {})}
+            # Restricted to one object per side, the query finds at most this one pair.
+            data = self._exchange("query", version=4, pairHandle=self.resident[key]["pairHandle"], includePairs=True,
+                                  expectedPairCount=1, collectPairHits=collect,
+                                  **({"offset": offset} if offset else {}))
+            self.last_gpu_end = time.perf_counter()
+            pairs = data.get("resultPairs")
+            if pairs not in ([], [[object_a, object_b]]):
+                raise DemoError("Worker returned another pair than the one asked for.")
+            hits = self._pair_hits_result(data.get("pairHits"), object_a, object_b)
+            return {**hits, "found": bool(pairs), "result": self.resident[key]["lastResult"]}
+        finally:
+            self.lock.release()
+
+    @staticmethod
+    def _pair_hits_result(hits, object_a, object_b):
+        """A worker `pairHits` reply (RUNTIME.md, Pair hits) validated; raises DemoError if malformed."""
+        def rows(value, width, name):
+            if not isinstance(value, list) or any(
+                    not isinstance(row, list) or len(row) != width
+                    or not all(type(v) in (int, float) and math.isfinite(v) for v in row) for row in value):
+                raise DemoError(f"Worker returned invalid pair hits ({name}).")
+            return value
+
+        if (not isinstance(hits, dict) or hits.get("objectA") != object_a or hits.get("objectB") != object_b
+                or type(hits.get("hitCount")) is not int or type(hits.get("truncated")) is not bool
+                or type(hits.get("limit")) is not int):
+            raise DemoError("Worker returned invalid pair hits.")
+        found = rows(hits.get("hits"), 13, "hits")
+        if any(row[0] not in (0, 1) for row in found):
+            raise DemoError("Worker returned invalid pair hits (direction).")
+        return {"raysA": rows(hits.get("raysA"), 7, "raysA"), "raysB": rows(hits.get("raysB"), 7, "raysB"),
+                "hits": found, "hitCount": hits["hitCount"], "truncated": hits["truncated"], "limit": hits["limit"]}
+
     def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0):
         """Load a pair and query it back to back until the queries' own time fills `window_ms`.
 
