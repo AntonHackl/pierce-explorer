@@ -34,7 +34,10 @@ const size = (bytes: number) => bytes < 2 ** 20 ? (bytes / 2 ** 10).toFixed(1) +
 const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1) + ' GiB'
 const duration = (value: number) => value < 1000 ? Math.round(value) + ' ms'
   : value < 60_000 ? (value / 1000).toFixed(1) + ' s' : (value / 60_000).toFixed(1) + ' min'
-const datasetWords: Record<string, string> = { skins: 'skins of rated plates', openings: 'openings of rated hosts' }
+const datasetWords: Record<string, string> = {
+  skins: 'skins of rated plates', openings: 'openings of rated hosts',
+  structure: 'rated structure elements', architecture: 'rated architecture elements',
+}
 const selectionWords: Record<SourceSelection, string> = { all: 'all edges', list: 'edge list', mask: 'mask' }
 const phaseNames = ['estimation', 'trace', 'compaction', 'download', 'masks'] as const
 
@@ -102,6 +105,9 @@ export function StepList({ steps, provenance, compact = false }: { steps: Explai
         </p>
         {!compact && step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
         {!compact && step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
+        {!compact && step.hostsNotClosed !== undefined && <p className="demo-step-note">
+          {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is an open surface: skipped, it contains nothing' : 'are open surfaces: skipped, they contain nothing'}.</p>}
+        {!compact && step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
         {!compact && step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
         {!compact && step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
         {!compact && step.cells?.some(isTimed) && <table className="demo-cells">

@@ -314,3 +314,11 @@
 .demo-cost-bar i:only-child { border-radius: 3px; }
 .demo-cost-legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: 0 0 .5rem; padding: 0; list-style: none; font-size: 12px; color: var(--hud-muted); }
 .demo-cost-legend i { display: inline-block; width: 10px; height: 10px; margin-right: .35rem; border-radius: 2px; vertical-align: -1px; }
+
+/* R2: skipped open hosts next to the count, and the check's list of them */
+.demo-skipped { margin: .35rem 0 0; color: var(--hud-muted); font-size: 12.5px; }
+.demo-verifier details { margin-top: .35rem; }
+.demo-verifier summary { cursor: pointer; font-size: 12px; color: var(--hud-muted); }
+.demo-open-hosts { max-height: 220px; overflow: auto; }
+.demo-open-hosts li { margin: .15rem 0; }
+.demo-open-hosts small { display: block; opacity: .8; }
