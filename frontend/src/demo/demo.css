@@ -308,7 +308,7 @@
 .demo-cost-row p:first-child { display: flex; align-items: baseline; gap: .45rem; font-size: 13px; }
 .demo-cost-row p:first-child span { font-variant-numeric: tabular-nums; }
 .demo-cost-bar { display: flex; gap: 2px; height: 10px; margin: .3rem 0 .2rem; }
-.demo-cost-bar i { display: block; height: 100%; }
+.demo-cost-bar i { display: block; height: 100%; border-radius: 0; }
 .demo-cost-bar i:first-child { border-radius: 3px 0 0 3px; }
 .demo-cost-bar i:last-child { border-radius: 0 3px 3px 0; }
 .demo-cost-bar i:only-child { border-radius: 3px; }
@@ -367,3 +367,9 @@
 .demo-table-scroll td, .demo-table-scroll th { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .demo-page-foot { display: grid; gap: .3rem; padding: 0 4px; }
 .demo-page-foot p { margin: 0; }
+
+/* The building's credit line on the building tabs without the building panel */
+.demo-scene-credit {
+  position: absolute; left: calc(min(420px, 100% - 32px) + 32px); right: 220px; bottom: 18px; z-index: 1; margin: 0;
+  font-size: 11px; line-height: 1.35; color: var(--hud-muted); text-shadow: 0 1px 2px rgba(0, 0, 0, .8); pointer-events: none;
+}
