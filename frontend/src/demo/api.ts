@@ -431,12 +431,32 @@ export type WhatIfBaselines = {
 
 // --- planned (not served yet) --------------------------------------------------------------------------------
 
-/** frontend/src/demo/paper-scale.json (plan F4). */
+/** frontend/src/demo/paper-scale.json (plan F4), written by backend/paper_scale.py. */
+export type PaperScaleSystem = {
+  medianMs?: number; runsMs?: number[]; pairs?: number; status: string
+  /** Pairs each measured run reported (TDBase: as it reports them; it may differ from the agreed set). */
+  pairsRuns?: number[]
+  /** Face and TOUCH: the OpenMP thread count shown (the faster), and both counts' results. */
+  threads?: number; byThreads?: Record<string, { status: string; medianMs?: number; runsMs?: number[] }>
+}
 export type PaperScale = {
-  measuredAt: string; hardware: object; method: object
+  measuredAt: string
+  hardware: { gpu: string; cpu: string; threads: number }
+  /** One sentence per system and per derived figure (tdbase, face, touch, pierce, loop, load, memory, verified). */
+  method: Record<string, string>
+  source: { dataset: string; revision: string; blocks: string
+    files: Record<string, Record<'vessels' | 'nuclei', { objects: number; bytes: number }>> }
   points: { id: '1x1x1' | '3x3x3' | '5x5x5'; vessels: number; nuclei: number; triangles: number; pairs: number
-    systems: Record<'pierce' | 'tdbase' | 'face' | 'touch', { medianMs?: number; runsMs?: number[]; pairs?: number; status: string }>
-    pierceLoop: { windowMs: number; completedMs: number[]; queryMedianMs: number }; pierceLoadMs: number; pierceBvhMs: number; peakGpuBytes?: number; live: boolean }[]
+    systems: Record<'tdbase' | 'face' | 'touch', PaperScaleSystem> & {
+      pierce: PaperScaleSystem & { explicitGpuBytes: number; workerLoadMs: number
+        firstQuery: { estimatedPairCount: number; hashAttempts: number; ms: number } } }
+    pierceLoop: { windowMs: number; completedMs: number[]; queryMedianMs: number; warmupS: number }
+    /** Read + upload of both .pre files, and building both BVHs (one untimed pierce_overlap run). */
+    pierceLoadMs: number; pierceBvhMs: number; pierceCli: { readMs: number; uploadMs: number; bvhMs: number }
+    peakGpuBytes: number; memory: { peakGpuBytes: number; deviceUsedBeforeBytes: number; samples: number }
+    /** The pair sets that equal Pierce's (pierceCli, face, touch), and Face's and TOUCH's pair counts. */
+    samePairs: string[]; pairSets: Record<'face' | 'touch', number>
+    live: boolean }[]
 }
 
 // --- paper scale, live --------------------------------------------------------------------------------------
