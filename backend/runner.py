@@ -132,6 +132,12 @@ class PierceRunner:
                      (self.executable.parent, self.executable.parent.parent, self.executable.parent.parent.parent)
                      if (directory / "mesh_overlap_edges.ptx").is_file()), None)
 
+    def containment_available(self) -> bool:
+        """Whether the worker can run containment and intersection: runtime_containment.ptx lies next to the overlap
+        module (plan A5; RUNTIME.md, Containment and intersection)."""
+        ptx = self.ptx_path()
+        return ptx is not None and (ptx.parent / "runtime_containment.ptx").is_file()
+
     BUILD_COMMAND = ". .\\.worktree-env.ps1; .\\Pierce\\build_windows.ps1 -Environment $env:PIERCE_CONDA_ENV -Only query"
 
     def _start(self):
@@ -241,6 +247,8 @@ class PierceRunner:
                     for key in ("requiredBytes", "availableBytes", "reservedBytes"):
                         self._number(details, key, integer=True)
                     raise DemoError(response["error"], 422, "memory_budget_exceeded", details)
+                if response.get("code") == "not_available":  # a protocol-4 option this build cannot run
+                    raise DemoError(response["error"], 422, "not_available")
                 raise DemoError(response["error"])
             if not isinstance(response.get("data"), dict):
                 raise ValueError("Worker response data missing")
@@ -261,7 +269,10 @@ class PierceRunner:
         """The response without its pair list: logging every pair cost more than the query itself."""
         data = response.get("data") if isinstance(response, dict) else None
         if isinstance(data, dict) and isinstance(data.get("resultPairs"), list):
-            return {**response, "data": {**data, "resultPairs": f"{len(data['resultPairs'])} pairs (not logged)"}}
+            data = {**data, "resultPairs": f"{len(data['resultPairs'])} pairs (not logged)"}
+            if isinstance(data.get("resultFlags"), list):
+                data["resultFlags"] = f"{len(data['resultFlags'])} flags (not logged)"
+            return {**response, "data": data}
         return response
 
     def _log(self, name, record):
@@ -314,8 +325,9 @@ class PierceRunner:
                     raise ValueError("Invalid query phase timings")
                 phase_timings = {name: self._number(phases, name, integer=True) / 1000
                                  for name in ("estimation", "trace", "compaction", "download")}
-                if "masks" in phases:  # protocol 4
-                    phase_timings["masks"] = self._number(phases, "masks", integer=True) / 1000
+                for name in ("masks", "containment"):  # protocol 4; containment from plan A5 on
+                    if name in phases:
+                        phase_timings[name] = self._number(phases, name, integer=True) / 1000
                 # Workers built before the trace was split by direction report only its total.
                 trace_directions = None
                 if "traceAToB" in phases or "traceBToA" in phases:
@@ -373,7 +385,39 @@ class PierceRunner:
                 "selectedObjects": pair_of("selectedObjects", int), "sourceSelection": pair_of("sourceSelection", str),
                 "activeEdges": pair_of("activeEdges", int),
                 "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True),
-                "offset": None if offset is None else [float(v) for v in offset]}
+                "offset": None if offset is None else [float(v) for v in offset],
+                "containment": cls._containment(raw) if raw["predicate"] != "overlap" else None}
+
+    CONTAINMENT_COUNTS = ("containees", "containers", "containersSkipped", "inside", "ambiguous", "reruns", "overflow")
+
+    @classmethod
+    def _containment(cls, raw):
+        """lastResult.containment of a containment or intersection query (RUNTIME.md), validated, times in ms.
+
+        Per tested direction (`bInA`: B's objects inside A's, `aInB`; null when not tested): containees (selected,
+        with triangles), containers (selected and closed), containersSkipped (selected, with triangles, not closed),
+        inside, ambiguous, reruns (containees rerun with 512 slots), overflow (containees whose pairs are missing)."""
+        block = raw.get("containment")
+        if not isinstance(block, dict) or block.get("direction") not in ("bInA", "aInB", "both"):
+            raise ValueError("Invalid worker measurement: containment")
+        tested = {}
+        for name in ("bInA", "aInB"):
+            stats = block.get(name)
+            if stats is None:
+                tested[name] = None
+                continue
+            if not isinstance(stats, dict):
+                raise ValueError(f"Invalid worker measurement: containment.{name}")
+            tested[name] = {**{key: cls._number(stats, key, integer=True) for key in cls.CONTAINMENT_COUNTS},
+                            "ms": cls._number(stats, "us") / 1000}
+        expected = {"bInA": ("bInA",), "aInB": ("aInB",), "both": ("bInA", "aInB")}[block["direction"]]
+        if tuple(name for name in ("bInA", "aInB") if tested[name] is not None) != expected:
+            raise ValueError("Invalid worker measurement: containment directions")
+        return {"direction": block["direction"],
+                "overlapPairCount": cls._number(block, "overlapPairCount", integer=True),
+                "setupMs": cls._number(block, "setupUs") / 1000, **tested,
+                "ambiguous": cls._number(raw, "containmentAmbiguous", integer=True),
+                "overflow": cls._number(raw, "containmentOverflow", integer=True)}
 
     def run_ifc_matrix(self, jobs):
         """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
@@ -648,11 +692,25 @@ class PierceRunner:
         query = self._exchange("query", version=3 if options is None else 4, pairHandle=pair["pairHandle"],
                                includePairs=True, collectAllHits=True, **sizing, **(options or {}))
         result = self.resident[key]["lastResult"]
-        pairs = self._valid_pairs(query.get("resultPairs"), result["resultCount"], counts)
+        flags = ambiguous = None
+        if result.get("containment") is not None:
+            # Containment and intersection: a flag per pair (4 A inside B, 8 B inside A, 0 an overlap pair) when
+            # asked for, and always the ambiguous pairs, which are not in the result.
+            ambiguous = self._valid_ambiguous(query.get("ambiguousPairs"), counts)
+            if ambiguous is None or len(ambiguous) != result["containment"]["ambiguous"]:
+                raise DemoError("Worker returned invalid ambiguous pairs. Rebuild pierce_worker if needed.")
+            if (options or {}).get("includeFlags"):
+                flags = query.get("resultFlags")
+                if not isinstance(flags, list) or not isinstance(query.get("resultPairs"), list) or len(flags) != len(
+                        query["resultPairs"]) or any(type(flag) is not int or flag not in (0, 4, 8, 12) for flag in flags):
+                    raise DemoError("Worker returned invalid result flags. Rebuild pierce_worker if needed.")
+        pairs = self._valid_pairs(query.get("resultPairs"), result["resultCount"], counts, flags)
         if pairs is None:
             raise DemoError("Worker returned invalid live pair IDs. Rebuild pierce_worker if needed.")
+        if flags is not None:
+            pairs, flags = pairs
         return {
-            **result, **deltas, "pairs": pairs,
+            **result, **deltas, "pairs": pairs, "flags": flags, "ambiguousPairs": ambiguous,
             "loadMs": pair["datasetLoadMs"] if loaded is not prior else 0,
             "runtimeInitializationMs": (loaded["runtimeInitializationUs"] - prior["runtimeInitializationUs"]) / 1000,
             "inputReused": loaded is prior,
@@ -662,8 +720,9 @@ class PierceRunner:
         }
 
     @staticmethod
-    def _valid_pairs(pairs, result_count, counts):
-        """The pairs sorted, or None if they are not `result_count` pairs of integer ids below `counts`."""
+    def _valid_pairs(pairs, result_count, counts, flags=None):
+        """The pairs sorted, or None if they are not `result_count` pairs of integer ids below `counts`. With
+        `flags` (one per pair, already validated) returns (pairs, flags), both in the sorted order."""
         if not isinstance(pairs, list) or len(pairs) != result_count:
             return None
         try:
@@ -673,17 +732,29 @@ class PierceRunner:
                     type(index) is not int or not 0 <= index < limit for index, limit in zip(pair, counts))
                     for pair in pairs):
                 return None
-            return sorted(pairs)
+            order = sorted(range(len(pairs)), key=lambda i: pairs[i])
+            ordered = [pairs[i] for i in order]
+            return ordered if flags is None else (ordered, [flags[i] for i in order])
         try:
             array = np.array(pairs)
         except ValueError:  # ragged
             return None
         if not len(pairs):
-            return []
+            return [] if flags is None else ([], [])
         if array.dtype.kind != "i" or array.ndim != 2 or array.shape[1] != 2 or array.min() < 0 \
                 or array[:, 0].max() >= counts[0] or array[:, 1].max() >= counts[1]:
             return None
-        return array[np.lexsort((array[:, 1], array[:, 0]))].tolist()
+        order = np.lexsort((array[:, 1], array[:, 0]))
+        return array[order].tolist() if flags is None else (array[order].tolist(), np.asarray(flags)[order].tolist())
+
+    @staticmethod
+    def _valid_ambiguous(rows, counts):
+        """ambiguousPairs ([a, b, flag], flag 4 or 8: the direction tested) validated, or None if malformed."""
+        if not isinstance(rows, list) or any(
+                not isinstance(row, list) or len(row) != 3 or any(type(v) is not int for v in row)
+                or not (0 <= row[0] < counts[0] and 0 <= row[1] < counts[1]) or row[2] not in (4, 8) for row in rows):
+            return None
+        return sorted(rows)
 
     def ifc_directions(self, jobs):
         """Which side's edges find each pair: two untimed single-direction runs per job (plan A2).
@@ -704,6 +775,11 @@ class PierceRunner:
                 options = rest[0] if rest else None
                 if key not in self.resident:
                     self._run_ifc_cell(key, paths, counts, expected_pairs, options)
+                # Containment and intersection trace both directions by definition: the direction runs are overlap
+                # runs with the same masks and move, and attribute the overlap pairs.
+                if options is not None:
+                    options = {name: value for name, value in options.items()
+                               if name not in ("predicate", "containment", "includeFlags")}
                 # The full query's count bounds each direction's, so the table never regrows.
                 sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
                 sides, raw_hits, trace = [], [], []

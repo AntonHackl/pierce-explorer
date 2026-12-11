@@ -15,6 +15,7 @@ import os
 import re
 import time
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Request
@@ -22,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import demo_query, demo_rules as rules, demo_sweeps
+from . import demo_containment, demo_query, demo_rules as rules, demo_sweeps
 from .demo_directions import flags_for, load_flags, recording as direction_recording
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
@@ -95,6 +96,8 @@ class QueryRequest(BaseModel):
     a: Side
     b: Side
     predicate: Literal["overlap", "containment", "intersection"] = "overlap"
+    # Containment only, in request order: "bInA" = b's elements inside a's (the default), "aInB" the other way.
+    containment: Optional[Literal["bInA", "aInB"]] = None
     offset: Optional[Move] = None
     source: Source = "replay"
 
@@ -264,13 +267,23 @@ def _metrics(result, runner, source="live", directions=None, sizing="recorded"):
             "uploads": result.get("datasetUploads"), "builds": result.get("indexBuilds"),
             "residentGpuBytes": result.get("residentGpuBytes"),
             "device": {key: memory.get(key) for key in ("totalBytes", "freeBytes", "reservedBytes")} if memory else None,
+            # Containment and intersection (plan A5): the test's counts per direction, and the containment data the
+            # worker holds besides the datasets (built once per dataset, outside the timer).
+            "containment": result.get("containment"),
+            "containmentGpuBytes": _status_number(runner, "containmentGpuBytes") if result.get("containment") else None,
             "source": source}
 
 
-def _live(request, jobs, warmup_jobs=None):
+def _status_number(runner, name):
+    status = getattr(runner, "last_status", None)
+    value = status.get(name) if isinstance(status, dict) else None
+    return value if type(value) is int else None
+
+
+def _live(request, jobs, warmup_jobs=None, warm_hold_s=WARM_HOLD_S):
     try:
         return request.app.state.pierce_runner.time_ifc_matrix(jobs, LIVE_RUNS, warmup_jobs=warmup_jobs,
-                                                               warm_hold_s=WARM_HOLD_S, short_warmup_s=SHORT_WARMUP_S,
+                                                               warm_hold_s=warm_hold_s, short_warmup_s=SHORT_WARMUP_S,
                                                                phases="median")
     except DemoError as error:
         if error.status_code == 409 and not error.code:
@@ -285,7 +298,8 @@ _observed = {}
 
 
 def _mask_key(options):
-    return tuple(sorted((name, value) for name, value in options.items() if name != "offset"))
+    """Only the masks: every predicate sizes the same overlap table (containment keeps its pairs apart)."""
+    return tuple(sorted((name, value) for name, value in options.items() if name in ("maskA", "maskB")))
 
 
 def _sizing(key, options, offsets, recorded):
@@ -371,7 +385,13 @@ def prepare(request: Request):
     jobs = _all_jobs(bundle_id, directory, manifest, fire)
     if _warm_state(bundle_id, runner, jobs)["state"] == "cold":
         demo_warm.reset()
-    demo_warm.start(bundle_id, runner, jobs + [_masks_warmer(bundle_id, directory, manifest, fire)])
+    extra = [_masks_warmer(bundle_id, directory, manifest, fire)]
+    if runner.containment_available():
+        # One intersection query per cell builds the containment module and every dataset's containment data once
+        # per worker process (outside the timer; 2 ms to 2.9 s per dataset), before the first live question.
+        extra += [_job(bundle_id, directory, manifest, cell, options={"predicate": "intersection"})
+                  for cell in manifest["cells"]]
+    demo_warm.start(bundle_id, runner, jobs + extra)
     return _warm_state(bundle_id, runner, jobs)
 
 
@@ -379,21 +399,24 @@ def prepare(request: Request):
 
 @router.post("/query")
 def query(body: QueryRequest, request: Request):
-    """Overlap pairs between two disciplines, with masks and the side whose edges found each pair."""
+    """Pairs between two disciplines by one predicate, with masks; overlap pairs carry the side whose edges found
+    them, inside pairs (containment, intersection) the direction."""
     import numpy as np
 
     started = time.perf_counter()
     bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
-    if body.predicate != "overlap":
-        raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
-                           "not_available")
+    predicate, containing = body.predicate, body.predicate != "overlap"
+    if body.containment is not None and predicate != "containment":
+        raise DemoApiError(422, "containment (bInA or aInB) applies to the containment predicate only.")
+    direction = (body.containment or "bInA") if predicate == "containment" else None
     a, b = body.a.model_dump(), body.b.model_dump()
     move = body.offset.model_dump() if body.offset else None
     floors = floor_index(directory, a["floors"] or b["floors"])
     try:
-        cell, _ = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
+        cell, swapped = demo_query.stored_cell(manifest, a["discipline"], b["discipline"])
         demo_query.side_mask(manifest, a, floors), demo_query.side_mask(manifest, b, floors)
         offset = demo_query.stored_offset(manifest, a, b, move) if move else None
+        stored_direction = demo_query.stored_containment(direction, swapped) if direction else None
     except demo_query.QueryError as error:
         raise DemoApiError(422, str(error), error.code) from error
     recorded = np.fromfile(directory / cell["file"], dtype="<u4").reshape(-1, 2).astype(np.int64)
@@ -403,34 +426,86 @@ def query(body: QueryRequest, request: Request):
     if move and source != "live":
         raise DemoApiError(422, "Moved queries run live only: replay has no recorded pairs for a move.",
                            "not_recorded")
-    metrics, same, active_edges = {"source": "replay"}, None, None
+    # The stored directions tested: bInA (B's objects inside A's, A contains) and aInB.
+    tested = (("bInA", "aInB") if predicate == "intersection" else (stored_direction,)) if containing else ()
+    stored = demo_containment.load(directory, cell["a"], cell["b"]) if containing else None
+    if containing and source != "live" and stored is None:
+        raise DemoApiError(422, "Replay has no containment recording for this cell (python -m "
+                                "backend.demo_containment).", "not_recorded")
+    metrics, same, active_edges, recorded_at = {"source": "replay"}, None, None, None
+    ambiguous = containers_skipped = directions_known = None
     if source == "live":
         runner = request.app.state.pierce_runner
+        if containing and not runner.containment_available():
+            raise DemoApiError(422, "This Pierce build has no containment module (runtime_containment.ptx). "
+                                    "Rebuild Pierce.", "not_available")
         key = _job(bundle_id, directory, manifest, cell)[0]
+        # Every predicate sizes the overlap table only: the recorded overlap count bounds it under any mask.
         expected, sizing = _sizing(key, options, [offset], cell["pairCount"]) if move else (None, "recorded")
-        query_options = {**options, "offset": offset} if move else options
+        query_options = {**options, **({"offset": offset} if move else {}),
+                         **({"predicate": predicate, "includeFlags": True} if containing else {}),
+                         **({"containment": stored_direction} if predicate == "containment" else {})}
         job = _job(bundle_id, directory, manifest, cell, options=query_options, expected=expected)
         everything = [_job(bundle_id, directory, manifest, other) for other in manifest["cells"]]
         warmers = [job, _masks_warmer(bundle_id, directory, manifest, fire)]
-        [result], warmup = _live(request, [job], warmup_jobs=everything + warmers)
-        # Two more runs, one per direction, untimed: they attribute each pair and never enter a timing.
-        from_a, from_b = runner.ifc_directions([job])[job[0]]
+        # A pair's first containment query builds its containment data (up to 2.9 s per dataset, outside the timer):
+        # never skip the warm-up before it.
+        hold = WARM_HOLD_S if not containing or _containment_built(runner, job) else 0.0
+        [result], warmup = _live(request, [job], warmup_jobs=everything + warmers, warm_hold_s=hold)
         pairs = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
-        try:
-            flags = flags_for(pairs, from_a, from_b)
-        except ValueError as error:
-            raise DemoApiError(500, f"The single-direction runs disagree with the full query: {error}") from error
-        # A masked query must equal the recorded whole join, filtered (the worker's contract). A moved one has
-        # no recording to compare with.
-        same = None if move else bool(np.array_equal(pairs, demo_query.inside(recorded, *masks)))
+        flags = np.asarray(result["flags"], dtype=np.uint8) if containing else None
+        if predicate != "containment":
+            # Two more runs, one per direction, untimed: overlap runs that attribute each overlap pair. They never
+            # enter a timing.
+            from_a, from_b = runner.ifc_directions([job])[job[0]]
+            overlap = flags == 0 if containing else np.ones(len(pairs), dtype=bool)
+            try:
+                bits = flags_for(pairs[overlap], from_a, from_b)
+            except ValueError as error:
+                raise DemoApiError(500, f"The single-direction runs disagree with the full query: {error}") from error
+            if containing:
+                flags[overlap] |= bits
+            else:
+                flags = bits
+            directions_known = True
+        if containing:
+            ambiguous = np.asarray(result["ambiguousPairs"], dtype=np.int64).reshape(-1, 3)
+            block = result["containment"]
+            containers_skipped = [block[name]["containersSkipped"] if block[name] else None
+                                  for name in ("bInA", "aInB")]
         if move:
-            _observe(key, options, offset, result["resultCount"])
+            _observe(key, options, offset,
+                     result["containment"]["overlapPairCount"] if containing else result["resultCount"])
+        elif not containing:
+            # A masked query must equal the recorded whole join, filtered (the worker's contract).
+            same = bool(np.array_equal(pairs, demo_query.inside(recorded, *masks)))
+        elif stored is not None:
+            expected_rows, expected_ambiguous = _recorded_inside(stored, tested, masks)
+            live_rows = np.column_stack([pairs, flags & (demo_query.INSIDE_A | demo_query.INSIDE_B)])
+            inside_part = live_rows[live_rows[:, 2] != 0]
+            same = (np.array_equal(inside_part, expected_rows) and np.array_equal(ambiguous, expected_ambiguous)
+                    and (predicate == "containment"
+                         or np.array_equal(pairs[live_rows[:, 2] == 0], demo_query.inside(recorded, *masks))))
         active_edges = result.get("activeEdges")
         directions = getattr(runner, "last_directions", None)
-        directions = directions.get(job[0]) if isinstance(directions, dict) else None
-        metrics = {**_metrics(result, runner, directions=directions, sizing=sizing), "warmup": warmup,
-                   "directionRuns": "two extra untimed runs, one per direction"}
-        recorded_at = None
+        directions = directions.get(job[0]) if isinstance(directions, dict) and predicate != "containment" else None
+        metrics = {**_metrics(result, runner, directions=directions, sizing=sizing), "warmup": warmup}
+        if predicate != "containment":
+            metrics["directionRuns"] = "two extra untimed overlap runs, one per direction"
+    elif containing:
+        rows, ambiguous = _recorded_inside(stored, tested, None)
+        flags_a, flags_b = stored[2], stored[3]
+        containers_skipped = [demo_containment.skipped(flags_a, masks[0]) if "bInA" in tested else None,
+                              demo_containment.skipped(flags_b, masks[1]) if "aInB" in tested else None]
+        pairs, flags = rows[:, :2], rows[:, 2].astype(np.uint8)
+        if predicate == "intersection":
+            overlap_flags = load_flags(directory, cell["a"], cell["b"], len(recorded))
+            directions_known = overlap_flags is not None
+            pairs = np.concatenate([recorded, pairs])
+            flags = np.concatenate([overlap_flags if directions_known else np.zeros(len(recorded), np.uint8), flags])
+            order = np.lexsort((pairs[:, 1], pairs[:, 0]))
+            pairs, flags = pairs[order], flags[order]
+        recorded_at = demo_containment.recording(directory)["recordedAt"]
     else:
         pairs, flags = recorded, load_flags(directory, cell["a"], cell["b"], len(recorded))
         # The direction runs reproduced the verified pairs exactly, so their date stands for the replayed answer.
@@ -438,14 +513,40 @@ def query(body: QueryRequest, request: Request):
         recorded_at = directions["recordedAt"] if directions else None
     masked_by = None if not options else demo_query.WORKER if source == "live" else demo_query.BACKEND
     answer = demo_query.answer(manifest, a, b, pairs, flags, floors, masked_by=masked_by, active_edges=active_edges,
-                               move=move)
+                               move=move, predicate=predicate, containment=direction, ambiguous=ambiguous,
+                               containers_skipped=containers_skipped, directions_known=directions_known)
     metrics["backendMs"] = (time.perf_counter() - started) * 1000
     metrics["masksAppliedBy"] = {demo_query.WORKER: MASKED_BY_WORKER, demo_query.BACKEND: MASKED_BY_BACKEND,
                                  None: None}[masked_by]
     return {"bundleId": bundle_id, "pairs": answer["pairs"], "counts": answer["counts"],
-            "selection": answer["selection"], "query": answer["query"], "metrics": metrics,
-            "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]}, "move": move,
+            "ambiguousPairs": answer["ambiguous"], "selection": answer["selection"], "query": answer["query"],
+            "metrics": metrics, "cell": {"a": cell["a"], "b": cell["b"], "swapped": answer["swapped"]},
+            "predicate": predicate, "containment": direction, "move": move,
             "livePairsEqualRecorded": same, "recordedAt": recorded_at, "source": source}
+
+
+def _recorded_inside(stored, tested, masks):
+    """The recorded inside rows [a, b, flags] and ambiguous rows of the tested stored directions, inside `masks`
+    (stored order; None keeps all)."""
+    rows, ambiguous = stored[0], stored[1]
+    bits = sum({"bInA": demo_query.INSIDE_B, "aInB": demo_query.INSIDE_A}[name] for name in tested)
+    rows = rows[rows[:, 2] & bits != 0].copy()
+    rows[:, 2] &= bits
+    ambiguous = ambiguous[ambiguous[:, 2] & bits != 0]
+    if masks is not None:
+        rows, ambiguous = (part[demo_query.inside_rows(part, *masks)] for part in (rows, ambiguous))
+    return rows, ambiguous
+
+
+def _containment_built(runner, job):
+    """Whether the worker holds the containment data of both of the job's datasets (status `datasets`)."""
+    status = getattr(runner, "last_status", None)
+    datasets = status.get("datasets") if isinstance(status, dict) else None
+    if not isinstance(datasets, list):
+        return False
+    built = {Path(entry["path"]).resolve() for entry in datasets
+             if isinstance(entry, dict) and entry.get("containment") and isinstance(entry.get("path"), str)}
+    return all(Path(path).resolve() in built for path in job[1])
 
 
 @router.post("/pair-hits")
@@ -521,7 +622,7 @@ def sweep(body: SweepRequest, request: Request):
     started = time.perf_counter()
     bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
     if body.predicate != "overlap":
-        raise DemoApiError(422, "Containment and intersection need the worker's containment test (plan A5).",
+        raise DemoApiError(422, "A sweep counts overlap pairs only: the worker's sweep runs no containment test.",
                            "not_available")
     a, b = body.a.model_dump(), body.b.model_dump()
     floors = floor_index(directory, a["floors"] or b["floors"])

@@ -85,8 +85,9 @@ export type DemoMetrics = {
   /** Native query time: median of the timed passes. Phases and the other fields come from that median pass. */
   queryMs?: number
   runsMs?: number[]
-  /** `masks` (0 without masks): counting the selection, uploading the masks, building a source edge list. */
-  phasesMs?: { estimation: number; trace: number; compaction: number; download: number; masks?: number }
+  /** `masks` (0 without masks): counting the selection, uploading the masks, building a source edge list.
+   *  `containment` (0 for overlap): the point-in-solid test of containment and intersection, inside the query. */
+  phasesMs?: { estimation: number; trace: number; compaction: number; download: number; masks?: number; containment?: number }
   /** The trace's two launches: A's edges against B, B's edges against A. */
   traceDirectionsMs?: [number, number] | null
   rawHits?: number
@@ -122,6 +123,41 @@ export type DemoMetrics = {
    *  a masked query as proportionally faster. */
   masksAppliedBy?: string | null
   directionRuns?: string
+  /** Containment and intersection only (null for overlap): the worker's test, stored cell order. */
+  containment?: ContainmentMetrics | null
+  /** Bytes of containment data on the GPU (per object a closed flag, a box and three sample points), apart from
+   *  the datasets; built once per dataset by its first containment or intersection query, outside the timer. */
+  containmentGpuBytes?: number | null
+}
+
+/** One tested direction of the containment test: bInA = B's elements inside A's (A contains). */
+export type ContainmentDirectionMetrics = {
+  /** Selected elements of the inner side that have triangles. */
+  containees: number
+  /** Selected elements of the outer side that are closed and consistently wound: only these can contain. */
+  containers: number
+  /** Selected elements of the outer side that are open: skipped, so they contain nothing. Show this count. */
+  containersSkipped: number
+  inside: number
+  /** Pairs whose three sample points disagreed: in no result, listed in ambiguousPairs. */
+  ambiguous: number
+  /** Containees rerun with 512 container slots instead of 64. */
+  reruns: number
+  /** Containees with more than 512 candidate containers: their pairs are missing. Show when nonzero. */
+  overflow: number
+  ms: number
+}
+
+export type ContainmentMetrics = {
+  direction: 'bInA' | 'aInB' | 'both'
+  /** Overlap pairs the query found; in the result for intersection only. */
+  overlapPairCount: number
+  /** Building the containment module and data before the timer started (0 once built). */
+  setupMs: number
+  bInA: ContainmentDirectionMetrics | null
+  aInB: ContainmentDirectionMetrics | null
+  ambiguous: number
+  overflow: number
 }
 
 // --- free queries --------------------------------------------------------------------------------------------
@@ -133,31 +169,51 @@ export type Predicate = 'overlap' | 'containment' | 'intersection'
  *  moves the rays instead of the data: nothing is rebuilt. */
 export type Move = { side: 'a' | 'b'; vector: Point }
 /** POST /api/demo/query. a.discipline !== b.discipline; architecture × structure is not a cell.
- *  `predicate` other than overlap returns 422 not_available until plan A5. A query with `offset` runs live only
- *  (replay: 422 not_recorded); its pairs have no recording to compare with (livePairsEqualRecorded null). */
-export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; offset?: Move; source?: Source }
+ *  `predicate`: overlap (surfaces cross), containment (one element inside the other, surfaces not crossing) or
+ *  intersection (both: the overlap pairs and the inside pairs of both directions). `containment` picks the
+ *  direction, in request order: 'bInA' (default) = b's elements inside a's, 'aInB' the other way; only with the
+ *  containment predicate. Only closed, consistently wound elements can contain; the others are skipped and counted.
+ *  Containment and intersection replay from <bundle>/containment (python -m backend.demo_containment), otherwise
+ *  422 not_recorded; live they need a Pierce build with runtime_containment.ptx (else 422 not_available).
+ *  A query with `offset` runs live only (replay: 422 not_recorded); its pairs have no recording to compare with
+ *  (livePairsEqualRecorded null). */
+export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; containment?: 'bInA' | 'aInB'; offset?: Move; source?: Source }
 
-/** Bits of a pair's flags. fromA/fromB: whose edges found the pair (from two extra, untimed single-direction runs). */
+/** Bits of a pair's flags. fromA/fromB: whose edges found an overlap pair (from two extra, untimed single-direction
+ *  overlap runs; not on containment queries). aInsideB/bInsideA: an inside pair of containment or intersection
+ *  (both bits: coincident elements). */
 export const Flag = { fromA: 1, fromB: 2, aInsideB: 4, bInsideA: 8 } as const
 
 export type QueryResponse = {
   bundleId: string
   /** [idA, idB, flags] in the request's A/B order. */
   pairs: [number, number, number][]
-  counts: { total: number; fromAOnly: number | null; fromBOnly: number | null; both: number | null }
+  /** fromAOnly/fromBOnly/both: overlap pairs by the side whose edges found them (null without direction runs and
+   *  for containment). insideAInB/insideBInA/ambiguous: null for overlap. */
+  counts: { total: number; fromAOnly: number | null; fromBOnly: number | null; both: number | null
+    insideAInB: number | null; insideBInA: number | null; ambiguous: number | null }
+  /** Containment and intersection: [idA, idB, flag] pairs whose sample points disagreed (flag: the direction tested,
+   *  4 or 8), request order, inside the masks. In no result. null for overlap. */
+  ambiguousPairs: [number, number, number][] | null
   /** Elements selected of each side, in the request's order. `edges`: the side's edges that traced a ray (live;
    *  null in replay). */
-  selection: { a: { elements: number; of: number; edges: number | null }; b: { elements: number; of: number; edges: number | null }; containersSkipped: number | null }
+  selection: { a: { elements: number; of: number; edges: number | null }; b: { elements: number; of: number; edges: number | null }
+    /** Selected elements of each side that are open and so cannot contain (null for a side that was not tested as
+     *  a container, and for overlap). */
+    containersSkipped: { a: number | null; b: number | null } | null }
   query: { sql: string; plan: string[] }
   metrics: DemoMetrics
   /** The stored cell that answered; swapped when the request names its sides in the other order. */
   cell: { a: Discipline; b: Discipline; swapped: boolean }
+  predicate: Predicate
+  /** The containment predicate's direction in request order, else null. */
+  containment: 'bInA' | 'aInB' | null
   /** The request's move, or null. */
   move: Move | null
   /** Live only: whether the live pairs equal the recorded, verified ones (null for a move: nothing recorded). */
   livePairsEqualRecorded: boolean | null
   /** Replay: when Pierce recorded the pairs and direction bits (the direction runs, which reproduced the verified
-   *  pairs exactly); null live or without a direction recording. */
+   *  pairs exactly), or for containment and intersection the containment recording; null live or without one. */
   recordedAt: string | null
   source: Source
 }
@@ -202,7 +258,8 @@ export type PairHitsResponse = {
 /** POST /api/demo/sweep: pair counts while the `moved` side slides along `axis` from `from` to `to` metres in
  *  `steps` offsets (1–201, each within ±5 m). One worker sweep: nothing is rebuilt, one hash table serves every
  *  offset. Live runs it 3 times and reports the median run. Replay answers only the recorded What-if presets
- *  (E3: −1 to +1 m in 41 steps, no masks); anything else is 422 not_recorded. */
+ *  (E3: −1 to +1 m in 41 steps, no masks); anything else is 422 not_recorded. Overlap only: another
+ *  `predicate` is 422 not_available (the worker's sweep runs no containment test). */
 export type SweepRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; moved: 'a' | 'b'; axis: 'x' | 'y' | 'z'; from: number; to: number; steps: number; source?: Source }
 export type SweepResponse = {
   bundleId: string

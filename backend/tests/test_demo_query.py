@@ -14,6 +14,8 @@ MANIFEST = {
     "floors": [{"name": "0"}, {"name": "1"}],
     "cells": [{"a": "structure", "b": "plumbing", "pairCount": 3, "file": "pairs-structure-plumbing.bin"}],
 }
+# The counts only containment and intersection fill in.
+NOT_TESTED = {"insideAInB": None, "insideBInA": None, "ambiguous": None}
 
 
 @unittest.skipIf(np is None, "Install numpy for the demo query tests")
@@ -24,7 +26,7 @@ class DemoQueryTests(unittest.TestCase):
         pairs, flags = np.array([[0, 0], [0, 1], [1, 2]]), np.array([1, 2, 3], dtype=np.uint8)
         forward = answer(MANIFEST, {"discipline": "structure"}, {"discipline": "plumbing"}, pairs, flags)
         self.assertEqual(forward["pairs"], [[0, 0, 1], [0, 1, 2], [1, 2, 3]])
-        self.assertEqual(forward["counts"], {"total": 3, "fromAOnly": 1, "fromBOnly": 1, "both": 1})
+        self.assertEqual(forward["counts"], {"total": 3, "fromAOnly": 1, "fromBOnly": 1, "both": 1, **NOT_TESTED})
         backward = answer(MANIFEST, {"discipline": "plumbing", "classes": ["IfcFlowSegment"]},
                           {"discipline": "structure"}, pairs, flags)
         self.assertTrue(backward["swapped"])
@@ -87,7 +89,7 @@ class DemoQueryTests(unittest.TestCase):
         from backend.demo_query import answer
 
         result = answer(MANIFEST, {"discipline": "structure"}, {"discipline": "plumbing"}, np.array([[0, 0]]))
-        self.assertEqual(result["counts"], {"total": 1, "fromAOnly": None, "fromBOnly": None, "both": None})
+        self.assertEqual(result["counts"], {"total": 1, "fromAOnly": None, "fromBOnly": None, "both": None, **NOT_TESTED})
         self.assertEqual(result["pairs"], [[0, 0, 0]])
 
     def test_rejects_what_the_bundle_cannot_answer(self):
@@ -126,6 +128,40 @@ class DirectionBitsTests(unittest.TestCase):
             (Path(root) / FOLDER / "structure-plumbing.u8").write_bytes(bytes([1, 2, 3]))
             self.assertIsNone(load_flags(root, "structure", "plumbing", 2))
             self.assertEqual(load_flags(root, "structure", "plumbing", 3).tolist(), [1, 2, 3])
+
+
+    def test_containment_reads_in_either_order(self):
+        from backend.demo_query import QueryError, answer, stored_containment
+
+        self.assertEqual((stored_containment("bInA", False), stored_containment("bInA", True)), ("bInA", "aInB"))
+        with self.assertRaises(QueryError):
+            stored_containment("inside", False)
+        # Stored: plumbing 2 inside slab 0 (flag 8: B inside A), wall 1 inside pipe 1 (4), and one ambiguous pair.
+        pairs, flags = np.array([[0, 2], [1, 1]]), np.array([8, 4], dtype=np.uint8)
+        ambiguous = np.array([[0, 0, 8]])
+        forward = answer(MANIFEST, {"discipline": "structure"}, {"discipline": "plumbing"}, pairs, flags,
+                         predicate="intersection", ambiguous=ambiguous, containers_skipped=[1, 0])
+        self.assertEqual(forward["counts"], {"total": 2, "fromAOnly": None, "fromBOnly": None, "both": None,
+                                             "insideAInB": 1, "insideBInA": 1, "ambiguous": 1})
+        self.assertEqual((forward["ambiguous"], forward["selection"]["containersSkipped"]),
+                         ([[0, 0, 8]], {"a": 1, "b": 0}))
+        self.assertIn("INTERSECTS(a.geom, b.geom)", forward["query"]["sql"])
+        self.assertIn("point-in-solid", forward["query"]["plan"][1])
+        backward = answer(MANIFEST, {"discipline": "plumbing", "classes": ["IfcFlowSegment"]},
+                          {"discipline": "structure"}, pairs, flags, predicate="containment", containment="aInB",
+                          ambiguous=ambiguous, containers_skipped=[1, None])
+        # The pipe inside the slab is now A inside B; the fitting (plumbing 1) is masked out.
+        self.assertEqual(backward["pairs"], [[2, 0, 4]])
+        self.assertEqual(backward["ambiguous"], [[0, 0, 4]])
+        self.assertEqual(backward["selection"]["containersSkipped"], {"a": None, "b": 1})
+        self.assertIn("CONTAINS(b.geom, a.geom)", backward["query"]["sql"])
+        self.assertIn("plumbing elements inside closed structure elements", backward["query"]["plan"][1])
+        # Direction runs on an intersection: bits 1 and 2 on its overlap pairs.
+        mixed = answer(MANIFEST, {"discipline": "structure"}, {"discipline": "plumbing"}, pairs,
+                       np.array([2, 4], dtype=np.uint8), predicate="intersection", ambiguous=np.zeros((0, 3)),
+                       directions_known=True)
+        self.assertEqual((mixed["counts"]["fromBOnly"], mixed["counts"]["insideAInB"], mixed["counts"]["ambiguous"]),
+                         (1, 1, 0))
 
 
 if __name__ == "__main__":

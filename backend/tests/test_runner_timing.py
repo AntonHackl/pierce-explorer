@@ -93,13 +93,74 @@ class TimingTests(unittest.TestCase):
     def test_protocol_4_fields_are_validated(self):
         fields = {"predicate": "overlap", "directions": "both", "program": "extended", "selectedObjects": [3, 9],
                   "sourceSelection": ["list", "mask"], "activeEdges": [120, 4000], "rawHitsByDirection": None}
-        self.assertEqual(PierceRunner._v4_result(fields), {**fields, "offset": None})
+        self.assertEqual(PierceRunner._v4_result(fields), {**fields, "offset": None, "containment": None})
         self.assertEqual(PierceRunner._v4_result({**fields, "offset": [0, 0.5, -1]})["offset"], [0.0, 0.5, -1.0])
         self.assertEqual(PierceRunner._v4_result({"resultCount": 1}), {})  # a version-3 reply
         for key, bad in (("activeEdges", [1]), ("activeEdges", [1, -1]), ("sourceSelection", ["all", 3]),
                          ("program", None), ("selectedObjects", None)):
             with self.assertRaises(ValueError, msg=key):
                 PierceRunner._v4_result({**fields, key: bad})
+
+    CONTAINMENT_FIELDS = {"predicate": "intersection", "directions": "both", "program": "plain",
+                          "selectedObjects": [3, 9], "sourceSelection": ["all", "all"], "activeEdges": [120, 4000],
+                          "rawHitsByDirection": None, "containmentAmbiguous": 1, "containmentOverflow": 0,
+                          "containment": {"direction": "both", "overlapPairCount": 2, "setupUs": 2500,
+                                          "bInA": {"containees": 9, "containers": 2, "containersSkipped": 1, "inside": 1,
+                                                   "ambiguous": 1, "reruns": 0, "overflow": 0, "us": 800},
+                                          "aInB": {"containees": 3, "containers": 9, "containersSkipped": 0, "inside": 0,
+                                                   "ambiguous": 0, "reruns": 0, "overflow": 0, "us": 300}}}
+
+    def test_containment_fields_are_validated(self):
+        block = PierceRunner._v4_result(self.CONTAINMENT_FIELDS)["containment"]
+        self.assertEqual((block["direction"], block["setupMs"], block["bInA"]["ms"], block["bInA"]["containersSkipped"],
+                          block["ambiguous"]), ("both", 2.5, 0.8, 1, 1))
+        containment = self.CONTAINMENT_FIELDS["containment"]
+        for bad in ({**containment, "aInB": None}, {**containment, "direction": "inside"},
+                    {**containment, "bInA": {**containment["bInA"], "inside": -1}}, None):
+            with self.assertRaises(ValueError):
+                PierceRunner._v4_result({**self.CONTAINMENT_FIELDS, "containment": bad})
+        one = {**containment, "direction": "bInA", "aInB": None}
+        self.assertIsNone(PierceRunner._v4_result({**self.CONTAINMENT_FIELDS, "predicate": "containment",
+                                                   "containment": one})["containment"]["aInB"])
+
+    def test_containment_replies_keep_flags_with_their_pairs(self):
+        from backend.runner import DemoError
+
+        runner = PierceRunner()
+        runner.last_status = {"datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "runtimeInitializationUs": 0,
+                              "datasetGpuBytes": 0}
+        reply = {"resultPairs": [[2, 1], [0, 1], [1, 0]], "resultFlags": [0, 0, 8], "ambiguousPairs": [[2, 2, 8]]}
+        sent = []
+
+        def exchange(command, version=3, **arguments):
+            sent.append(arguments)
+            result = {"resultCount": len(reply["resultPairs"]),
+                      **PierceRunner._v4_result(self.CONTAINMENT_FIELDS)}
+            if arguments.get("directions"):  # an overlap run
+                result = {"resultCount": 2, "rawHitsByDirection": None, "traceDirectionsMs": None}
+                runner.resident = {"k": {"pairHandle": "h", "datasetLoadMs": 0.0, "lastResult": result}}
+                return {"resultPairs": [[0, 1], [2, 1]]}
+            runner.resident = {"k": {"pairHandle": "h", "datasetLoadMs": 0.0, "lastResult": result}}
+            return reply
+
+        runner._exchange = exchange
+        runner.resident = {"k": {"pairHandle": "h", "datasetLoadMs": 0.0, "lastResult": None}}
+        options = {"predicate": "intersection", "includeFlags": True}
+        cell = runner._run_ifc_cell("k", (Path("a.pre"), Path("b.pre")), (3, 3), 2, options)
+        self.assertEqual((cell["pairs"], cell["flags"], cell["ambiguousPairs"]),
+                         ([[0, 1], [1, 0], [2, 1]], [0, 8, 0], [[2, 2, 8]]))
+        for broken in ({**reply, "resultFlags": [0, 0, 2]}, {**reply, "resultFlags": [0, 8]},
+                       {**reply, "ambiguousPairs": [[2, 2, 1]]}, {**reply, "ambiguousPairs": []}):
+            reply = broken
+            with self.assertRaises(DemoError):
+                runner._run_ifc_cell("k", (Path("a.pre"), Path("b.pre")), (3, 3), 2, options)
+        sent.clear()
+        runner.health, runner._start = (lambda: {}), (lambda: None)
+        runner.ifc_directions([("k", (), (3, 3), 2, {**options, "maskA": "Bw=="})])
+        # The direction runs are overlap runs with the same masks.
+        self.assertEqual([sorted(arguments) for arguments in sent],
+                         [sorted(["pairHandle", "includePairs", "collectAllHits", "directions", "expectedPairCount",
+                                  "maskA"])] * 2)
 
     def test_sweeps_speak_protocol_4_and_are_validated(self):
         point = {"offset": [0.0, 0.0, 0.5], "resultCount": 3, "queryUs": 1500, "traceUs": 1200, "hashAttempts": 1,
