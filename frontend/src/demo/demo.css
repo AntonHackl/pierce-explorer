@@ -290,3 +290,17 @@
 .demo-split-legend strong { font-variant-numeric: tabular-nums; }
 .demo-pair-line { display: flex; align-items: baseline; gap: .1rem; margin-top: .6rem !important; font-size: 12.5px; }
 .demo-funnel .demo-bar-row { grid-template-columns: 118px minmax(0, 1fr) 56px; }
+
+/* What if: the offset slider and the sweep chart */
+.demo-slider { display: grid; gap: .35rem; margin: .8rem 0 .4rem; }
+.demo-slider input[type="range"] { width: 100%; accent-color: var(--hud-accent); }
+.demo-slider-ends { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--hud-muted); font-variant-numeric: tabular-nums; }
+.demo-sweep { margin: .6rem 0 .3rem; }
+.demo-sweep svg { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: none; }
+.demo-sweep .demo-grid { stroke: rgba(255, 255, 255, .08); stroke-width: 1; }
+.demo-sweep .demo-axis { fill: var(--hud-muted); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.demo-sweep .demo-reference { stroke: var(--hud-muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.demo-sweep .demo-crosshair { stroke: rgba(255, 255, 255, .35); stroke-width: 1; }
+.demo-sweep .demo-dot { stroke: var(--hud-bg-solid); stroke-width: 2; }
+.demo-sweep-readout { font-size: 12.5px; font-variant-numeric: tabular-nums; margin-top: .3rem !important; }
+.demo-cells tr[data-current] td { color: var(--hud-text); font-weight: 600; }

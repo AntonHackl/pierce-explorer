@@ -12,6 +12,7 @@ export type QueueState = {
 
 type Task<T> = { label: string; run: (signal: AbortSignal) => Promise<T> }
 type Entry = { task: Task<unknown>; resolve: (value: Outcome<unknown>) => void; reject: (error: unknown) => void; id: number }
+
 /** `superseded` means a newer request was submitted before this one could deliver its result. */
 export type Outcome<T> = { superseded: true } | { superseded: false; value: T }
 
@@ -19,24 +20,29 @@ const busyRetries = 20
 const busyDelayMs = 500
 
 /**
- * One request in flight at a time, and the latest one wins. The GPU routes take the backend's lock without
- * waiting and answer 409 while it is held, so the queue never sends two at once; a request submitted while
- * another runs replaces any request still waiting, and a finished request whose result is no longer the newest
- * is dropped. A 409 (another client holds the GPU) is retried while the request is still the newest.
+ * One request in flight at a time, and per label the latest one wins. The GPU routes take the backend's lock
+ * without waiting and answer 409 while it is held, so the queue never sends two at once. Requests with the same
+ * label (one kind of question, e.g. "What if: sweep") replace each other while waiting, and a finished request
+ * whose result is no longer its label's newest is dropped; requests with different labels all run, in the order
+ * they arrived. A 409 (another client holds the GPU) is retried while the request is still its label's newest.
  */
 export class RequestQueue {
   private current: Entry | null = null
-  private waiting: Entry | null = null
-  private latest = 0
+  /** Waiting requests by label, oldest first. */
+  private waiting = new Map<string, Entry>()
+  private latest = new Map<string, number>()
+  private ids = 0
   private state: QueueState = { running: null, queued: false, waitingForGpu: false }
   private listeners = new Set<(state: QueueState) => void>()
   private abort: AbortController | null = null
 
   submit<T>(label: string, run: (signal: AbortSignal) => Promise<T>): Promise<Outcome<T>> {
     return new Promise<Outcome<T>>((resolve, reject) => {
-      const entry: Entry = { task: { label, run }, resolve: resolve as Entry['resolve'], reject, id: ++this.latest }
-      this.waiting?.resolve({ superseded: true })
-      this.waiting = entry
+      const entry: Entry = { task: { label, run }, resolve: resolve as Entry['resolve'], reject, id: ++this.ids }
+      this.latest.set(label, entry.id)
+      this.waiting.get(label)?.resolve({ superseded: true })
+      this.waiting.delete(label)
+      this.waiting.set(label, entry)
       this.publish({ queued: Boolean(this.current) })
       if (!this.current) void this.next()
     })
@@ -44,10 +50,14 @@ export class RequestQueue {
 
   /** Drop the waiting request and stop retrying the running one. A request the backend already runs completes there. */
   cancel() {
-    this.latest++
-    this.waiting?.resolve({ superseded: true })
-    this.waiting = null
+    for (const label of this.latest.keys()) this.latest.set(label, ++this.ids)
+    for (const entry of this.waiting.values()) entry.resolve({ superseded: true })
+    this.waiting.clear()
     this.abort?.abort()
+  }
+
+  private isNewest(entry: Entry) {
+    return this.latest.get(entry.task.label) === entry.id
   }
 
   subscribe(listener: (state: QueueState) => void) {
@@ -62,8 +72,8 @@ export class RequestQueue {
   }
 
   private async next() {
-    const entry = this.waiting
-    this.waiting = null
+    const [label, entry] = this.waiting.entries().next().value ?? []
+    if (label !== undefined) this.waiting.delete(label)
     if (!entry) {
       this.current = null
       this.publish({ running: null, queued: false, waitingForGpu: false })
@@ -71,7 +81,7 @@ export class RequestQueue {
     }
     this.current = entry
     this.abort = new AbortController()
-    this.publish({ running: entry.task.label, queued: false, waitingForGpu: false })
+    this.publish({ running: entry.task.label, queued: this.waiting.size > 0, waitingForGpu: false })
     try {
       let value: unknown
       for (let attempt = 0; ; attempt++) {
@@ -79,16 +89,16 @@ export class RequestQueue {
           value = await entry.task.run(this.abort.signal)
           break
         } catch (error) {
-          const stale = entry.id !== this.latest
+          const stale = !this.isNewest(entry)
           if (!isBusy(error) || stale || attempt >= busyRetries) throw error
           this.publish({ waitingForGpu: true })
           await new Promise(resolve => setTimeout(resolve, busyDelayMs))
           this.publish({ waitingForGpu: false })
         }
       }
-      entry.resolve(entry.id === this.latest ? { superseded: false, value } : { superseded: true })
+      entry.resolve(this.isNewest(entry) ? { superseded: false, value } : { superseded: true })
     } catch (error) {
-      if (entry.id !== this.latest || (error as Error).name === 'AbortError') entry.resolve({ superseded: true })
+      if (!this.isNewest(entry) || (error as Error).name === 'AbortError') entry.resolve({ superseded: true })
       else entry.reject(error)
     } finally {
       this.abort = null
