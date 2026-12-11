@@ -304,3 +304,13 @@
 .demo-sweep .demo-dot { stroke: var(--hud-bg-solid); stroke-width: 2; }
 .demo-sweep-readout { font-size: 12.5px; font-variant-numeric: tabular-nums; margin-top: .3rem !important; }
 .demo-cells tr[data-current] td { color: var(--hud-text); font-weight: 600; }
+.demo-cost { display: grid; gap: .7rem; margin: .7rem 0 .5rem; }
+.demo-cost-row p:first-child { display: flex; align-items: baseline; gap: .45rem; font-size: 13px; }
+.demo-cost-row p:first-child span { font-variant-numeric: tabular-nums; }
+.demo-cost-bar { display: flex; gap: 2px; height: 10px; margin: .3rem 0 .2rem; }
+.demo-cost-bar i { display: block; height: 100%; }
+.demo-cost-bar i:first-child { border-radius: 3px 0 0 3px; }
+.demo-cost-bar i:last-child { border-radius: 0 3px 3px 0; }
+.demo-cost-bar i:only-child { border-radius: 3px; }
+.demo-cost-legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: 0 0 .5rem; padding: 0; list-style: none; font-size: 12px; color: var(--hud-muted); }
+.demo-cost-legend i { display: inline-block; width: 10px; height: 10px; margin-right: .35rem; border-radius: 2px; vertical-align: -1px; }

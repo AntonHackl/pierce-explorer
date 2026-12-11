@@ -12,7 +12,7 @@ import type { Provenance } from './SourceTag'
 import { SourceTag, dateOf } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { emptyScene } from './tab'
-import type { QueryRequest, QueryResponse, SweepRequest, SweepResponse } from './api'
+import type { QueryRequest, QueryResponse, SweepRequest, SweepResponse, WhatIfBaselines, WhatIfOffset } from './api'
 import { demoApi } from './api'
 
 type Axis = 'x' | 'y' | 'z'
@@ -27,6 +27,9 @@ const sweepRange = { from: -1, to: 1, steps: 41 }
 const axisIndex: Record<Axis, number> = { x: 0, y: 1, z: 2 }
 const axisWords: Record<Axis, string> = { x: 'along x', y: 'along y', z: 'up and down' }
 const lineColor = '#338ced'
+/** Cost segments: slots 1–3 of the reference palette (blue, orange, aqua), which pass all-pairs in dark mode. */
+const costColors = { query: '#338ced', tree: '#e76624', objectTrees: '#00a888' } as const
+type Mode = 'sweep' | 'recorded'
 const listLimit = 300
 
 type Item = { key: string; a: Element; b: Element; center: Point; floor: number | null; box: [Point, Point] }
@@ -86,6 +89,8 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   const floors = manifest.floors
   const [presetId, setPresetId] = useState(presets[0].id)
   const [index, setIndex] = useState((sweepRange.steps - 1) / 2)
+  const [mode, setMode] = useState<Mode>('sweep')
+  const baselines = useBaselines(active)
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
   const preset = presets.find(item => item.id === presetId) ?? presets[0]
@@ -95,8 +100,20 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   }), [preset, live.source])
   const sweep = useRun(data, 'What if: sweep', active && live.ready ? sweepRequest : null, demoApi.sweep)
   const sweepResponse: SweepResponse | undefined = sweep.result?.response
-  const offsets = sweepResponse?.offsets ?? Array.from({ length: sweepRange.steps }, (_, i) => sweepRange.from + i * (sweepRange.to - sweepRange.from) / (sweepRange.steps - 1))
+  const sweepOffsets = sweepResponse?.offsets ?? Array.from({ length: sweepRange.steps }, (_, i) => sweepRange.from + i * (sweepRange.to - sweepRange.from) / (sweepRange.steps - 1))
+  const recorded = baselines?.presets.find(item => item.a === preset.a && item.b === preset.b && item.moved === 'b' && item.axis === preset.axis)?.offsets ?? null
+  const comparing = mode === 'recorded' && recorded !== null
+  const offsets = comparing ? recorded.map(item => item.offset) : sweepOffsets
   const offset = Math.round((offsets[Math.min(index, offsets.length - 1)] ?? 0) * 1000) / 1000
+  const recordedHere = comparing ? recorded[Math.min(index, recorded.length - 1)] : null
+  const switchMode = (next: Mode) => {
+    if (next === mode) return
+    const target = next === 'recorded' ? recorded?.map(item => item.offset) ?? [] : sweepOffsets
+    let best = 0
+    target.forEach((value, i) => { if (Math.abs(value - offset) < Math.abs(target[best] - offset)) best = i })
+    setMode(next)
+    setIndex(best)
+  }
   const vector = vectorOf(preset.axis, offset)
 
   // Pairs at the current offset: the recorded pairs at 0 (replay or live); a moved query live only.
@@ -163,7 +180,9 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
     // vector follows from preset.axis and offset.
   }, [preset, offset, items, pairsCurrent, selected, selectedKey, focusAt])
 
-  const countAt = sweepResponse?.counts[index]
+  const sweepIndex = comparing ? -1 : index
+  const countAt = recordedHere ? recordedHere.pairs : sweepResponse?.counts[index]
+  const baselineSource: Provenance = { kind: 'recorded', date: dateOf(baselines?.measuredAt) }
   const explanation: Explanation | null = sweepResponse ? {
     title: `What if ${labels[preset.b].toLowerCase()} moves ${axisWords[preset.axis]}`, source: sweepResponse.source, provenance: sweepSource,
     steps: [{
@@ -172,7 +191,7 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
     }],
     notes: [
       'One worker sweep: the rays move, nothing is rebuilt or uploaded, and one hash table serves every offset.',
-      `The step’s pairs are the count at ${metres(offset)}; its time is the whole sweep (estimate, allocation and every offset), median of ${sweepResponse.runsMs.length} runs.`,
+      `The step’s pairs are the count at ${metres(offset)}${recordedHere ? ' (recorded with the baselines)' : ''}; its time is the whole sweep (estimate, allocation and every offset), median of ${sweepResponse.runsMs.length} runs.`,
       `Table sized for ${count(sweepResponse.sizing.pairs)} pairs (${sweepResponse.sizing.source === 'recorded' ? 'recorded count' : 'the largest count seen at a nearby offset'}); ${sweepResponse.attempts.every(value => value === 1) ? 'every offset fit on the first attempt' : 'some offsets needed a second attempt'}.`,
       ...(sweepResponse.zeroEqualsRecorded !== null ? [sweepResponse.zeroEqualsRecorded ? 'At 0 the sweep counts exactly the recorded, verified pairs.' : 'At 0 the sweep’s count differs from the recorded pairs.'] : []),
       ...(sweepResponse.device ? [`Recorded on ${sweepResponse.device}${sweepResponse.pierceCommit ? ', Pierce ' + sweepResponse.pierceCommit.slice(0, 7) : ''}.`] : []),
@@ -200,12 +219,19 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
         </div>
       </div>
       <h2 className="demo-question">{`Which ${labels[preset.b].toLowerCase()} elements overlap ${labels[preset.a].toLowerCase()} when ${labels[preset.b].toLowerCase()} moves ${metres(offset)} ${preset.axis === 'z' ? 'vertically' : axisWords[preset.axis]}?`}</h2>
+      {recorded && <div className="demo-param">
+        <span className="demo-param-label">Offsets</span>
+        <div className="demo-segmented" role="group" aria-label="Offsets">
+          <button type="button" aria-pressed={!comparing} onClick={() => switchMode('sweep')}>Every {Math.round((sweepOffsets[1] - sweepOffsets[0]) * 100)} cm</button>
+          <button type="button" aria-pressed={comparing} onClick={() => switchMode('recorded')}>Where TOUCH and Face were timed</button>
+        </div>
+      </div>}
       <label className="demo-slider">
         <span className="demo-param-label">Offset {preset.axis}: <strong>{metres(offset)}</strong></span>
         <input type="range" min={0} max={offsets.length - 1} step={1} value={index} aria-valuetext={metres(offset)}
           onChange={event => setIndex(Number(event.target.value))} />
         <span className="demo-slider-ends"><span>{metres(offsets[0])}</span>
-          <button type="button" className="demo-link" onClick={() => setIndex((offsets.length - 1) / 2)}>Reset to 0</button>
+          <button type="button" className="demo-link" onClick={() => { setMode('sweep'); setIndex(Math.round((sweepOffsets.length - 1) / 2)) }}>Reset to 0</button>
           <span>{metres(offsets[offsets.length - 1])}</span></span>
       </label>
       <div className="demo-params"><SourceToggle choice={live} liveTitle="Runs the sweep and the moved query on the GPU now." /></div>
@@ -215,11 +241,12 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
         : !sweepResponse ? <p className="demo-muted">Asking Pierce…</p> : <div data-stale={sweep.pending || undefined}>
           <div className="demo-result-head">
             <p className="demo-big"><strong>{countAt !== undefined ? count(countAt) : '—'}</strong> pairs at {metres(offset)}</p>
-            <SourceTag source={sweepSource} />
+            <SourceTag source={recordedHere ? baselineSource : sweepSource} />
           </div>
           <p className="demo-result-time">{sweepResponse.offsets.length} offsets in <strong>{ms(sweepResponse.nativeMs)}</strong>
-            {' '}(median of {sweepResponse.runsMs.length} runs) · {ms(sweepResponse.queryMs[index] ?? 0)} for this offset within the sweep</p>
-          <SweepChart response={sweepResponse} index={index} onIndex={setIndex} moved={labels[preset.b]} />
+            {' '}(median of {sweepResponse.runsMs.length} runs){sweepIndex >= 0 ? <> · {ms(sweepResponse.queryMs[sweepIndex] ?? 0)} for this offset within the sweep</> : ''}</p>
+          <SweepChart response={sweepResponse} index={sweepIndex} onIndex={next => { switchMode('sweep'); setIndex(next) }} moved={labels[preset.b]}
+            recorded={recorded?.map(item => [item.offset, item.pairs] as [number, number]) ?? []} recordedIndex={comparing ? index : -1} />
           <p className="demo-muted">The per-offset time covers clearing the table, the traces and the count. It is not a
             query’s time: a single query also estimates, allocates its table and downloads its pairs.</p>
           <div className="demo-actions">
@@ -229,10 +256,16 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
           <details className="demo-details"><summary>Query</summary><QueryText sql={sweepResponse.query.sql} /></details>
         </div>}
     </section>
+    {recordedHere && baselines ? <CostPanel entry={recordedHere} baselines={baselines} moved={labels[preset.b]} source={baselineSource} />
+      : recorded && <section className="demo-panel" aria-label="Cost of a move">
+        <p className="demo-eyebrow">What a move costs</p>
+        <p className="demo-muted">TOUCH and Face were timed on the same moves at {recorded.length} offsets.</p>
+        <div className="demo-actions"><button type="button" className="demo-ghost" onClick={() => switchMode('recorded')}>Compare at those offsets</button></div>
+      </section>}
     <section className="demo-panel" aria-label="Pairs at this offset">
       <p className="demo-eyebrow">In the building</p>
-      {offset !== 0 && live.source !== 'live' ? <p className="demo-muted">The pairs at a moved position are answered live only; the
-        sweep above gives their count. Choose “Live on the GPU” to see where they are.</p>
+      {offset !== 0 && live.source !== 'live' ? <p className="demo-muted">The pairs at a moved position are answered live only; their
+        recorded count is above. Choose “Live on the GPU” to see where they are.</p>
         : pairs.error ? <p className="demo-error" role="alert">{pairs.error}</p>
           : !pairsResponse || !pairsCurrent ? <p className="demo-muted">Asking Pierce for the pairs at {metres(offset)}…</p>
             : <p>{count(pairsResponse.counts.total)} pairs at {metres(pairsOffset)}
@@ -254,12 +287,16 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
 }
 
 /** Pairs per offset: one series, one axis, a crosshair that snaps to the offsets, and a table view. */
-function SweepChart({ response, index, onIndex, moved: movedName }: { response: SweepResponse; index: number; onIndex: (index: number) => void; moved: string }) {
+function SweepChart({ response, index, onIndex, moved: movedName, recorded, recordedIndex }: {
+  response: SweepResponse; index: number; onIndex: (index: number) => void; moved: string
+  /** [offset, pairs] where the baselines were timed; drawn as rings, the current one filled. */
+  recorded: [number, number][]; recordedIndex: number
+}) {
   const [hover, setHover] = useState<number | null>(null)
   const svg = useRef<SVGSVGElement>(null)
   const width = 360, height = 150, left = 40, right = 10, top = 10, bottom = 24
   const { offsets, counts } = response
-  const top_ = niceCeil(Math.max(...counts, 1))
+  const top_ = niceCeil(Math.max(...counts, ...recorded.map(([, pairs]) => pairs), 1))
   const x = (value: number) => left + (value - offsets[0]) / (offsets[offsets.length - 1] - offsets[0] || 1) * (width - left - right)
   const y = (value: number) => top + (1 - value / top_) * (height - top - bottom)
   const path = offsets.map((offset, i) => (i ? 'L' : 'M') + x(offset).toFixed(1) + ' ' + y(counts[i]).toFixed(1)).join(' ')
@@ -272,7 +309,7 @@ function SweepChart({ response, index, onIndex, moved: movedName }: { response: 
     offsets.forEach((offset, i) => { if (Math.abs(x(offset) - px) < Math.abs(x(offsets[best]) - px)) best = i })
     return best
   }
-  const shown = hover ?? index
+  const shown = hover ?? (index >= 0 ? index : null)
   return <figure className="demo-sweep">
     <svg ref={svg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Pairs per offset as ${movedName.toLowerCase()} moves`}
       onPointerMove={event => setHover(nearest(event.clientX))} onPointerLeave={() => setHover(null)}
@@ -286,11 +323,15 @@ function SweepChart({ response, index, onIndex, moved: movedName }: { response: 
       <text x={x(0) + 4} y={top + 9} className="demo-axis">as modelled</text>
       <path d={path} fill="none" stroke={lineColor} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
       {hover !== null && <line x1={x(offsets[hover])} x2={x(offsets[hover])} y1={top} y2={height - bottom} className="demo-crosshair" />}
-      <circle cx={x(offsets[index])} cy={y(counts[index])} r={4} fill={lineColor} className="demo-dot" />
+      {recorded.map(([offset, pairs], i) => <circle key={offset} cx={x(offset)} cy={y(pairs)} r={i === recordedIndex ? 5 : 3.5}
+        fill={i === recordedIndex ? 'var(--hud-text)' : 'var(--hud-bg-solid)'} stroke="var(--hud-text)" strokeWidth={1.5}>
+        <title>{`${metres(offset)}: ${count(pairs)} pairs (where TOUCH and Face were timed)`}</title></circle>)}
+      {index >= 0 && <circle cx={x(offsets[index])} cy={y(counts[index])} r={4} fill={lineColor} className="demo-dot" />}
       {hover !== null && hover !== index && <circle cx={x(offsets[hover])} cy={y(counts[hover])} r={4} fill={lineColor} className="demo-dot" />}
     </svg>
-    <p className="demo-sweep-readout" aria-live="polite">{metres(offsets[shown])}: <strong>{count(counts[shown])}</strong> pairs
+    {shown !== null ? <p className="demo-sweep-readout" aria-live="polite">{metres(offsets[shown])}: <strong>{count(counts[shown])}</strong> pairs
       · {ms(response.queryMs[shown])} per offset in the sweep{response.attempts[shown] > 1 ? ` · ${response.attempts[shown]} attempts` : ''}</p>
+      : <p className="demo-sweep-readout">Rings: the offsets where TOUCH and Face were timed.</p>}
     <details className="demo-details"><summary>Table</summary>
       <table className="demo-cells">
         <thead><tr><th>Offset</th><th>Pairs</th><th>Per offset</th><th>Attempts</th></tr></thead>
@@ -342,4 +383,59 @@ function PairList({ items, total, floors, floor, selectedKey, onSelect, ready }:
       </li>)}</ul>
     </section>)}
   </div>
+}
+
+/** The recorded What-if baselines (E3), once; null when they are not recorded or unreadable. */
+function useBaselines(enabled: boolean) {
+  const [baselines, setBaselines] = useState<WhatIfBaselines | null>(null)
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (!enabled || asked) return
+    setAsked(true)
+    demoApi.whatIfBaselines().then(setBaselines).catch(() => setBaselines(null))
+  }, [enabled, asked])
+  return baselines
+}
+
+type Segment = { kind: keyof typeof costColors; label: string; value: number }
+
+/** What one move costs each system, at a recorded offset: one shared linear scale, segments by kind of work, no ratio. */
+function CostPanel({ entry, baselines, moved: movedName, source }: { entry: WhatIfOffset; baselines: WhatIfBaselines; moved: string; source: Provenance }) {
+  const rows: { system: string; note: string; segments: Segment[]; source: Provenance }[] = [
+    { system: 'Pierce', note: 'moves its rays over the data already on the GPU', source: { kind: 'recorded', date: source.kind === 'recorded' ? source.date : '' },
+      segments: [{ kind: 'query', label: 'query', value: entry.pierce.medianMs }] },
+    { system: 'TOUCH', note: `rebuilds its tree on ${labels[entry.touch.treeSide].toLowerCase()} and every element’s triangle tree, then joins`,
+      source: { kind: 'baseline', system: 'TOUCH', date: source.kind === 'recorded' ? source.date : '' },
+      segments: [
+        { kind: 'tree', label: 'tree', value: entry.touch.treeBuildMs },
+        { kind: 'objectTrees', label: 'per-element triangle trees', value: entry.touch.objectTreesMs },
+        { kind: 'query', label: 'join', value: entry.touch.joinMs },
+      ] },
+    { system: 'Face', note: 'rebuilds its triangle tree, then queries', source: { kind: 'baseline', system: 'Face', date: source.kind === 'recorded' ? source.date : '' },
+      segments: [{ kind: 'tree', label: 'triangle tree', value: entry.face.buildMs }, { kind: 'query', label: 'query', value: entry.face.queryMs }] },
+  ]
+  const total = (row: typeof rows[number]) => row.segments.reduce((sum, segment) => sum + segment.value, 0)
+  const longest = Math.max(...rows.map(total), 1)
+  return <section className="demo-panel" aria-label="Cost of a move">
+    <p className="demo-eyebrow">What this move costs</p>
+    <p className="demo-muted">{movedName} moved {metres(entry.offset)}: each system answers the moved building once. Median of 5 runs,
+      measured in one session on {baselines.hardware.gpu} and {baselines.hardware.cpu}; TOUCH and Face ran in WSL.</p>
+    <div className="demo-cost">
+      {rows.map(row => <div key={row.system} className="demo-cost-row">
+        <p><strong>{row.system}</strong> <span>{ms(total(row))}</span> <SourceTag source={row.source} /></p>
+        <div className="demo-cost-bar" role="img" aria-label={`${row.system}: ${row.segments.map(segment => `${segment.label} ${ms(segment.value)}`).join(', ')}`}>
+          {row.segments.map(segment => <i key={segment.label} title={`${segment.label}: ${ms(segment.value)}`}
+            style={{ width: `max(2px, ${100 * segment.value / longest}%)`, background: costColors[segment.kind] }} />)}
+        </div>
+        <p className="demo-step-note">{row.note}: {row.segments.map(segment => `${segment.label} ${ms(segment.value)}`).join(' + ')}</p>
+      </div>)}
+    </div>
+    <ul className="demo-cost-legend">
+      <li><i style={{ background: costColors.query }} />Query or join</li>
+      <li><i style={{ background: costColors.tree }} />Building a tree</li>
+      <li><i style={{ background: costColors.objectTrees }} />Building per-element triangle trees</li>
+    </ul>
+    <p className="demo-muted">{entry.samePairs ? `All three return the same ${count(entry.pairs)} pairs at this offset.`
+      : 'The systems’ pairs differ at this offset; the recording lists each difference.'}</p>
+  </section>
 }
