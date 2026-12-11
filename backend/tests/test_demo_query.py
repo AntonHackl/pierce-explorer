@@ -58,6 +58,31 @@ class DemoQueryTests(unittest.TestCase):
         self.assertEqual(answer(MANIFEST, segments, {"discipline": "structure"}, np.array([[0, 0]]),
                                 masked_by=BACKEND)["selection"]["a"]["edges"], None)
 
+    def test_moves_go_to_the_stored_a_side(self):
+        from backend.demo_query import QueryError, answer, moves_stored_a, stored_offset, sweep_offsets
+
+        structure, plumbing = {"discipline": "structure"}, {"discipline": "plumbing"}
+        self.assertTrue(moves_stored_a(MANIFEST, structure, plumbing, "a"))
+        self.assertFalse(moves_stored_a(MANIFEST, plumbing, structure, "a"))
+        # Moving the stored B side by v is the stored A side moved by -v.
+        self.assertEqual(stored_offset(MANIFEST, structure, plumbing, {"side": "b", "vector": [0, 0.5, 0]}),
+                         [-0.0, -0.5, -0.0])
+        self.assertEqual(stored_offset(MANIFEST, plumbing, structure, {"side": "b", "vector": [1, 0, 0]}),
+                         [1.0, 0.0, 0.0])
+        with self.assertRaises(QueryError):
+            stored_offset(MANIFEST, structure, plumbing, {"side": "a", "vector": [0, 0, 6]})
+        displacements, offsets = sweep_offsets(MANIFEST, structure, plumbing, "b", "x", -1, 1, 41)
+        self.assertEqual((len(offsets), displacements[20], offsets[0], offsets[-1]),
+                         (41, 0.0, [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]))
+        for bad in (("w", -1, 1), ("x", 1, -1), ("x", -6, 1)):
+            with self.assertRaises(QueryError):
+                sweep_offsets(MANIFEST, structure, plumbing, "b", bad[0], bad[1], bad[2], 5)
+        moved = answer(MANIFEST, structure, plumbing, np.array([[0, 0]]), masked_by=None,
+                       move={"side": "b", "vector": [0, 0, -0.25]})
+        self.assertIn("OVERLAPS(a.geom, TRANSLATE(b.geom, 0, 0, -0.25))", moved["query"]["sql"])
+        self.assertEqual(moved["query"]["plan"], ["Pierce: overlap join of the stored cell structure × plumbing, "
+                                                  "B moved by ray offsets (nothing rebuilt)"])
+
     def test_without_direction_runs_the_counts_are_unknown(self):
         from backend.demo_query import answer
 

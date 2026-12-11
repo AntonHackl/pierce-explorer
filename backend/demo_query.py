@@ -6,11 +6,16 @@ with the sides, the masks and the direction bits swapped.
 
 Masks: live, the worker applies them at query time (protocol 4, `worker_masks`). Replay serves the recorded
 pairs of the whole join, and the backend keeps those inside the masks. The plan says which (`masked_by`).
+
+Moves: a request moves one of its sides by a vector in metres (the bundle frame). The worker's `offset` moves
+the stored cell's A side relative to B, so a move of the stored B side is sent negated (`stored_offset`).
 """
 import base64
 
 FROM_A, FROM_B = 1, 2
 WORKER, BACKEND = "worker", "backend"
+AXES = {"x": 0, "y": 1, "z": 2}
+MAX_MOVE_M = 5.0
 
 
 class QueryError(ValueError):
@@ -60,6 +65,39 @@ def side_mask(manifest, side, floor_index=None):
     return mask
 
 
+def moves_stored_a(manifest, a, b, side):
+    """Whether moving the request's side 'a' or 'b' moves the stored cell's A side."""
+    _, swapped = stored_cell(manifest, a["discipline"], b["discipline"])
+    return (side == "a") != swapped
+
+
+def stored_offset(manifest, a, b, move):
+    """The worker's offset (a move of the stored A side) for a move {side, vector} in request order."""
+    vector = [float(v) for v in move["vector"]]
+    if len(vector) != 3 or any(abs(v) > MAX_MOVE_M for v in vector):
+        raise QueryError(f"A move is a vector [dx, dy, dz] in metres, each within ±{MAX_MOVE_M:g} m.")
+    return vector if moves_stored_a(manifest, a, b, move["side"]) else [-v for v in vector]
+
+
+def sweep_offsets(manifest, a, b, moved, axis, start, stop, steps):
+    """(displacements of the moved side along the axis, the worker's offsets) for a sweep in request order."""
+    import numpy as np
+
+    if axis not in AXES:
+        raise QueryError("The axis is x, y or z.")
+    if max(abs(start), abs(stop)) > MAX_MOVE_M or start > stop:
+        raise QueryError(f"A sweep runs from a lower to a higher move, each within ±{MAX_MOVE_M:g} m.")
+    sign = 1.0 if moves_stored_a(manifest, a, b, moved) else -1.0
+    # Rounded to the nanometre, so the middle of a symmetric range is exactly 0 (the recorded join).
+    displacements = [round(value, 9) + 0.0 for value in np.linspace(start, stop, steps).tolist()]
+    offsets = []
+    for value in displacements:
+        offset = [0.0, 0.0, 0.0]
+        offset[AXES[axis]] = sign * value
+        offsets.append(offset)
+    return displacements, offsets
+
+
 def mask_text(mask):
     """A boolean mask in the worker's encoding: base64 of the bits, object o in bit o % 8 of byte o // 8.
     None when the mask selects every object, so the worker runs its plain program."""
@@ -99,14 +137,15 @@ def inside(pairs, mask_a, mask_b):
     return pairs[keep]
 
 
-def answer(manifest, a, b, pairs, flags=None, floor_index=None, masked_by=BACKEND, active_edges=None):
+def answer(manifest, a, b, pairs, flags=None, floor_index=None, masked_by=BACKEND, active_edges=None, move=None):
     """Pairs in request order with their direction bits, the counts and the selection.
 
     `a` and `b` are sides ({discipline, classes?, floors?}) in request order; `pairs` is the stored cell's
     (n, 2) array; `flags` holds one byte per stored pair (bit 1 = found from the stored A's edges, bit 2 = from
     the stored B's edges), or None when no direction runs exist. `masked_by` says who applied the masks: the
     worker (live; the pairs are already inside them) or the backend (replay). `active_edges` is the worker's
-    [A, B] count of edges that traced a ray, in stored order, or None.
+    [A, B] count of edges that traced a ray, in stored order, or None. `move` ({side, vector}, request order)
+    only changes the query text: the pairs come from the moved query.
     """
     import numpy as np
 
@@ -138,7 +177,7 @@ def answer(manifest, a, b, pairs, flags=None, floor_index=None, masked_by=BACKEN
     rows = [[int(x), int(y), int(f)] for (x, y), f in
             zip(pairs.tolist(), flags.tolist() if flags is not None else [0] * len(pairs))]
     return {"cell": cell, "swapped": swapped, "pairs": rows, "counts": {"total": len(rows), **counts},
-            "selection": {**selection, "containersSkipped": None}, "query": text(a, b, cell, swapped, masked_by)}
+            "selection": {**selection, "containersSkipped": None}, "query": text(a, b, cell, swapped, masked_by, move)}
 
 
 def _filters(alias, side):
@@ -150,16 +189,27 @@ def _filters(alias, side):
     return clauses
 
 
-def text(a, b, cell, swapped, masked_by=BACKEND):
+def _translated(alias, move):
+    if move is None or move["side"] != alias:
+        return f"{alias}.geom"
+    return f"TRANSLATE({alias}.geom, {', '.join(f'{float(v):g}' for v in move['vector'])})"
+
+
+def text(a, b, cell, swapped, masked_by=BACKEND, move=None):
     """The query as SQL, with the paper's predicate name, and its plan. `masked_by`: WORKER, BACKEND, or None when
-    the masks restrict nothing."""
+    the masks restrict nothing. `move` ({side, vector}, request order) adds TRANSLATE and the moved rays."""
     where = _filters("a", a) + _filters("b", b)
-    sql = (f"SELECT a.id, b.id\nFROM {a['discipline']} a JOIN {b['discipline']} b ON OVERLAPS(a.geom, b.geom)"
+    sql = (f"SELECT a.id, b.id\nFROM {a['discipline']} a JOIN {b['discipline']} b "
+           f"ON OVERLAPS({_translated('a', move)}, {_translated('b', move)})"
            + (f"\nWHERE {' AND '.join(where)}" if where else ""))
     order = " (answered in the other order)" if swapped else ""
+    moved = (f", {move['side'].upper()} moved by ray offsets (nothing rebuilt)" if move else "")
     if where and masked_by == WORKER:
         return {"sql": sql, "plan": [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']} with "
-                                     f"query-time masks{order}"]}
+                                     f"query-time masks{moved}{order}"]}
+    if move:
+        return {"sql": sql, "plan": [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']}"
+                                     f"{moved}{order}"]}
     plan = [f"Pierce: overlap join of the stored cell {cell['a']} × {cell['b']}, whole{order}"]
     if where and masked_by == BACKEND:
         plan.append("backend: keep the recorded pairs inside the masks")

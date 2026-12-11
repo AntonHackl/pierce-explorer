@@ -132,9 +132,17 @@ class PierceRunner:
                      (self.executable.parent, self.executable.parent.parent, self.executable.parent.parent.parent)
                      if (directory / "mesh_overlap_edges.ptx").is_file()), None)
 
+    BUILD_COMMAND = ". .\\.worktree-env.ps1; .\\Pierce\\build_windows.ps1 -Environment $env:PIERCE_CONDA_ENV -Only query"
+
     def _start(self):
         if self.process is not None and self.process.poll() is None:
             return
+        if not self.executable.is_file():
+            raise DemoError(f"The Pierce worker is not built: {self.executable} is missing. Build it with "
+                            f"{self.BUILD_COMMAND}", 503)
+        if not self.ptx_path():
+            raise DemoError(f"mesh_overlap_edges.ptx is missing next to {self.executable}. Rebuild with "
+                            f"{self.BUILD_COMMAND}", 503)
         self._stop()
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.session_dir = Path(tempfile.mkdtemp(prefix="worker-", dir=self.runs_dir))
@@ -145,7 +153,8 @@ class PierceRunner:
                                        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="strict",
                                        bufsize=1)
         except OSError as error:
-            raise DemoError(f"Could not launch Pierce: {error}. Activate pierce_windows_build so DLLs are on PATH.") from error
+            raise DemoError(f"Could not launch {self.executable}: {error}. If a DLL is missing, load .worktree-env.ps1 "
+                            "first: it activates the Conda env that holds the worker's DLLs.") from error
         self.process, self.responses = process, responses
 
         def read_responses():
@@ -356,10 +365,15 @@ class PierceRunner:
         for key in ("predicate", "directions", "program"):
             if not isinstance(raw.get(key), str):
                 raise ValueError(f"Invalid worker measurement: {key}")
+        offset = raw.get("offset")  # the move the query applied; [0, 0, 0] without one
+        if offset is not None and (not isinstance(offset, list) or len(offset) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in offset)):
+            raise ValueError("Invalid worker measurement: offset")
         return {"predicate": raw["predicate"], "directions": raw["directions"], "program": raw["program"],
                 "selectedObjects": pair_of("selectedObjects", int), "sourceSelection": pair_of("sourceSelection", str),
                 "activeEdges": pair_of("activeEdges", int),
-                "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True)}
+                "rawHitsByDirection": pair_of("rawHitsByDirection", int, nullable=True),
+                "offset": None if offset is None else [float(v) for v in offset]}
 
     def run_ifc_matrix(self, jobs):
         """Load (if needed) and query each `(key, (pathA, pathB), (countA, countB), expectedPairs)` job under one lock.
@@ -407,16 +421,7 @@ class PierceRunner:
         try:
             self.health()
             self._start()
-            idle = None if self.last_gpu_end is None else time.perf_counter() - self.last_gpu_end
-            resident = idle is not None and all(job[0] in self.resident for job in jobs)
-            if resident and warm_hold_s is not None and idle < warm_hold_s:
-                warmup = {"kind": "none", "passes": 0, "ms": 0.0, "settled": None,
-                          "datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
-            elif resident and short_warmup_s is not None and idle < short_warmup_s:
-                warmup = {"kind": "short", **self._warm_ifc(jobs, min_s=0.0)}
-            else:
-                warmup = {"kind": "full", **self._warm_ifc(warmup_jobs or jobs)}
-            warmup["idleMs"] = None if idle is None else idle * 1000
+            warmup = self._warm_up(jobs, warmup_jobs, warm_hold_s, short_warmup_s)
             passes = [[self._run_ifc_cell(*job) for job in jobs] for _ in range(runs)]
             self.last_gpu_end = time.perf_counter()
         finally:
@@ -432,6 +437,131 @@ class PierceRunner:
                 chosen = passes[order[len(order) // 2]][index]
             results.append({**chosen, "queryExecutionMs": median(times), "queryRunsMs": times})
         return results, warmup
+
+    def _warm_up(self, jobs, warmup_jobs, warm_hold_s, short_warmup_s):
+        """The warm-up `time_ifc_matrix` describes, run under the caller's lock."""
+        idle = None if self.last_gpu_end is None else time.perf_counter() - self.last_gpu_end
+        resident = idle is not None and all(job[0] in self.resident for job in jobs)
+        if resident and warm_hold_s is not None and idle < warm_hold_s:
+            warmup = {"kind": "none", "passes": 0, "ms": 0.0, "settled": None,
+                      "datasetReads": 0, "datasetUploads": 0, "indexBuilds": 0, "loadMs": 0.0}
+        elif resident and short_warmup_s is not None and idle < short_warmup_s:
+            warmup = {"kind": "short", **self._warm_ifc(jobs, min_s=0.0)}
+        else:
+            warmup = {"kind": "full", **self._warm_ifc(warmup_jobs or jobs)}
+        warmup["idleMs"] = None if idle is None else idle * 1000
+        return warmup
+
+    def sweep_ifc(self, job, offsets, runs=3, warmup_jobs=None, warm_hold_s=None, short_warmup_s=None):
+        """Count one IFC job's pairs at many offsets with the worker's `sweep` (protocol 4), `runs` times.
+
+        `job` is a runner job whose options hold its masks (no offset); `offsets` are [dx, dy, dz] moves of the
+        job's A side. The warm-up is time_ifc_matrix's, over the job queried without a move. Returns (sweeps,
+        warmup): one parsed sweep per run (`_sweep_result`), in run order.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            warmup = self._warm_up([job], warmup_jobs, warm_hold_s, short_warmup_s)
+            key, _, _, expected_pairs, *rest = job
+            options = rest[0] if rest else {}
+            sizing = {"expectedPairCount": expected_pairs} if expected_pairs else {}
+            sweeps = []
+            for _ in range(runs):
+                data = self._exchange("sweep", version=4, pairHandle=self.resident[key]["pairHandle"],
+                                      offsets=offsets, collectAllHits=True, **sizing, **options)
+                sweeps.append(self._sweep_result(data.get("sweep"), len(offsets)))
+            self.last_gpu_end = time.perf_counter()
+        finally:
+            self.lock.release()
+        return sweeps, warmup
+
+    @classmethod
+    def _sweep_result(cls, sweep, count):
+        """A worker sweep reply (RUNTIME.md, Sweep) validated, with times in ms; raises DemoError if malformed."""
+        try:
+            if not isinstance(sweep, dict) or not isinstance(sweep.get("points"), list) or len(sweep["points"]) != count:
+                raise ValueError("sweep points missing")
+            if type(sweep.get("estimateCached")) is not bool:
+                raise ValueError("estimateCached")
+            fields = cls._v4_result({**sweep, "program": "sweep", "rawHitsByDirection": None})
+            points = []
+            for point in sweep["points"]:
+                offset = point.get("offset") if isinstance(point, dict) else None
+                if (not isinstance(offset, list) or len(offset) != 3
+                        or not all(type(v) in (int, float) and math.isfinite(v) for v in offset)
+                        or not isinstance(point.get("program"), str)):
+                    raise ValueError("sweep point")
+                points.append({"offset": [float(v) for v in offset],
+                               "resultCount": cls._number(point, "resultCount", integer=True),
+                               "queryMs": cls._number(point, "queryUs") / 1000,
+                               "traceMs": cls._number(point, "traceUs") / 1000,
+                               "hashAttempts": cls._number(point, "hashAttempts", integer=True),
+                               "sizedPairCount": cls._number(point, "sizedPairCount", integer=True),
+                               "hashTableBytes": cls._number(point, "hashTableBytes", integer=True),
+                               "program": point["program"]})
+            return {"sweepMs": cls._number(sweep, "sweepUs") / 1000,
+                    "estimationMs": cls._number(sweep, "estimationUs") / 1000,
+                    "estimateCached": sweep["estimateCached"], "masksMs": cls._number(sweep, "masksUs") / 1000,
+                    "estimatedPairCount": cls._number(sweep, "estimatedPairCount", integer=True),
+                    "sizedPairCount": cls._number(sweep, "sizedPairCount", integer=True),
+                    "predicate": fields["predicate"], "directions": fields["directions"],
+                    "selectedObjects": fields["selectedObjects"], "activeEdges": fields["activeEdges"],
+                    "sourceSelection": fields["sourceSelection"], "points": points}
+        except ValueError as error:
+            raise DemoError(f"Worker returned an invalid sweep ({error}). Rebuild pierce_worker if needed.") from error
+
+    def pair_hits(self, job, object_a, object_b, offset=None, limit=None):
+        """Every edge ray of two objects and every hit between them: one diagnostic query (protocol 4,
+        `collectPairHits`), not a timed join. `job` names the pair (its options are not sent: masks must not go
+        with pair hits); `offset` moves the job's A side. Returns the validated `pairHits`, whether the join finds
+        the pair, and the query's lastResult. Coordinates are in the worker's frame: A moved by `offset`.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
+        try:
+            self.health()
+            self._start()
+            key, paths, counts, expected_pairs, *_ = job
+            if not (0 <= object_a < counts[0] and 0 <= object_b < counts[1]):
+                raise DemoError("Pair hits need object ids of the pair's datasets.", 422)
+            if key not in self.resident:
+                self._run_ifc_cell(key, paths, counts, expected_pairs, {})
+            collect = {"objectA": object_a, "objectB": object_b, **({"limit": limit} if limit else {})}
+            # Restricted to one object per side, the query finds at most this one pair.
+            data = self._exchange("query", version=4, pairHandle=self.resident[key]["pairHandle"], includePairs=True,
+                                  expectedPairCount=1, collectPairHits=collect,
+                                  **({"offset": offset} if offset else {}))
+            self.last_gpu_end = time.perf_counter()
+            pairs = data.get("resultPairs")
+            if pairs not in ([], [[object_a, object_b]]):
+                raise DemoError("Worker returned another pair than the one asked for.")
+            hits = self._pair_hits_result(data.get("pairHits"), object_a, object_b)
+            return {**hits, "found": bool(pairs), "result": self.resident[key]["lastResult"]}
+        finally:
+            self.lock.release()
+
+    @staticmethod
+    def _pair_hits_result(hits, object_a, object_b):
+        """A worker `pairHits` reply (RUNTIME.md, Pair hits) validated; raises DemoError if malformed."""
+        def rows(value, width, name):
+            if not isinstance(value, list) or any(
+                    not isinstance(row, list) or len(row) != width
+                    or not all(type(v) in (int, float) and math.isfinite(v) for v in row) for row in value):
+                raise DemoError(f"Worker returned invalid pair hits ({name}).")
+            return value
+
+        if (not isinstance(hits, dict) or hits.get("objectA") != object_a or hits.get("objectB") != object_b
+                or type(hits.get("hitCount")) is not int or type(hits.get("truncated")) is not bool
+                or type(hits.get("limit")) is not int):
+            raise DemoError("Worker returned invalid pair hits.")
+        found = rows(hits.get("hits"), 13, "hits")
+        if any(row[0] not in (0, 1) for row in found):
+            raise DemoError("Worker returned invalid pair hits (direction).")
+        return {"raysA": rows(hits.get("raysA"), 7, "raysA"), "raysB": rows(hits.get("raysB"), 7, "raysB"),
+                "hits": found, "hitCount": hits["hitCount"], "truncated": hits["truncated"], "limit": hits["limit"]}
 
     def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0):
         """Load a pair and query it back to back until the queries' own time fills `window_ms`.
