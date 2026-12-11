@@ -142,6 +142,8 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
     {tab ? <>
       <div className="demo-hud-column">{tab.hud}</div>
       <FloorRail floors={data.manifest.floors} floor={floor} onFloor={setFloor} />
+      {/* Ask shows the credit in its building panel; the other building tabs show the same building, so they carry it here. */}
+      {scenario !== 'ask' && <p className="demo-scene-credit">{data.building.attribution}</p>}
       {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : 'Explain'} onClose={() => setDrawer(null)}
         tabs={<div className="demo-segmented" role="group" aria-label="Drawer">
           <button type="button" aria-pressed={drawer === 'results'} onClick={() => setDrawer('results')}>{tab.resultsTitle || 'Results'}</button>

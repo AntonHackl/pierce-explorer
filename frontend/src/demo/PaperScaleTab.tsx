@@ -38,7 +38,10 @@ const baselineTag = (key: SystemKey): Provenance => key === 'pierce' ? pierceRec
 
 const racePoints: RacePoint[] = recorded.points.map(point => ({
   id: point.id, label: blockLabel(point.id), pierceLoop: point.pierceLoop,
-  systems: Object.fromEntries(systems.map(({ key }) => [key, point.systems[key]])),
+  // Every Pierce figure in the race comes from the session's back-to-back loop: its bar is the loop's median query.
+  // The five sized queries' median appears only in the table and the footnote.
+  systems: Object.fromEntries(systems.map(({ key }) => [key,
+    key === 'pierce' ? { ...point.systems.pierce, medianMs: point.pierceLoop.queryMedianMs } : point.systems[key]])),
 }))
 
 /** A system's own lines in its finish tile: its pairs against the agreed set, and its source. */
@@ -48,8 +51,8 @@ function tileDetail(key: string, race: RacePoint) {
   const pairs = key === 'face' || key === 'touch' ? point.pairSets[key] : system.pairs
   const difference = pairs === undefined ? null : pairs - point.pairs
   return <>
-    {key === 'pierce' && <span className="demo-finish-pairs" title="The ratios on the other tiles use this median">
-      Back to back: median {raceMs(point.pierceLoop.queryMedianMs)} over {count(point.pierceLoop.completedMs.length)} queries</span>}
+    {key === 'pierce' && <span className="demo-finish-pairs" title="The bar and the ratios on the other tiles use this median">
+      Median of {count(point.pierceLoop.completedMs.length)} queries back to back</span>}
     {pairs !== undefined && <span className="demo-finish-pairs">{key === 'tdbase'
       ? <>Reports {count(pairs)} pairs{difference ? <> ({difference > 0 ? count(difference) + ' more' : count(-difference) + ' fewer'} than the agreed {count(point.pairs)})</> : ', the agreed count'}</>
       : difference === 0 ? <>The same {count(point.pairs)} pairs</> : <>{count(pairs)} pairs</>}</span>}
@@ -171,8 +174,10 @@ export function PaperScaleTab({ data, live }: { data: DemoData; live: SourceChoi
     </section>
 
     <footer className="demo-footnote demo-page-foot">
-      {(['pierce', 'tdbase', 'face', 'touch', 'loop'] as const).map(key => <p key={key}>
-        <strong>{key === 'loop' ? 'Answers meanwhile' : systems.find(item => item.key === key)!.name}:</strong> {recorded.method[key]}</p>)}
+      <p><strong>Pierce in the race:</strong> the median query of its back-to-back loop. {recorded.method.loop}</p>
+      {(['tdbase', 'face', 'touch'] as const).map(key => <p key={key}>
+        <strong>{systems.find(item => item.key === key)!.name}:</strong> {recorded.method[key]}</p>)}
+      <p><strong>Pierce, 5 sized queries after 1 s warm-up</strong> (the table only): {recorded.method.pierce}</p>
       <p><strong>Ratios:</strong> each baseline’s median against the median query of Pierce’s back-to-back loop, measured
         in the same session. The live run below is never part of a ratio.</p>
       <p>Recorded {date} on {recorded.hardware.gpu} and {recorded.hardware.cpu} ({recorded.hardware.threads} threads). Data:
@@ -187,7 +192,7 @@ function LiveResult({ result }: { result: PaperScaleLive }) {
     <p className="demo-big"><strong>{count(result.answered)}</strong> answers back to back on the {blockLabel(result.block)}</p>
     <p className="demo-step-facts"><SourceTag source={{ kind: 'live' }} /></p>
     <dl className="demo-facts">
-      <dt>Query time filled</dt><dd>{raceMs(filled)} of a {raceMs(result.windowMs)} window, after {result.warmupS} s of warm-up ({count(result.warmupQueries)} queries)</dd>
+      <dt>Query time filled</dt><dd>{(filled / 1000).toFixed(2)} s of a {(result.windowMs / 1000).toLocaleString('en-US')} s window, after {result.warmupS} s of warm-up ({count(result.warmupQueries)} queries)</dd>
       {result.queryMedianMs !== null && <><dt>One query</dt><dd>median {raceMs(result.queryMedianMs)}
         {result.queryMinMs !== null && result.queryMaxMs !== null && <> (from {raceMs(result.queryMinMs)} to {raceMs(result.queryMaxMs)})</>}</dd></>}
       <dt>Pairs</dt><dd>{count(result.pairs)}{result.pairsEqualRecorded === true ? <>, the same as recorded{result.recordedAt ? ' on ' + dateOf(result.recordedAt) : ''}</>
@@ -203,12 +208,14 @@ function ValuesTable() {
   return <div className="demo-table-scroll">
     <table className="demo-cells">
       <thead><tr><th scope="col">Block</th><th scope="col">Triangles</th><th scope="col">Pairs</th>
-        {systems.map(item => <th key={item.key} scope="col">{item.name}</th>)}
+        {systems.map(item => <th key={item.key} scope="col">{item.key === 'pierce' ? 'Pierce, back to back' : item.name}</th>)}
+        <th scope="col">Pierce, 5 sized queries after 1 s warm-up</th>
         <th scope="col">TDBase pairs</th><th scope="col">Pierce answers in the slowest median</th></tr></thead>
       <tbody>{recorded.points.map((point: Point) => <tr key={point.id}>
         <th scope="row">{blockLabel(point.id)}</th><td>{count(point.triangles)}</td><td>{count(point.pairs)}</td>
-        {systems.map(item => { const value = point.systems[item.key].medianMs
+        {systems.map(item => { const value = item.key === 'pierce' ? point.pierceLoop.queryMedianMs : point.systems[item.key].medianMs
           return <td key={item.key}>{value !== undefined ? raceMs(value) : point.systems[item.key].status}</td> })}
+        <td>{point.systems.pierce.medianMs !== undefined ? raceMs(point.systems.pierce.medianMs) : '—'}</td>
         <td>{point.systems.tdbase.pairs !== undefined ? count(point.systems.tdbase.pairs) : '—'}</td>
         <td>{count(answersBy(point.pierceLoop, point.pierceLoop.windowMs) ?? 0)}</td>
       </tr>)}</tbody>
