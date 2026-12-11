@@ -607,7 +607,7 @@ class PierceRunner:
         return {"raysA": rows(hits.get("raysA"), 7, "raysA"), "raysB": rows(hits.get("raysB"), 7, "raysB"),
                 "hits": found, "hitCount": hits["hitCount"], "truncated": hits["truncated"], "limit": hits["limit"]}
 
-    def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0):
+    def repeat_query(self, key, paths, counts, window_ms, warmup_s=1.0, expected_pairs=None, collect_all_hits=None):
         """Load a pair and query it back to back until the queries' own time fills `window_ms`.
 
         Each query is one worker request doing the full native query (the result is copied to the host; only the
@@ -615,6 +615,10 @@ class PierceRunner:
         queries' measured queryExecutionMs, so the request to the worker and the reply add nothing. Before the
         window, `warmup_s` of the same loop lets the GPU clock ramp up. The pair is unloaded afterwards. Returns
         when each query finished on that clock, the native time of each query, and the result count.
+
+        `expected_pairs` sizes every query's hash table (an exact count gives one attempt) and `collect_all_hits`
+        picks the hit mode; left out, the queries are exactly the scale page's (worker defaults). The extra fields
+        (load time, attempts, sizing) are only read from the worker's replies.
         """
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
@@ -623,16 +627,19 @@ class PierceRunner:
             self._start()
             self.ifc_counts[key] = counts  # registers the pair with the runner, as for IFC cells
             self._exchange("load", key=key, mesh1=str(paths[0]), mesh2=str(paths[1]))
-            handle = self.resident[key]["pairHandle"]
+            handle, load_ms = self.resident[key]["pairHandle"], self.resident[key]["datasetLoadMs"]
+            query = {**({"expectedPairCount": expected_pairs} if expected_pairs else {}),
+                     **({"collectAllHits": collect_all_hits} if collect_all_hits is not None else {})}
             warm_until = time.perf_counter() + warmup_s
             warmup = 0
             while time.perf_counter() < warm_until:
-                self._exchange("query", pairHandle=handle)
+                self._exchange("query", pairHandle=handle, **query)
                 warmup += 1
-            completed, native = [], []
+            completed, native, attempts = [], [], []
             elapsed = 0.0
             while True:
-                self._exchange("query", pairHandle=handle)
+                self._exchange("query", pairHandle=handle, **query)
+                attempts.append(self.resident[key]["lastResult"]["hashAttempts"])
                 query_ms = self.resident[key]["lastResult"]["queryExecutionMs"]
                 if query_ms <= 0:
                     raise DemoError("Pierce reported a query time of zero; the loop cannot count answers.", 500)
@@ -641,13 +648,16 @@ class PierceRunner:
                     break
                 completed.append(elapsed)
                 native.append(query_ms)
-            result_count = self.resident[key]["lastResult"]["resultCount"]
+            last = self.resident[key]["lastResult"]
+            result_count = last["resultCount"]
             self._exchange("unload", pairHandle=handle)
             # Only once the worker no longer holds the pair; a still-resident pair must stay registered.
             self.ifc_counts.pop(key, None)
         finally:
             self.lock.release()
-        return {"completedMs": completed, "nativeMs": native, "resultCount": result_count, "warmupQueries": warmup}
+        return {"completedMs": completed, "nativeMs": native, "resultCount": result_count, "warmupQueries": warmup,
+                "loadMs": load_ms, "hashAttempts": max(attempts), "sizedPairCount": last["sizedPairCount"],
+                "estimatedPairCount": last["estimatedPairCount"]}
 
     def _warm_ifc(self, jobs, min_s=None):
         min_s = self.WARMUP_MIN_S if min_s is None else min_s

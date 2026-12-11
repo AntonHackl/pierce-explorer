@@ -29,9 +29,14 @@ from .demo_directions import flags_for, load_flags, recording as direction_recor
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
 from .ifc_api import WarmJob
-from .runner import DemoError
+from .runner import ROOT, DemoError
 
 IFC_ROOT = demo_dir() / "ifc"
+# The paper's nuclei x vessel blocks (plan F2: <block>/a.pre vessels, b.pre nuclei, blocks.json) and the recorded race
+# (plan F4), which the page imports. Only the 1^3 and 3^3 blocks run live; 5^3 is shown recorded only.
+PAPER_SCALE_ROOT = demo_dir() / "paper-scale"
+PAPER_SCALE_RECORDED = ROOT / "frontend" / "src" / "demo" / "paper-scale.json"
+PAPER_SCALE_WARMUP_S = 1.0
 LIVE_RUNS = 5
 # A sweep runs this many times and reports the run with the median time; its counts must agree across runs.
 SWEEP_RUNS = 3
@@ -107,6 +112,13 @@ class ElementRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
     discipline: Discipline
     id: int = Field(ge=0)
+
+
+class PaperScaleRequest(BaseModel):
+    """Pierce live on a paper-scale block: queries back to back until their own time fills `windowMs`."""
+    model_config = ConfigDict(extra="forbid")
+    block: Literal["1x1x1", "3x3x3"] = "3x3x3"
+    windowMs: float = Field(default=3000, ge=100, le=10000)
 
 
 class PairHitsRequest(BaseModel):
@@ -895,3 +907,56 @@ def rule(body: RuleRequest, request: Request):
             "backendMs": backend_ms, "warmup": warmup,
             # Replay: the fire joins were run and verified by Pierce when the fire datasets were prepared.
             "recordedAt": None if source == "live" else fire.get("preparedAt")}
+
+
+@router.post("/paper-scale/pierce")
+def paper_scale_pierce(body: PaperScaleRequest, request: Request):
+    """Pierce live on the 1^3 or 3^3 block, in the paper's mode (closest hit per edge ray), every query sized.
+
+    The block is loaded next to whatever the worker holds, warmed up for PAPER_SCALE_WARMUP_S with the same loop, then
+    queried back to back until the queries' own native time fills `windowMs`, and unloaded. The answer count is
+    counted, not derived. Sized from the recorded race's exact count when it exists (one hash attempt), otherwise
+    from the worker's grid estimate. Never compare this run with the recorded baselines: it is a different session.
+    """
+    import statistics
+
+    started = time.perf_counter()
+    if source_of("live") != "live":
+        raise DemoApiError(422, "This backend answers from recordings only; the recorded race is in paper-scale.json.",
+                           "not_recorded")
+    directory = PAPER_SCALE_ROOT / body.block
+    paths = (directory / "a.pre", directory / "b.pre")
+    blocks = PAPER_SCALE_ROOT / "blocks.json"
+    if not blocks.is_file() or not all(path.is_file() for path in paths):
+        raise DemoApiError(422, f"The {body.block} block is not prepared (python -m backend.prepare_paper_scale, then "
+                                "its .pre files).", "not_available")
+    block = read(blocks)["blocks"][body.block]
+    counts = (block["vessels"]["objects"], block["nuclei"]["objects"])
+    recorded = None
+    if PAPER_SCALE_RECORDED.is_file():
+        race = read(PAPER_SCALE_RECORDED)
+        point = next((p for p in race["points"] if p["id"] == body.block), None)
+        if point is not None and point.get("pairs"):
+            recorded = {"pairs": point["pairs"], "measuredAt": race["measuredAt"]}
+    runner = request.app.state.pierce_runner
+    try:
+        loop = runner.repeat_query(f"paper-{body.block}", paths, counts, body.windowMs, PAPER_SCALE_WARMUP_S,
+                                   expected_pairs=recorded["pairs"] if recorded else None, collect_all_hits=False)
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+    return {"block": body.block, "vessels": counts[0], "nuclei": counts[1], "windowMs": body.windowMs,
+            "warmupS": PAPER_SCALE_WARMUP_S, "warmupQueries": loop["warmupQueries"],
+            "completedMs": [round(value, 3) for value in loop["completedMs"]],
+            "answered": len(loop["completedMs"]),
+            "queryMedianMs": statistics.median(loop["nativeMs"]) if loop["nativeMs"] else None,
+            "queryMinMs": min(loop["nativeMs"], default=None), "queryMaxMs": max(loop["nativeMs"], default=None),
+            "pairs": loop["resultCount"], "hashAttempts": loop["hashAttempts"],
+            "sizing": {"source": "recorded" if recorded else "grid-estimate", "pairs": loop["sizedPairCount"]},
+            "gridEstimate": loop["estimatedPairCount"],
+            # The recorded race's exact pairs (Pierce = Face = TOUCH there); null before it is recorded.
+            "recordedPairs": recorded["pairs"] if recorded else None,
+            "pairsEqualRecorded": loop["resultCount"] == recorded["pairs"] if recorded else None,
+            "recordedAt": recorded["measuredAt"] if recorded else None,
+            "loadMs": loop["loadMs"], "source": "live", "backendMs": (time.perf_counter() - started) * 1000}
