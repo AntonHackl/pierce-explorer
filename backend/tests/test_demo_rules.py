@@ -68,6 +68,19 @@ class RuleTests(unittest.TestCase):
         self.assertEqual([(r["opening"], r["used"]) for r in result["rows"]], [(0, True), (1, False)])
         self.assertEqual(result["rows"][0]["services"], [{"discipline": "plumbing", "id": 2}])
 
+    def test_r3_comparison_with_the_cpu_check(self):
+        openings = [{**o, "globalId": gid} for o, gid in zip(FIRE["datasets"]["openings"]["elements"], ("0aaa", "1bbb"))]
+        rows = rules.r3(FIRE, joins())["rows"]
+        # The CPU check saw plumbing enter opening 1 (unused for Pierce), and nothing enter opening 0.
+        check = {"rows": [{"service": "plumbing", "opening": "1bbb"}, {"service": "plumbing", "opening": None}],
+                 "clean": [{"service": "ventilation", "opening": "0aaa"}]}
+        result = rules.verifier_r3(check, openings, rows, services=("plumbing",))
+        self.assertEqual((result["kind"], result["matched"], result["of"]), ("openings", 0, 2))
+        self.assertEqual((result["onlyPierce"], result["onlyVerifier"]), ([0], [1]))
+        # Opening 0's clean passage counts once ventilation is asked for too.
+        both = rules.verifier_r3(check, openings, rows, services=("plumbing", "ventilation"))
+        self.assertEqual((both["matched"], both["onlyPierce"], both["onlyVerifier"]), (1, [], [1]))
+
     def test_comparison_with_the_cpu_check(self):
         check = {"rows": [
             {"kind": "passes through", "service": "plumbing", "serviceId": 1, "host": "structure", "hostId": 0,

@@ -143,16 +143,27 @@ export type ElementInfo = ElementRef & { name: string; class: string; storey: nu
 export type PassageRow = { service: ElementInfo; host: ElementInfo; rating: number; group: string }
 /** R3 row: an opening in a rated host and the services that cross its surface. */
 export type OpeningRow = { opening: number; host: ElementRef; hostRating: number; hostClass: string; services: ElementRef[]; used: boolean }
+/** R1: agreement of the rows with the CPU check's passages without an opening. */
 export type Verifier = {
-  source: 'fire-check.json'; matched: number
+  source: 'fire-check.json'; kind: 'passages'; matched: number
   /** [service discipline, service id, host discipline, host id] */
   onlyPierce: [Discipline, number, Discipline, number][]
   onlyVerifier: [Discipline, number, Discipline, number][]
 }
+/** R3: agreement of each listed opening's used/unused status with the CPU check. */
+export type OpeningVerifier = {
+  source: 'fire-check.json'; kind: 'openings'
+  /** Openings whose status agrees, of all listed. */
+  matched: number; of: number
+  /** Opening ids used according to Pierce only, and according to the CPU check only. */
+  onlyPierce: number[]; onlyVerifier: number[]
+  /** Why the two can differ; show it next to the differences. */
+  note: string
+}
 export type RuleResponse<Row = PassageRow | OpeningRow> = {
   bundleId: string; rows: Row[]; steps: RuleStep[]; query: { sql: string; plan: string[] }
-  /** R1 only: agreement with the independent CPU check. */
-  verifier: Verifier | null
+  /** Agreement with the independent CPU check: Verifier for R1, OpeningVerifier for R3; null without fire-check.json. */
+  verifier: (Row extends OpeningRow ? OpeningVerifier : Row extends PassageRow ? Verifier : Verifier | OpeningVerifier) | null
   source: Source; livePairsEqualRecorded: boolean; backendMs: number
   warmup: { passes: number; ms: number; settled: boolean } | null
 }

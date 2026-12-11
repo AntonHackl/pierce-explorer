@@ -193,7 +193,7 @@ export function useAsk(data: DemoData, active: boolean, floor: number | null, se
     }
   }, [shownRule, filtered, selected, selectedKey, focusAt, fire])
 
-  const verifierNode = response && shownRule ? <VerifierLine verifier={response.verifier} rows={response.rows.length}
+  const verifierNode = response && shownRule ? <VerifierLine verifier={response.verifier?.kind === 'passages' ? response.verifier : null} rows={response.rows.length}
     rule={shownRule} manifest={manifest} /> : null
   const explanation: Explanation | null = response && shownRule ? {
     title: ruleCopy[shownRule].title, source: response.source, provenance, steps: response.steps,

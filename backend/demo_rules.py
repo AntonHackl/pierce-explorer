@@ -156,5 +156,27 @@ def verifier_r1(check, *, min_rating=20, services=SERVICES, groups=None, floors=
 
 def compare(rows, expected):
     found = {(r["service"]["discipline"], r["service"]["id"], r["host"]["discipline"], r["host"]["id"]) for r in rows}
-    return {"matched": len(found & expected), "onlyPierce": sorted(found - expected),
+    return {"kind": "passages", "matched": len(found & expected), "onlyPierce": sorted(found - expected),
             "onlyVerifier": sorted(expected - found)}
+
+
+# Why the two can differ: the CPU check counts an opening as used when one of a service's triangle edges enters
+# the opening's volume (or the service passes through it cleanly); Pierce's overlap counts any crossing of the two
+# surfaces. On the demo bundle all differences are contacts: a service's surface meets the opening's surface and
+# none of its edges enters the opening (junction boxes seated in wall recesses, ducts touching an opening's side).
+OPENINGS_NOTE = ("Used by Pierce only: a service's surface meets the opening's surface, but none of its edges enters "
+                 "the opening, which the CPU check requires.")
+
+
+def verifier_r3(check, openings, rows, *, services=SERVICES):
+    """R3's used/unused status of each listed opening against the CPU check (fire-check.json).
+
+    The CPU check records the opening a passage uses (`rows[].opening`) and the clean passages through openings
+    (`clean`), by the opening's GlobalId.
+    """
+    entered = ({r["opening"] for r in check["rows"] if r.get("opening") and r["service"] in services}
+               | {r["opening"] for r in check.get("clean", []) if r["service"] in services})
+    pierce = {r["opening"] for r in rows if r["used"]}
+    cpu = {r["opening"] for r in rows if openings[r["opening"]].get("globalId") in entered}
+    return {"kind": "openings", "matched": len(rows) - len(pierce ^ cpu), "of": len(rows),
+            "onlyPierce": sorted(pierce - cpu), "onlyVerifier": sorted(cpu - pierce), "note": OPENINGS_NOTE}
