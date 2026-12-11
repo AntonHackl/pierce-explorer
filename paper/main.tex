@@ -49,8 +49,8 @@ This demonstration turns \pierce{} from a batch join into an engine that answers
 
 \begin{figure*}[t]
 \centering
-\fbox{\parbox[c][52mm][c]{0.97\textwidth}{\centering\small \todo{Teaser screenshot (Ask tab, R1 at $\geq$60\,min): rated hosts tinted by rating, passages in red, opening outlines, the results drawer and the Explain drawer with the plan's steps tagged ``Pierce'' / ``backend set operation'', per-join native times and the verifier line. Second panel: What-if sweep chart.}}}
-\caption{\todo{Caption once the screenshots exist.}}
+\includegraphics[width=\textwidth]{figures/ask-r1.png}
+\caption{Ask the building, rule R1 at $\geq$60\,min from the recording: 291 services pass through a rated wall or slab (they cross both of its outer skins) where no opening of that element is modelled. One pipe is selected. Left: the result, the plan's four steps tagged ``Pierce'' or ``backend set operation'', and the independent CPU check (290 of 291; the extra is an LED light at the edge of a 12.5\,mm board). Right: the Explain drawer with the plan and its query.}
 \label{fig:teaser}
 \end{figure*}
 
@@ -99,7 +99,14 @@ Each result lists the rows by floor and host; selecting one flies to it. The car
 
 \subsection{What if}\label{sec:whatif}
 
-A slider moves one discipline along an axis and the matching pairs update. A sweep answers 41 offsets over $\pm$1\,m in 131--223\,ms (three presets, recorded). At five recorded offsets per preset, one recorded session compares the cost of a move: \pierce{}'s offset query took 4.6--8.4\,ms, TOUCH~\cite{touch} rebuilt its tree (1.5--11\,ms) and its per-element triangle trees (187--632\,ms) before a 30--364\,ms join, and Face, \pierce{}'s CGAL-based baseline~\cite{pierce}, rebuilt its triangle BVH (5.1--11.3\,s) before a 65--370\,ms query. All four methods (also \pierce{} on translated files) returned identical pair sets at all 15 offsets.
+\begin{figure}[t]
+\centering
+\includegraphics[height=0.42\textheight]{figures/what-if-panel.png}
+\caption{What if, ventilation moved 0.39\,m along $z$ against structure (recorded): the sweep over 41 offsets with the rings where TOUCH and Face were timed, and the cost of this move in one recorded session. All three return the same 2,006 pairs.}
+\label{fig:whatif}
+\end{figure}
+
+A slider moves one discipline along an axis and the matching pairs update (Figure~\ref{fig:whatif}). A sweep answers 41 offsets over $\pm$1\,m in 131--223\,ms (three presets, recorded). At five recorded offsets per preset, one recorded session compares the cost of a move: \pierce{}'s offset query took 4.6--8.4\,ms, TOUCH~\cite{touch} rebuilt its tree (1.5--11\,ms) and its per-element triangle trees (187--632\,ms) before a 30--364\,ms join, and Face, \pierce{}'s CGAL-based baseline~\cite{pierce}, rebuilt its triangle BVH (5.1--11.3\,s) before a 65--370\,ms query. All four methods (also \pierce{} on translated files) returned identical pair sets at all 15 offsets.
 
 \subsection{Inside Pierce}\label{sec:inside}
 
