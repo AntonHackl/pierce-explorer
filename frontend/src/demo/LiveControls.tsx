@@ -72,16 +72,20 @@ export function useSourceChoice(data: DemoData): SourceChoice {
 }
 
 /** "Pierce runs: recorded pairs | live on the GPU", with the warm-up notice under it. */
-export function SourceToggle({ choice, liveTitle }: { choice: SourceChoice; liveTitle: string }) {
+export function SourceToggle({ choice, liveTitle, compact = false }: {
+  choice: SourceChoice; liveTitle: string
+  /** Two short buttons, "Recorded" and "Live", without the label; the full wording moves into their titles. */
+  compact?: boolean
+}) {
   const { liveWanted, replayOnly, ready, gate, setSource } = choice
   return <>
-    <div className="demo-param">
-      <span className="demo-param-label">Pierce runs</span>
+    <div className="demo-param" data-compact={compact || undefined}>
+      {!compact && <span className="demo-param-label">Pierce runs</span>}
       <div className="demo-segmented" role="group" aria-label="Pierce runs">
         <button type="button" aria-pressed={!liveWanted} onClick={() => setSource('replay')}
-          title="Serves the recorded, verified pairs. No GPU.">Recorded pairs</button>
+          title={(compact ? 'Pierce runs: recorded pairs. ' : '') + 'Serves the recorded, verified pairs. No GPU.'}>{compact ? 'Recorded' : 'Recorded pairs'}</button>
         <button type="button" aria-pressed={liveWanted} onClick={() => setSource('live')} disabled={replayOnly}
-          title={replayOnly ? 'This backend answers from recordings only.' : liveTitle + ' Loads the joins onto the GPU first.'}>Live on the GPU</button>
+          title={replayOnly ? 'This backend answers from recordings only.' : (compact ? 'Pierce runs: live on the GPU. ' : '') + liveTitle + ' Loads the joins onto the GPU first.'}>{compact ? 'Live' : 'Live on the GPU'}</button>
       </div>
     </div>
     {liveWanted && !ready && <LiveNotice gate={gate} onReplay={() => setSource('replay')} />}

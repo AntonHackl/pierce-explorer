@@ -69,23 +69,31 @@ export function Answer({ value, words, source, sub, info, pending, children }: {
 }
 
 /** One step of a plan: a Pierce join (GPU) or a backend set operation on the pairs Pierce returned. */
-export type PlanItem = { key: string; kind: 'pierce' | 'backend' | 'outside-pierce'; label: string; value?: ReactNode }
+export type PlanItem = {
+  key: string; kind: 'pierce' | 'backend' | 'outside-pierce'; label: string; value?: ReactNode
+  /** Hover text, e.g. the step's full label. */
+  title?: string
+  /** False when the response doesn't carry what this step produced: then it can't light anything up. */
+  pickable?: boolean
+}
 
 /** The plan as one compact strip of numbered steps, shown once per tab. A step can be picked to light up what it
  *  produced in the scene. */
-export function PlanStrip({ items, active, onPick, label = 'Plan' }: {
+export function PlanStrip({ items, active, onPick, label = 'Plan', numbered = true }: {
   items: PlanItem[]; active?: string | null; onPick?: (key: string | null) => void; label?: string
+  /** False drops the step numbers; the arrows between steps already show the order. */
+  numbered?: boolean
 }) {
   return <ol className="demo-plan" aria-label={label}>
     {items.map((item, index) => {
       const body = <>
-        <span className="demo-plan-number">{index + 1}</span>
+        {numbered && <span className="demo-plan-number">{index + 1}</span>}
         <span className="demo-plan-kind" data-kind={item.kind}>{item.kind === 'pierce' ? 'GPU' : item.kind === 'backend' ? 'set op' : 'CPU'}</span>
         <span className="demo-plan-label">{item.label}</span>
         {item.value != null && <strong className="demo-plan-value">{item.value}</strong>}
       </>
-      return <li key={item.key} data-active={active === item.key || undefined}>
-        {onPick ? <button type="button" aria-pressed={active === item.key} onClick={() => onPick(active === item.key ? null : item.key)}>{body}</button>
+      return <li key={item.key} data-active={active === item.key || undefined} title={item.title}>
+        {onPick && item.pickable !== false ? <button type="button" aria-pressed={active === item.key} onClick={() => onPick(active === item.key ? null : item.key)}>{body}</button>
           : <span className="demo-plan-step">{body}</span>}
       </li>
     })}

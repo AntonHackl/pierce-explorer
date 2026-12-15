@@ -328,3 +328,46 @@ export function installPointer(canvas: HTMLCanvasElement, controls: OrbitControl
     canvas.ownerDocument.removeEventListener('pointerup', finish)
   }
 }
+
+/** Some elements of a loaded chunk drawn over the building (the fire meshes: skins and openings), by element id.
+ *  The chunk loads from `url` once and is cached by the scene. */
+export type Surface = { key: string; url: string; chunk: SceneChunk; ids: number[]; color: string; opacity?: number; edges?: boolean }
+
+/** The surface's elements as their own small mesh (vertices compacted), translucent, with optional feature edges. */
+export function surfaceObjects(item: LoadedChunk, surface: Surface): THREE.Object3D[] {
+  const wanted = new Set(surface.ids)
+  const source = item.mesh.geometry
+  const positions = source.getAttribute('position') as THREE.BufferAttribute
+  const index = source.getIndex()!
+  const remap = new Map<number, number>()
+  const vertices: number[] = []
+  const triangles: number[] = []
+  for (const range of item.descriptor.ranges) {
+    if (!wanted.has(range.id)) continue
+    for (let i = range.first * 3; i < (range.first + range.count) * 3; i++) {
+      const vertex = index.getX(i)
+      let next = remap.get(vertex)
+      if (next === undefined) {
+        next = remap.size
+        remap.set(vertex, next)
+        vertices.push(positions.getX(vertex), positions.getY(vertex), positions.getZ(vertex))
+      }
+      triangles.push(next)
+    }
+  }
+  if (!triangles.length) return []
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+  geometry.setIndex(triangles)
+  geometry.computeVertexNormals()
+  const color = new THREE.Color(surface.color).getHex()
+  const material = surfaceMaterial(color)
+  setMaterialOpacity(material, surface.opacity ?? 0.5)
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.renderOrder = 1
+  if (!surface.edges) return [mesh]
+  const lines = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 25),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }))
+  lines.renderOrder = 1
+  return [mesh, lines]
+}
