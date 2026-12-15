@@ -26,6 +26,8 @@ export type TabOutput = {
   onPick: (key: string) => void
   onBackground: () => void
   step: (delta: number) => void
+  /** The tab flies the camera itself when it opens (its scene's focus); the shell then does not fit the building. */
+  ownsEntryCamera?: boolean
 }
 
 export const emptyScene: Omit<SceneView, 'floor' | 'layers'> = {

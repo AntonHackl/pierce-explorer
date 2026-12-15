@@ -523,6 +523,68 @@ class DemoApiTests(unittest.TestCase):
                                                                 "axis": "z", "source": "live", **request})
                 self.assertEqual(response.status_code, 422, request)
 
+    def test_one_element_moves_with_an_untimed_query_and_its_own_sweep(self):
+        from backend import demo_api
+
+        demo_api._observed.clear()
+        with tempfile.TemporaryDirectory() as root:
+            write_bundle(root)
+            client = self.client(root)
+            one = {"discipline": "ventilation", "ids": [6]}
+            # Replay at 0 m: the recorded pairs of that element, kept by the backend.
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"}, "b": one}).json()
+            self.assertEqual((body["pairs"], body["metrics"]["masksAppliedBy"]),
+                             ([[0, 6, 3]], "backend filter of the recorded pairs"))
+            self.assertIn("b.id IN (6)", body["query"]["sql"])
+            for ids in ([], [9], [-1]):
+                response = client.post("/api/demo/query", json={"a": {"discipline": "structure"},
+                                                                "b": {"discipline": "ventilation", "ids": ids}})
+                self.assertEqual(response.status_code, 422, ids)
+            # Replay has no sweep for one element.
+            sweep = {"a": {"discipline": "structure"}, "b": one, "moved": "b", "axis": "z", "from": -1, "to": 1,
+                     "steps": 41}
+            self.assertEqual(client.post("/api/demo/sweep", json=sweep).json()["code"], "not_recorded")
+
+            # Live: the untimed fast path runs one pass, no warm-up, no timed passes, no direction runs.
+            def run_matrix(jobs):
+                pairs = masked([[0, 1], [0, 6]], jobs[0][4])
+                return [{"pairs": pairs, "queryExecutionMs": 40.0, "resultCount": len(pairs), "sizedPairCount": 2,
+                         "phaseTimingsMs": {"trace": 30.0}}]
+
+            def sweep_ifc(job, offsets, runs, **options):
+                points = [{"offset": o, "resultCount": 1, "queryMs": 1.0, "traceMs": 0.8, "hashAttempts": 1}
+                          for o in offsets]
+                return [{"sweepMs": 5.0, "estimationMs": 0.5, "estimateCached": False, "masksMs": 0.1,
+                         "estimatedPairCount": 1, "sizedPairCount": job[3], "selectedObjects": [1, 1],
+                         "activeEdges": [5, 12], "sourceSelection": ["all", "list"], "points": points}] * runs, {}
+
+            runner = Mock(run_ifc_matrix=Mock(side_effect=run_matrix), sweep_ifc=Mock(side_effect=sweep_ifc),
+                          time_ifc_matrix=Mock(), ifc_directions=Mock(), memory=None, last_directions={})
+            client = self.client(root, runner)
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"}, "b": one, "timed": False,
+                                                        "offset": {"side": "b", "vector": [0, 0, 0.1]},
+                                                        "source": "live"}).json()
+            job = runner.run_ifc_matrix.call_args.args[0][0]
+            self.assertEqual(job[4], {"maskB": demo_api.demo_query.mask_text(np.arange(9) == 6),
+                                      "offset": [-0.0, -0.0, -0.1]})
+            runner.time_ifc_matrix.assert_not_called()
+            runner.ifc_directions.assert_not_called()
+            self.assertEqual(body["pairs"], [[0, 6, 0]])
+            self.assertEqual(body["counts"]["fromAOnly"], None)
+            metrics = body["metrics"]
+            self.assertEqual((metrics["timed"], metrics["queryMs"], metrics["runsMs"], metrics["phasesMs"],
+                              metrics["warmup"]), (False, None, None, None, None))
+            self.assertNotIn("directionRuns", metrics)
+            # Unmoved and untimed, the pairs still match the recording.
+            body = client.post("/api/demo/query", json={"a": {"discipline": "structure"}, "b": one, "timed": False,
+                                                        "source": "live"}).json()
+            self.assertTrue(body["livePairsEqualRecorded"])
+            # The element's sweep: the mask travels with the job.
+            body = client.post("/api/demo/sweep", json={**sweep, "steps": 5, "source": "live"}).json()
+            self.assertEqual(runner.sweep_ifc.call_args.args[0][4], {"maskB": job[4]["maskB"]})
+            self.assertEqual((body["counts"], body["masksAppliedBy"]), ([1] * 5, "worker (query-time masks)"))
+            self.assertIn("b.id IN (6)", body["query"]["sql"])
+
     def test_pair_hits_in_request_order_and_scene_frame(self):
         with tempfile.TemporaryDirectory() as root:
             write_bundle(root)

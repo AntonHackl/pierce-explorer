@@ -82,12 +82,15 @@ export type DemoMetrics = {
   source: Source
   /** Server time of the whole request, including the set operations. */
   backendMs?: number
-  /** Native query time: median of the timed passes. Phases and the other fields come from that median pass. */
-  queryMs?: number
-  runsMs?: number[]
+  /** Native query time: median of the timed passes. Phases and the other fields come from that median pass.
+   *  null on an untimed query (`timed: false`). */
+  queryMs?: number | null
+  runsMs?: number[] | null
+  /** false: the untimed fast path (QueryRequest.timed false); absent on timed queries. */
+  timed?: boolean
   /** `masks` (0 without masks): counting the selection, uploading the masks, building a source edge list.
    *  `containment` (0 for overlap): the point-in-solid test of containment and intersection, inside the query. */
-  phasesMs?: { estimation: number; trace: number; compaction: number; download: number; masks?: number; containment?: number }
+  phasesMs?: { estimation: number; trace: number; compaction: number; download: number; masks?: number; containment?: number } | null
   /** The trace's two launches: A's edges against B, B's edges against A. */
   traceDirectionsMs?: [number, number] | null
   rawHits?: number
@@ -163,7 +166,9 @@ export type ContainmentMetrics = {
 // --- free queries --------------------------------------------------------------------------------------------
 
 /** `floors` are indices into the manifest's floors (an element's IFC storey, plan B3). */
-export type Side = { discipline: Discipline; classes?: string[]; floors?: number[] }
+/** `ids`: element indices of this discipline (e.g. the one element a What-if moves); with classes or floors the
+ *  selection is their intersection. Non-empty, each below the discipline's element count (else 422). */
+export type Side = { discipline: Discipline; classes?: string[]; floors?: number[]; ids?: number[] }
 export type Predicate = 'overlap' | 'containment' | 'intersection'
 /** Moves one side of the request by a vector in metres (bundle frame, z up), each component within ±5 m. Pierce
  *  moves the rays instead of the data: nothing is rebuilt. */
@@ -176,8 +181,10 @@ export type Move = { side: 'a' | 'b'; vector: Point }
  *  Containment and intersection replay from <bundle>/containment (python -m backend.demo_containment), otherwise
  *  422 not_recorded; live they need a Pierce build with runtime_containment.ptx (else 422 not_available).
  *  A query with `offset` runs live only (replay: 422 not_recorded); its pairs have no recording to compare with
- *  (livePairsEqualRecorded null). */
-export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; containment?: 'bInA' | 'aInB'; offset?: Move; source?: Source }
+ *  (livePairsEqualRecorded null).
+ *  `timed: false` (live): one untimed pass for the pairs alone, no warm-up, timed passes or direction runs; the
+ *  metrics then carry `timed: false` and no query time, and the direction counts are null. */
+export type QueryRequest = { bundleId?: string; a: Side; b: Side; predicate?: Predicate; containment?: 'bInA' | 'aInB'; offset?: Move; source?: Source; timed?: boolean }
 
 /** Bits of a pair's flags. fromA/fromB: whose edges found an overlap pair (from two extra, untimed single-direction
  *  overlap runs; not on containment queries). aInsideB/bInsideA: an inside pair of containment or intersection

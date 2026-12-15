@@ -47,18 +47,29 @@ def stored_cell(manifest, a, b):
 def side_mask(manifest, side, floor_index=None):
     """Boolean mask over the side's elements, or None for all of them.
 
-    `floor_index` is the bundle's floors.json (plan B3): a floor index per element, by discipline.
+    `floor_index` is the bundle's floors.json (plan B3): a floor index per element, by discipline. `ids` (element
+    indices of the side's discipline) select those elements, e.g. one element to move; with classes or floors the
+    mask is their intersection.
     """
     import numpy as np
 
     elements = manifest["elements"][side["discipline"]]
     mask = None
+    if side.get("ids") is not None:
+        ids = side["ids"]
+        if not ids:
+            raise QueryError("Pick at least one element.")
+        if any(not 0 <= element < len(elements) for element in ids):
+            raise QueryError(f"{side['discipline']} elements are numbered 0 to {len(elements) - 1}.")
+        mask = np.zeros(len(elements), dtype=bool)
+        mask[np.asarray(ids, dtype=np.int64)] = True
     if side.get("classes"):
         known = {element["class"] for element in elements}
         unknown = sorted(set(side["classes"]) - known)
         if unknown:
             raise QueryError(f"{side['discipline']} has no elements of class {', '.join(unknown)}.")
-        mask = np.array([element["class"] in side["classes"] for element in elements], dtype=bool)
+        by_class = np.array([element["class"] in side["classes"] for element in elements], dtype=bool)
+        mask = by_class if mask is None else mask & by_class
     if side.get("floors"):
         if floor_index is None:
             raise QueryError("Floor filters need the bundle's floor index. Run python -m backend.prepare_ifc_floors.",
@@ -232,6 +243,8 @@ def inside_rows(rows, mask_a, mask_b):
 
 def _filters(alias, side):
     clauses = []
+    if side.get("ids"):
+        clauses.append(f"{alias}.id IN ({', '.join(str(i) for i in side['ids'])})")
     if side.get("classes"):
         clauses.append(f"{alias}.class IN ({', '.join(repr(c) for c in side['classes'])})")
     if side.get("floors"):
