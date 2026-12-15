@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ExplorerHeader, scenarios } from '../ExplorerHeader'
 import type { Scenario } from '../ExplorerHeader'
@@ -18,6 +18,8 @@ import { RequestQueue, useQueueState } from './requestQueue'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import type { BuildingSummary, DemoManifest, FireManifest } from './api'
 import { demoApi } from './api'
+import { buildingSentence } from './copy'
+import { InfoTip } from './kit'
 import './demo.css'
 
 const scenarioIds = scenarios.map(([id]) => id) as Scenario[]
@@ -131,9 +133,17 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
     return () => window.removeEventListener('keydown', keydown)
   }, [tab, drawer])
 
+  // Each tab starts from the whole building, not from where another tab flew the camera; a tab that wants a
+  // close-up sets its own focus.
+  const previousScenario = useRef(scenario)
+  useEffect(() => {
+    if (previousScenario.current !== scenario && buildingTabs.includes(scenario)) setReset(value => value + 1)
+    previousScenario.current = scenario
+  }, [scenario])
+
   const scene = tab?.scene ?? ask.scene
   const status = queueState.waitingForGpu ? 'Waiting for the GPU: another run holds it.'
-    : queueState.running ? 'Running: ' + queueState.running + (queueState.queued ? ' (one more queued)' : '') : ''
+    : queueState.running ? 'Pierce is answering…' : ''
   return <div className="demo-stage" data-scenario={scenario}>
     <div className="demo-scene-slot" hidden={!onBuilding}>
       <DemoScene bundleId={data.manifest.id} chunks={data.manifest.chunks} floors={data.manifest.floors} dataSteps={dataSteps}
@@ -141,9 +151,10 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
     </div>
     {tab ? <>
       <div className="demo-hud-column">{tab.hud}</div>
+      {tab.answer && <div className="demo-answer-slot">{tab.answer}</div>}
       <FloorRail floors={data.manifest.floors} floor={floor} onFloor={setFloor} />
-      {/* Ask shows the credit in its building panel; the other building tabs show the same building, so they carry it here. */}
-      {scenario !== 'ask' && <p className="demo-scene-credit">{data.building.attribution}</p>}
+      <p className="demo-scene-credit">Sixty5, Eindhoven <InfoTip label="The building" side="below">
+        <p>{buildingSentence}</p><p>{data.building.attribution}</p></InfoTip></p>
       {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : 'Explain'} onClose={() => setDrawer(null)}
         tabs={<div className="demo-segmented" role="group" aria-label="Drawer">
           <button type="button" aria-pressed={drawer === 'results'} onClick={() => setDrawer('results')}>{tab.resultsTitle || 'Results'}</button>

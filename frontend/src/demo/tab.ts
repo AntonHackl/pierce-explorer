@@ -18,6 +18,8 @@ export type DrawerKind = 'results' | 'explain'
 export type TabOutput = {
   scene: Omit<SceneView, 'floor'>
   hud: ReactNode
+  /** The answer, drawn over the 3D view right of the HUD column (kit.tsx: Answer). */
+  answer?: ReactNode
   results: ReactNode
   resultsTitle: string
   explanation: Explanation | null

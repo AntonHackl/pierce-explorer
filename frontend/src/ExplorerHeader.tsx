@@ -1,8 +1,8 @@
 export const scenarios = [
-  ['ask', 'Ask the building'],
-  ['what-if', 'What if'],
+  ['ask', 'Fire check'],
+  ['what-if', 'Move & recheck'],
   ['inside', 'Inside Pierce'],
-  ['paper-scale', 'At paper scale'],
+  ['paper-scale', 'At scale'],
 ] as const
 export type Scenario = typeof scenarios[number][0]
 

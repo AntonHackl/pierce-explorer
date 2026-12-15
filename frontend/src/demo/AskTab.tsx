@@ -3,7 +3,7 @@ import type { Discipline, Element, Floor, Point } from '../ifcModel'
 import { floorIndex, floorLabel, kindOf, labels, layerColors, overlapCenter } from '../ifcModel'
 import { describeError } from './client'
 import type { CardId } from './copy'
-import { buildingSentence, ruleCopy, ruleQuestion, ratingTooltip } from './copy'
+import { ruleCopy, ruleQuestion, ratingTooltip } from './copy'
 import type { Highlight, Marker, Outline } from './DemoScene'
 import type { Explanation } from './Explain'
 import { QueryText, StepList, pierceMs } from './Explain'
@@ -272,11 +272,6 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
   })
 
   const hud = <>
-    <section className="demo-panel demo-building" aria-label="The building">
-      <p className="demo-eyebrow">The building</p>
-      <p>{buildingSentence}</p>
-      <p className="demo-credit">{data.building.attribution}</p>
-    </section>
     <section className="demo-panel demo-rule" aria-label="Rule cards">
       <div className="demo-segmented demo-rule-picker" role="group" aria-label="Rule card">
         {(['through-rated-no-opening', 'embedded-in-rated', 'openings-use'] as CardId[]).map(id => <button key={id} type="button"
