@@ -25,6 +25,9 @@ export type Explanation = {
   verifier?: ReactNode
   livePairsEqualRecorded?: boolean
   warmup?: Warmup | null
+  /** The tab shows the plan on screen (kit.tsx: PlanStrip): Explain then lists only each step's full label and
+   *  notes (masks, skipped hosts), not the step list again. */
+  planShown?: boolean
 }
 
 const count = (value: number) => value.toLocaleString('en-US')
@@ -127,6 +130,22 @@ export function StepList({ steps, provenance, compact = false }: { steps: Explai
   </ol>
 }
 
+/** Each step's full label and what isn't on screen: masks, who applied them, skipped and dropped objects. */
+function StepNotes({ steps }: { steps: ExplainStep[] }) {
+  return <ol className="demo-step-notes">
+    {steps.map((step, index) => <li key={index}>
+      <p><span className="demo-step-kind" data-kind={step.kind}>{kindLabel(step.kind)}</span>{step.label}</p>
+      {step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
+      {step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
+      {step.hostsNotClosed !== undefined && <p className="demo-step-note">
+        {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is an open surface: skipped, it contains nothing' : 'are open surfaces: skipped, they contain nothing'}.</p>}
+      {step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
+      {step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
+      {step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
+    </li>)}
+  </ol>
+}
+
 /** Share of native time per Pierce step, one thin bar each (live runs only). */
 function StepBars({ steps }: { steps: ExplainStep[] }) {
   const timed = steps.flatMap((step, index) => step.kind === 'pierce' && typeof step.ms === 'number' ? [{ index, step, value: step.ms }] : [])
@@ -200,13 +219,19 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
   const device = metrics.map(m => m.device).filter(Boolean).at(-1)
   const masked = metrics.some(m => m.program === 'extended')
   return <div className="demo-explain">
-    <section>
+    {explanation.planShown ? <section>
+      <h3>Steps</h3>
+      <p className="demo-muted">{explanation.title}. Each step is either a join Pierce runs on the GPU or a set
+        operation the backend runs on the pairs Pierce returned.</p>
+      <StepNotes steps={steps} />
+      {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
+    </section> : <section>
       <h3>Plan</h3>
       <p className="demo-muted">{explanation.title}. Each step is either a join Pierce runs on the GPU or a set
         operation the backend runs on the pairs Pierce returned.</p>
       <StepList steps={steps} provenance={provenance} />
       {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
-    </section>
+    </section>}
     {source === 'live' && <section>
       <h3>Time per join</h3>
       <StepBars steps={steps} />

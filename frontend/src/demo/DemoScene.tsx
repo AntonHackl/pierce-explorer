@@ -5,13 +5,13 @@ import type { Chunk, Discipline, Floor, Point } from '../ifcModel'
 import { disciplines, labels, layerColors, sectionBias } from '../ifcModel'
 import { IfcLoader, megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
-import type { LoadedChunk, Marker, Outline, Ray } from './sceneCore'
+import type { LoadedChunk, Marker, Outline, Ray, Surface } from './sceneCore'
 import {
   applyHighlights, chunkBytes, clearGroup, createCameraRig, elementGeometry, installPointer, loadChunk, markerDots,
-  outlineBoxes, rayLines, setMaterialOpacity, surfaceMaterial, toBox, updateDepthRange,
+  outlineBoxes, rayLines, setMaterialOpacity, surfaceMaterial, surfaceObjects, toBox, updateDepthRange,
 } from './sceneCore'
 
-export type { Marker, Outline, Ray } from './sceneCore'
+export type { Marker, Outline, Ray, Surface } from './sceneCore'
 export type LayerStyle = { visible: boolean; opacity: number }
 /** Elements drawn in one colour. Later entries win when an element appears twice. */
 export type Highlight = { key: string; color: string; opacity?: number; elements: [Discipline, number][] }
@@ -34,6 +34,8 @@ export type SceneView = {
   floor: number | null
   /** Hidden in its chunk and drawn again as its own mesh, moved. */
   moved?: MovedElement | null
+  /** Extra surfaces drawn over the building, e.g. a host's skins and openings from the fire meshes. */
+  surfaces?: Surface[]
 }
 
 type Props = SceneView & {
@@ -91,6 +93,10 @@ export function DemoScene(props: Props) {
     for (const group of Object.values(groups)) scene.add(group)
     const overlay = new THREE.Group()
     scene.add(overlay)
+    const surfaceGroup = new THREE.Group()
+    scene.add(surfaceGroup)
+    const surfaceChunks = new Map<string, LoadedChunk | 'loading' | 'failed'>()
+    const surfaceBase = new THREE.MeshBasicMaterial()
     const materials = Object.fromEntries(disciplines.map(discipline =>
       [discipline, surfaceMaterial(new THREE.Color(layerColors[discipline]).getHex())])) as Record<Discipline, THREE.MeshLambertMaterial>
     let highlightMaterials: THREE.MeshLambertMaterial[] = []
@@ -177,6 +183,19 @@ export function DemoScene(props: Props) {
       }
       viewBounds.min.z = Math.max(zMin, viewBounds.min.z)
       viewBounds.max.z = Math.min(zMax, viewBounds.max.z)
+
+      clearGroup(surfaceGroup)
+      for (const surface of view.surfaces ?? []) {
+        const item = surfaceChunks.get(surface.url)
+        if (!item) {
+          surfaceChunks.set(surface.url, 'loading')
+          loadChunk(surface.url, surface.chunk, surfaceBase, abort.signal).then(chunk => {
+            if (disposed) { chunk.mesh.geometry.dispose(); return }
+            surfaceChunks.set(surface.url, chunk)
+            update()
+          }).catch(() => { if (!disposed) surfaceChunks.set(surface.url, 'failed') })
+        } else if (item !== 'loading' && item !== 'failed') surfaceGroup.add(...surfaceObjects(item, surface))
+      }
 
       clearGroup(overlay)
       const inView = (z: number) => z >= zMin - 0.05 && z <= zMax + 0.05
@@ -281,6 +300,9 @@ export function DemoScene(props: Props) {
       controls.dispose()
       clearGroup(overlay)
       clearGroup(movedGroup, false)
+      clearGroup(surfaceGroup)
+      for (const item of surfaceChunks.values()) if (typeof item === 'object') item.mesh.geometry.dispose()
+      surfaceBase.dispose()
       for (const item of loaded) item.mesh.geometry.dispose()
       for (const material of [...Object.values(materials), ...highlightMaterials, hiddenMaterial, movedMaterial]) material.dispose()
       renderer.dispose()
@@ -288,8 +310,8 @@ export function DemoScene(props: Props) {
     }
   }, [bundleId, chunks])
 
-  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset, moved } = props
-  useEffect(() => { tools.current?.update() }, [layers, highlights, markers, outlines, rays, offsets, activeKey, floor, moved])
+  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset, moved, surfaces } = props
+  useEffect(() => { tools.current?.update() }, [layers, highlights, markers, outlines, rays, offsets, activeKey, floor, moved, surfaces])
   useEffect(() => { tools.current?.focus() }, [focus?.at])
   useEffect(() => { if (reset) tools.current?.fitAll() }, [reset])
 

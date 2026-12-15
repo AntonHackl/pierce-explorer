@@ -1,28 +1,48 @@
+// The Fire check tab (/demo/ask): three rule cards run as Pierce queries. The 3D view carries the answer; the panel
+// holds the question, its parameters and the plan; everything else (why, citations, footnotes, verifier details,
+// the query) sits behind an (i) or in Explain.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Discipline, Element, Floor, Point } from '../ifcModel'
 import { floorIndex, floorLabel, kindOf, labels, layerColors, overlapCenter } from '../ifcModel'
 import { describeError } from './client'
 import type { CardId } from './copy'
 import { ruleCopy, ruleQuestion, ratingTooltip } from './copy'
-import type { Highlight, Marker, Outline } from './DemoScene'
+import type { Highlight, Marker, Outline, Surface } from './DemoScene'
 import type { Explanation } from './Explain'
-import { QueryText, StepList, pierceMs } from './Explain'
+import { pierceMs } from './Explain'
+import { Answer, InfoTip, Placeholder, PlanStrip, SourceDot } from './kit'
+import type { PlanItem } from './kit'
+import { runningExample } from './example'
 import { findingColor, findingSelected, ratingColor, ratingColors, usedColor } from './palette'
 import type { Provenance } from './SourceTag'
-import { SourceTag, dateOf } from './SourceTag'
+import { SourceTag, dateOf, provenanceText } from './SourceTag'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
 import { contextLayers, emptyScene } from './tab'
 import type { SourceChoice } from './LiveControls'
 import { SourceToggle } from './LiveControls'
 import type {
-  EmbeddedResponse, EmbeddedVerifier, HostGroup, Opening, OpeningRow, OpeningVerifier, PassageRow, RuleRequest, RuleResponse,
-  Service, Verifier,
+  ElementRef, EmbeddedResponse, EmbeddedVerifier, FireChunk, HostGroup, Opening, OpeningRow, OpeningVerifier, PassageRow,
+  RuleRequest, RuleResponse, Service, Verifier,
 } from './api'
 import { demoApi } from './api'
 import type { Rating } from './tab'
 import { ratings, serviceDisciplines } from './tab'
 
 const debounceMs = 250
+const cards: CardId[] = ['through-rated-no-opening', 'embedded-in-rated', 'openings-use']
+/** The rule picker's short labels; the full title is the button's tooltip. */
+const shortTitle: Record<CardId, string> = { 'through-rated-no-opening': 'Through', 'embedded-in-rated': 'Inside', 'openings-use': 'Openings' }
+/** The question in one short line; the full question (with every parameter) is behind the answer's (i). */
+const shortQuestion: Record<CardId, string> = {
+  'through-rated-no-opening': 'Services through rated elements, no modelled opening?',
+  'embedded-in-rated': 'Services lying inside rated elements?',
+  'openings-use': 'Openings in rated structure no service crosses?',
+}
+/** Short plan labels per card, in step order; used only when the response has exactly these steps. */
+const planLabels: Partial<Record<CardId, string[]>> = {
+  'through-rated-no-opening': ['skins', 'both skins', 'openings', 'no opening'],
+  'openings-use': ['openings', 'no crossing'],
+}
 /** Host groups per card: R1 asks about rated plates, R2 about every rated element group. R3 has none. */
 const groupOptions: Partial<Record<CardId, { id: HostGroup; label: string }[]>> = {
   'through-rated-no-opening': [{ id: 'wall', label: 'Walls' }, { id: 'slab', label: 'Slabs' }, { id: 'board/cladding', label: 'Boards' }],
@@ -31,13 +51,15 @@ const groupOptions: Partial<Record<CardId, { id: HostGroup; label: string }[]>> 
     { id: 'board/cladding', label: 'Boards' }, { id: 'door', label: 'Doors' }, { id: 'window', label: 'Windows' },
   ],
 }
-const allGroupsLabel: Partial<Record<CardId, string>> = {
+const allGroupsTitle: Partial<Record<CardId, string>> = {
   'through-rated-no-opening': 'All rated plates', 'embedded-in-rated': 'All rated elements',
 }
 /** The result list renders at most this many rows; R2 alone has about 14,000. Floors narrow it. */
 const listLimit = 400
-/** Outline of an open element the containment check skipped (a neutral, not a finding). */
+/** Outline of an element without skins (an R2 host that is no plate, or an open element the check skipped). */
 const openHostColor = '#c8d1da'
+const exampleKey = runningExample.service.discipline + ':' + runningExample.service.id + '|' +
+  runningExample.host.discipline + ':' + runningExample.host.id
 
 type R1Item = { key: string; row: PassageRow; service: Element; host: Element; center: Point; floor: number | null; box: [Point, Point] }
 type R3Item = {
@@ -49,11 +71,13 @@ type AskRequest = Omit<RuleRequest, 'rule'> & { rule: CardId }
 type AskResponse = RuleResponse | EmbeddedResponse
 type Result = { request: AskRequest; response: AskResponse }
 type R3Filter = 'unused' | 'used' | 'all'
+type Dataset = 'skins' | 'openings'
 
 const count = (value: number) => value.toLocaleString('en-US')
 const ms = (value: number) => value < 10 ? value.toFixed(2) + ' ms' : value.toFixed(1) + ' ms'
 const isR1 = (item: Item): item is R1Item => 'service' in item
 const isEmbedded = (response: AskResponse | undefined): response is EmbeddedResponse => Boolean(response && 'skipped' in response)
+const refKey = (ref: ElementRef) => ref.discipline + ':' + ref.id
 
 function ask({ rule, ...rest }: AskRequest, signal: AbortSignal): Promise<AskResponse> {
   return rule === 'embedded-in-rated' ? demoApi.embedded(rest, signal) : demoApi.rule({ ...rest, rule }, signal)
@@ -106,32 +130,69 @@ function joinCount(steps: AskResponse['steps']) {
   return joins + (joins === 1 ? ' join' : ' joins')
 }
 
+/** Skins and openings of the fire datasets by host, and the fire mesh chunk that holds each of them. */
+function useFireIndex(fire: DemoData['fire']) {
+  return useMemo(() => {
+    const byHost: Record<Dataset, Map<string, number[]>> = { skins: new Map(), openings: new Map() }
+    const add = (dataset: Dataset, host: ElementRef | null, id: number) => {
+      if (!host) return
+      const list = byHost[dataset].get(refKey(host)) ?? []
+      list.push(id)
+      byHost[dataset].set(refKey(host), list)
+    }
+    for (const skin of fire.datasets.skins.elements) add('skins', skin.host, skin.id)
+    for (const opening of fire.datasets.openings.elements) add('openings', opening.host, opening.id)
+    const chunkOf: Record<Dataset, Map<number, FireChunk>> = { skins: new Map(), openings: new Map() }
+    for (const chunk of fire.chunks) for (const range of chunk.ranges) chunkOf[chunk.discipline].set(range.id, chunk)
+    /** The given elements of a dataset as scene surfaces, one per fire mesh chunk. */
+    const surfaces = (key: string, dataset: Dataset, ids: number[], color: string, opacity: number, edges = false): Surface[] => {
+      const perChunk = new Map<FireChunk, number[]>()
+      for (const id of ids) {
+        const chunk = chunkOf[dataset].get(id)
+        if (chunk) perChunk.set(chunk, [...(perChunk.get(chunk) ?? []), id])
+      }
+      return [...perChunk].map(([chunk, list]) => ({
+        key: key + ' ' + chunk.file, url: demoApi.fireMeshUrl(chunk.file), chunk, ids: list, color, opacity, edges,
+      }))
+    }
+    return { byHost, surfaces }
+  }, [fire])
+}
+
+/** The Fire check tab. `onMove`, when given, adds "Move this" to a selected service (opens Move & recheck). */
 export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floor: number | null,
-  setFloor: (floor: number | null) => void, openDrawer: (kind: DrawerKind) => void): TabOutput {
+  // The View rail is the only floor control; the tab no longer sets the floor itself.
+  _setFloor: (floor: number | null) => void, openDrawer: (kind: DrawerKind) => void,
+  onMove?: (ref: ElementRef) => void): TabOutput {
   const { manifest, fire } = data
   const floors = manifest.floors
   const [rule, setRule] = useState<CardId>('through-rated-no-opening')
   const [minRating, setMinRating] = useState<Rating>(60)
   const [services, setServices] = useState<Service[]>(serviceDisciplines)
   const [groups, setGroups] = useState<HostGroup[] | null>(null)
-  const [floorParam, setFloorParam] = useState<number | null>(null)
   const [r3Filter, setR3Filter] = useState<R3Filter>('unused')
   const [selectedKey, setSelectedKey] = useState('')
   const [focusAt, setFocusAt] = useState(0)
+  /** The plan step lit up in the scene ('step-<index>'), or none. */
+  const [planStep, setPlanStep] = useState<string | null>(null)
   /** An open element from R2's skipped list, shown on request. */
   const [openHost, setOpenHost] = useState<{ discipline: Discipline; id: number } | null>(null)
+  const fireIndex = useFireIndex(fire)
 
+  // The View rail's floor filters the request: hosts (R1, R2) or openings (R3) on that floor.
   const request = useMemo((): AskRequest => ({
     rule, minRating, services, source: live.source,
     ...(groupOptions[rule] && groups ? { groups } : {}),
-    ...(floorParam !== null ? { floors: [floorParam] } : {}),
-  }), [rule, minRating, services, groups, live.source, floorParam])
+    ...(floor !== null ? { floors: [floor] } : {}),
+  }), [rule, minRating, services, groups, live.source, floor])
   // Live questions wait until the demo's joins are resident and the GPU is warm.
   const { result, error, pending } = useRuleRun(data, request, active && services.length > 0 && live.ready)
   // Another card's answer never stands under this card's question, not even dimmed while the new one runs.
   const current = result && result.request.rule === request.rule ? result : null
   const response = current?.response
   const shownRule = current?.request.rule
+  const stepIndex = planStep ? Number(planStep.slice(5)) : -1
+  const pickedStep = response?.steps[stepIndex]
 
   const element = useCallback((discipline: Discipline, id: number) => manifest.elements[discipline]?.[id], [manifest])
   const items = useMemo((): Item[] => {
@@ -143,7 +204,7 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
         if (!service || !host) return []
         const center = overlapCenter(service, host)
         return [{
-          key: row.service.discipline + ':' + row.service.id + '|' + row.host.discipline + ':' + row.host.id,
+          key: refKey(row.service) + '|' + refKey(row.host),
           row, service, host, center, floor: floorIndex(floors, center[2]), box: grow(overlapBox(service, host), 0.6),
         }]
       }).sort(byPosition)
@@ -160,15 +221,19 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     }).sort(byPosition)
   }, [response, shownRule, element, fire, floors])
 
-  const filtered = useMemo(() => items.filter(item =>
-    isR1(item) || r3Filter === 'all' || (r3Filter === 'used') === item.row.used), [items, r3Filter])
-  const shown = useMemo(() => floor === null ? filtered : filtered.filter(item => item.floor === floor), [filtered, floor])
+  // R2's plan steps are one containment join per host discipline: picking one keeps that discipline's rows.
+  const stepHost = shownRule === 'embedded-in-rated' ? pickedStep?.host : undefined
+  const shown = useMemo(() => items.filter(item => isR1(item)
+    ? !stepHost || item.row.host.discipline === stepHost
+    : r3Filter === 'all' || (r3Filter === 'used') === item.row.used), [items, r3Filter, stepHost])
   const selected = shown.find(item => item.key === selectedKey) ?? items.find(item => item.key === selectedKey)
 
   // A new result drops a selection it no longer contains.
   useEffect(() => {
     if (selectedKey && !items.some(item => item.key === selectedKey)) setSelectedKey('')
   }, [items, selectedKey])
+  // A plan step belongs to one card.
+  useEffect(() => { setPlanStep(null) }, [shownRule])
 
   const select = useCallback((item: Item | undefined) => {
     setSelectedKey(item?.key ?? '')
@@ -180,6 +245,13 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     const index = shown.findIndex(item => item.key === selectedKey)
     select(shown[index < 0 ? delta > 0 ? 0 : shown.length - 1 : (index + delta + shown.length) % shown.length])
   }, [shown, selectedKey, select])
+  const pickStep = useCallback((key: string | null) => {
+    setPlanStep(key)
+    if (shownRule === 'openings-use') {
+      // R3: step 1 produced the crossings (used openings), step 2 the openings without one.
+      setR3Filter(key === 'step-0' ? 'used' : 'unused')
+    }
+  }, [shownRule])
 
   const provenance: Provenance = response?.source === 'live' ? { kind: 'live' } : { kind: 'recorded', date: dateOf(response?.recordedAt ?? fire.preparedAt) }
   const openHostElement = openHost ? element(openHost.discipline, openHost.id) : undefined
@@ -193,35 +265,55 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     const highlights: Highlight[] = []
     const markers: Marker[] = []
     const outlines: Outline[] = []
+    const surfaces: Surface[] = []
     const hostsByRating = new Map<string, [Discipline, number][]>()
-    const addHost = (host: Element | null, discipline: Discipline | undefined, rating: number) => {
-      if (!host || !discipline) return
+    const addHost = (discipline: Discipline | undefined, id: number | undefined, rating: number) => {
+      if (discipline === undefined || id === undefined) return
       const color = ratingColor(rating)
       const list = hostsByRating.get(color) ?? []
-      list.push([discipline, host.id])
+      list.push([discipline, id])
       hostsByRating.set(color, list)
     }
+    /** Every host once, by rating colour: [colour, host keys]. */
+    const hostKeysByColor = () => [...hostsByRating].map(([color, list]) => [color, [...new Set(list.map(([d, id]) => d + ':' + id))]] as const)
     if (shownRule === 'through-rated-no-opening' || shownRule === 'embedded-in-rated') {
-      const r1 = filtered as R1Item[]
+      const r1 = shown as R1Item[]
       const embedded = shownRule === 'embedded-in-rated'
-      for (const item of r1) addHost(item.host, item.row.host.discipline, item.row.rating)
-      // R2's services lie inside their hosts: the hosts stay faint so the services show through.
-      for (const [color, elements] of hostsByRating) highlights.push({ key: 'hosts ' + color, color, opacity: embedded ? 0.22 : 0.7, elements })
+      for (const item of r1) addHost(item.row.host.discipline, item.row.host.id, item.row.rating)
+      const litSkins = !embedded && planStep === 'step-1'
+      const litOpenings = !embedded && planStep === 'step-3'
+      if (litSkins) {
+        // Step 2 keeps services that cross both skins of a plate: the result hosts' skins, not the hosts.
+        for (const [color, keys] of hostKeysByColor()) {
+          surfaces.push(...fireIndex.surfaces('skins ' + color, 'skins', keys.flatMap(key => fireIndex.byHost.skins.get(key) ?? []), color, 0.5))
+        }
+      } else {
+        // R2's services lie inside their hosts: the hosts stay faint so the services show through.
+        const opacity = embedded ? 0.22 : litOpenings ? 0.15 : 0.7
+        for (const [color, elements] of hostsByRating) highlights.push({ key: 'hosts ' + color, color, opacity, elements })
+      }
       highlights.push({ key: 'services', color: findingColor, elements: r1.map(item => [item.row.service.discipline, item.service.id]) })
-      if (selected && isR1(selected)) highlights.push({ key: 'selected', color: findingSelected, elements: [[selected.row.service.discipline, selected.service.id]] })
-      const hosts = new Set(embedded ? [] : r1.map(item => item.row.host.discipline + ':' + item.row.host.id))
-      for (const opening of fire.datasets.openings.elements) {
-        if (opening.host && hosts.has(opening.host.discipline + ':' + opening.host.id)) {
-          outlines.push({ key: 'opening:' + opening.id, box: opening.bounds, color: usedColor, opacity: 0.55 })
+      if (!embedded) {
+        const hosts = new Set(r1.map(item => refKey(item.row.host)))
+        if (litOpenings) {
+          // Step 4 drops services that also cross an opening of the same host: those hosts' openings.
+          surfaces.push(...fireIndex.surfaces('openings', 'openings', [...hosts].flatMap(key => fireIndex.byHost.openings.get(key) ?? []), usedColor, 0.75, true))
+        } else {
+          for (const opening of fire.datasets.openings.elements) {
+            if (opening.host && hosts.has(refKey(opening.host))) {
+              outlines.push({ key: 'opening:' + opening.id, box: opening.bounds, color: usedColor, opacity: 0.55 })
+            }
+          }
         }
       }
       for (const item of r1) markers.push({ key: item.key, position: item.center, color: findingColor })
     } else if (shownRule === 'openings-use') {
-      const r3 = filtered as R3Item[]
-      for (const item of r3) addHost(item.host, item.row.host?.discipline, item.row.hostRating)
+      const r3 = shown as R3Item[]
+      for (const item of r3) addHost(item.row.host?.discipline, item.row.host?.id, item.row.hostRating)
       for (const [color, elements] of hostsByRating) highlights.push({ key: 'hosts ' + color, color, opacity: 0.35, elements })
-      if (selected && !isR1(selected)) {
-        highlights.push({ key: 'users', color: usedColor, elements: selected.row.services.map(service => [service.discipline, service.id]) })
+      if (planStep === 'step-0') {
+        // Step 1's pairs: every used opening with the services that cross it.
+        highlights.push({ key: 'crossing', color: usedColor, elements: r3.flatMap(item => item.row.services.map(service => [service.discipline, service.id] as [Discipline, number])) })
       }
       for (const item of r3) {
         const color = item.row.used ? usedColor : findingColor
@@ -229,13 +321,34 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
         markers.push({ key: item.key, position: item.center, color })
       }
     }
+    if (selected) {
+      // The selected finding's host: translucent, with its skins and openings from the fire meshes.
+      const hostRef = selected.row.host
+      const rating = isR1(selected) ? selected.row.rating : selected.row.hostRating
+      const hostElement = isR1(selected) ? selected.host : selected.host
+      if (hostRef) {
+        const color = ratingColor(rating)
+        highlights.push({ key: 'selected host', color, opacity: 0.05, elements: [[hostRef.discipline, hostRef.id]] })
+        const skins = fireIndex.byHost.skins.get(refKey(hostRef)) ?? []
+        const openings = (fireIndex.byHost.openings.get(refKey(hostRef)) ?? []).filter(id => isR1(selected) || id !== selected.row.opening)
+        surfaces.push(...fireIndex.surfaces('host skins', 'skins', skins, color, 0.1, true))
+        surfaces.push(...fireIndex.surfaces('host openings', 'openings', openings, usedColor, 0.45, true))
+        if (!skins.length && hostElement) outlines.push({ key: 'selected host', box: hostElement.bounds, color: openHostColor, opacity: 0.8 })
+      }
+      if (isR1(selected)) {
+        highlights.push({ key: 'selected', color: findingSelected, elements: [[selected.row.service.discipline, selected.service.id]] })
+      } else {
+        highlights.push({ key: 'users', color: usedColor, elements: selected.row.services.map(service => [service.discipline, service.id]) })
+        surfaces.push(...fireIndex.surfaces('selected opening', 'openings', [selected.row.opening], selected.row.used ? usedColor : findingColor, 0.85, true))
+      }
+    }
     if (openHostElement) outlines.push({ key: 'open host', box: openHostElement.bounds, color: openHostColor, opacity: 0.95 })
     return {
-      ...emptyScene, layers: contextLayers, highlights, markers, outlines, activeKey: selectedKey,
+      ...emptyScene, layers: contextLayers, highlights, markers, outlines, surfaces, activeKey: selectedKey,
       focus: selected ? { box: isR1(selected) ? selected.box : grow(selected.opening.bounds, 0.8), at: focusAt }
         : openHostElement ? { box: grow(openHostElement.bounds, 0.8), at: focusAt } : null,
     }
-  }, [shownRule, filtered, selected, selectedKey, focusAt, fire, openHostElement])
+  }, [shownRule, shown, selected, selectedKey, focusAt, fire, fireIndex, openHostElement, planStep])
 
   const verifierNode = response && shownRule ? <VerifierLine verifier={response.verifier} rows={response.rows.length}
     manifest={manifest} fire={fire} onHost={showOpenHost} onOpening={id => {
@@ -248,16 +361,13 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     title: ruleCopy[shownRule].title, source: response.source, provenance, steps: response.steps,
     backendMs: response.backendMs, query: response.query, verifier: verifierNode,
     livePairsEqualRecorded: response.source === 'live' ? response.livePairsEqualRecorded ?? undefined : undefined,
-    warmup: response.warmup,
+    warmup: response.warmup, planShown: true,
   } : null
 
-  const copy = ruleCopy[rule]
-  const question = ruleQuestion(rule, minRating, services, groupOptions[rule] ? groups : null,
-    floorParam === null ? null : floorLabel(floors[floorParam]))
   const total = response ? pierceMs(response.steps) : null
   // A row is a (service, host) pair; the headline counts services.
   const embeddedServices = shownRule === 'embedded-in-rated'
-    ? new Set((response!.rows as PassageRow[]).map(row => row.service.discipline + ':' + row.service.id)).size : null
+    ? new Set((response!.rows as PassageRow[]).map(row => refKey(row.service))).size : null
   const stale = pending || (current !== null && JSON.stringify(current.request) !== JSON.stringify(request))
   const r3Counts = shownRule === 'openings-use' ? {
     used: (response!.rows as OpeningRow[]).filter(row => row.used).length,
@@ -271,101 +381,104 @@ export function useAsk(data: DemoData, live: SourceChoice, active: boolean, floo
     return next.length ? next : null
   })
 
-  const hud = <>
-    <section className="demo-panel demo-rule" aria-label="Rule cards">
-      <div className="demo-segmented demo-rule-picker" role="group" aria-label="Rule card">
-        {(['through-rated-no-opening', 'embedded-in-rated', 'openings-use'] as CardId[]).map(id => <button key={id} type="button"
-          aria-pressed={rule === id} onClick={() => {
-            setRule(id)
-            setSelectedKey('')
-            setOpenHost(null)
-            // R1 and R2 offer different host groups; a choice from the other card would not fit.
-            if (id !== rule) setGroups(null)
-          }}>{ruleCopy[id].title}</button>)}
-      </div>
-      <h2 className="demo-question">{question}</h2>
-      <p className="demo-why"><span className="demo-eyebrow">Why this question</span> {copy.why}</p>
-      <ul className="demo-citations">{copy.citations.map(citation => <li key={citation.label}>
-        {citation.href ? <a href={citation.href} target="_blank" rel="noreferrer">{citation.label}</a> : citation.label}
-      </li>)}</ul>
-      <div className="demo-params">
-        <div className="demo-param">
-          <span className="demo-param-label">Recorded fire rating at least</span>
-          <div className="demo-chips" role="group" aria-label="Minimum recorded fire rating">
-            {ratings.map(rating => <button key={rating} type="button" className="demo-chip" aria-pressed={minRating === rating}
-              title={ratingTooltip(rating)} onClick={() => setMinRating(rating)}>
-              <i style={{ background: ratingColors[rating] }} />{rating} min</button>)}
-          </div>
-        </div>
-        <div className="demo-param">
-          <span className="demo-param-label">Services</span>
-          <div className="demo-chips" role="group" aria-label="Service disciplines">
-            {serviceDisciplines.map(service => <button key={service} type="button" className="demo-chip"
-              aria-pressed={services.includes(service)} onClick={() => toggleService(service)}>
-              <i style={{ background: layerColors[service] }} />{labels[service]}</button>)}
-          </div>
-        </div>
-        <div className="demo-param">
-          <span className="demo-param-label">{rule === 'openings-use' ? 'Openings on' : 'Rated elements on'}</span>
-          <select className="demo-select" value={floorParam ?? ''} aria-label="Floor" onChange={event => {
-            const next = event.target.value === '' ? null : Number(event.target.value)
-            setFloorParam(next)
-            setFloor(next)
-          }}>
-            <option value="">All floors</option>
-            {floors.map((item, index) => <option key={index} value={index}>{floorLabel(item)}</option>).reverse()}
-          </select>
-        </div>
-        {groupOptions[rule] && <div className="demo-param">
-          <span className="demo-param-label">Elements</span>
-          <div className="demo-chips" role="group" aria-label="Element group">
-            <button type="button" className="demo-chip" aria-pressed={!groups} onClick={() => setGroups(null)}>{allGroupsLabel[rule]}</button>
-            {groupOptions[rule].map(option => <button key={option.id} type="button" className="demo-chip"
-              aria-pressed={Boolean(groups?.includes(option.id))} onClick={() => toggleGroup(option.id)}>{option.label}</button>)}
-          </div>
-        </div>}
-        <SourceToggle choice={live} liveTitle="Runs every join on the GPU now, timed (median of the warm passes)." />
-      </div>
-      {copy.footnote && <p className="demo-footnote">{copy.footnote}</p>}
-    </section>
-    <section className="demo-panel demo-result" aria-label="Result" aria-live="polite" aria-busy={stale}>
-      {stale && response && pending && <p className="demo-pending">Asking Pierce…</p>}
-      {!services.length ? <p className="demo-muted">Pick at least one service discipline.</p>
-        : error ? <p className="demo-error" role="alert">{error}</p>
-          : !response ? <p className="demo-muted">Asking Pierce…</p> : <div data-stale={stale || undefined}>
-            <div className="demo-result-head">
-              {shownRule === 'through-rated-no-opening' ? <p className="demo-big">
-                <strong>{count(response.rows.length)}</strong> passages: a service passes through a rated element, no modelled opening
-              </p> : shownRule === 'embedded-in-rated' ? <p className="demo-big">
-                <strong>{count(embeddedServices!)}</strong> {embeddedServices === 1 ? 'service lies' : 'services lie'} inside a rated element
-                {embeddedServices !== response.rows.length && <> ({count(response.rows.length)} pairs)</>}
-              </p> : <p className="demo-big">
-                <strong>{count(r3Counts!.unused)}</strong> unused openings · {count(r3Counts!.used)} used
-              </p>}
-              <SourceTag source={provenance} />
-            </div>
-            {isEmbedded(response) && <EmbeddedNotes response={response} />}
-            <p className="demo-result-time">
-              {total !== null ? <>Pierce: <strong>{ms(total)}</strong> over {joinCount(response.steps)} <SourceTag source={provenance} />
-                {' · '}backend: {ms(response.backendMs)} <SourceTag source={{ kind: 'backend' }} /></>
-                : <>Recorded pairs: no timing. Choose “Live on the GPU” to time the joins.</>}
-            </p>
-            {verifierNode}
-            <div className="demo-actions">
-              <button type="button" className="demo-button" onClick={() => openDrawer('results')}>Show the list</button>
-              <button type="button" className="demo-ghost" onClick={() => openDrawer('explain')}>Explain</button>
-            </div>
-            <StepList steps={response.steps} provenance={provenance} compact />
-            <details className="demo-details"><summary>Query</summary><QueryText sql={response.query.sql} /></details>
-          </div>}
-    </section>
-  </>
+  const plan: PlanItem[] = response && shownRule ? response.steps.map((item, index) => {
+    const short = planLabels[shownRule]?.length === response.steps.length ? planLabels[shownRule]![index]
+      : item.host ? 'in ' + labels[item.host].toLowerCase() : item.label
+    // R1's joins return pairs the response doesn't carry (only the rows that remain), so they can't light anything up.
+    const pickable = shownRule !== 'through-rated-no-opening' || item.kind !== 'pierce'
+    return {
+      key: 'step-' + index, kind: item.kind, label: short, value: count(item.pairs), pickable,
+      title: item.label + ': ' + count(item.pairs) + (item.kind === 'pierce' ? ' pairs' : ' left') +
+        (pickable ? '' : '. Its pairs are not in the answer, so there is nothing to show in the view.'),
+    }
+  }) : []
 
-  const results = <ResultList items={shown} selected={selected} total={filtered.length} floors={floors} floor={floor} rule={shownRule} disputed={disputed}
-    selectedKey={selectedKey} r3Filter={r3Filter} onR3Filter={setR3Filter} onSelect={select} />
+  const hud = <section className="demo-panel fire-panel" aria-label="Fire check">
+    <div className="demo-segmented fire-rules" role="group" aria-label="Rule card">
+      {cards.map(id => <button key={id} type="button" title={ruleCopy[id].title}
+        aria-pressed={rule === id} onClick={() => {
+          setRule(id)
+          setSelectedKey('')
+          setOpenHost(null)
+          setPlanStep(null)
+          // R1 and R2 offer different host groups; a choice from the other card would not fit.
+          if (id !== rule) setGroups(null)
+        }}>{shortTitle[id]}</button>)}
+    </div>
+    <p className="fire-question">{shortQuestion[rule]}</p>
+    <div className="fire-params">
+      <div className="fire-row" role="group" aria-label="Minimum recorded fire rating">
+        <span className="fire-row-label" title="Recorded fire rating, at least (minutes)">Rating ≥</span>
+        {ratings.map(rating => <button key={rating} type="button" className="demo-chip fire-chip" aria-pressed={minRating === rating}
+          title={ratingTooltip(rating)} onClick={() => setMinRating(rating)}>
+          <i style={{ background: ratingColors[rating] }} />{rating}</button>)}
+      </div>
+      <div className="fire-row" role="group" aria-label="Service disciplines">
+        {serviceDisciplines.map(service => <button key={service} type="button" className="demo-chip fire-chip"
+          aria-pressed={services.includes(service)} onClick={() => toggleService(service)}>
+          <i style={{ background: layerColors[service] }} />{labels[service]}</button>)}
+      </div>
+      {groupOptions[rule] && <div className="fire-row" role="group" aria-label="Element group">
+        <button type="button" className="demo-chip fire-chip" aria-pressed={!groups} title={allGroupsTitle[rule]}
+          onClick={() => setGroups(null)}>All</button>
+        {groupOptions[rule].map(option => <button key={option.id} type="button" className="demo-chip fire-chip"
+          aria-pressed={Boolean(groups?.includes(option.id))} onClick={() => toggleGroup(option.id)}>{option.label}</button>)}
+      </div>}
+      <SourceToggle choice={live} compact liveTitle="Runs every join on the GPU now, timed (median of the warm passes)." />
+    </div>
+    {plan.length > 0 && <div className="fire-plan" data-stale={stale || undefined}>
+      <PlanStrip items={plan} active={planStep} onPick={pickStep} numbered={false} label="Plan: pick a step to light up what it produced" />
+      <SourceDot source={provenance} />
+    </div>}
+  </section>
+
+  const shownRequest = current?.request
+  const fullQuestion = shownRequest ? ruleQuestion(shownRequest.rule, shownRequest.minRating ?? 60, shownRequest.services ?? serviceDisciplines,
+    groupOptions[shownRequest.rule] ? shownRequest.groups ?? null : null,
+    shownRequest.floors?.length ? floorLabel(floors[shownRequest.floors[0]]) : null) : ''
+  const copy = shownRule ? ruleCopy[shownRule] : null
+  // The (i) sits inside the answer's <p>, so its content is spans shown as blocks.
+  const answerInfo = copy && <>
+    <span className="fire-info-line fire-info-question">{fullQuestion}</span>
+    <span className="fire-info-line">{copy.why}</span>
+    {copy.citations.map(citation => <span key={citation.label} className="fire-info-line fire-info-cite">
+      {citation.href ? <a href={citation.href} target="_blank" rel="noreferrer">{citation.label}</a> : citation.label}
+    </span>)}
+    {copy.footnote && <span className="fire-info-line demo-muted">{copy.footnote}</span>}
+    {isEmbedded(response) && <EmbeddedNotes response={response} />}
+    <span className="fire-info-line demo-muted">Source: {provenanceText(provenance)}. Floors, when chosen under View, filter the
+      {shownRule === 'openings-use' ? ' openings' : ' rated elements'} by the floor they belong to.</span>
+  </>
+  const timing = response?.source === 'live' && total !== null
+    ? <>Pierce <strong>{ms(total)}</strong> · {joinCount(response.steps)} <SourceDot source={provenance} /></>
+    : <Placeholder what="recorded timing of these joins"><small aria-label="timing">⏱</small></Placeholder>
+  const exampleItem = shownRule === 'through-rated-no-opening' ? items.find(item => item.key === exampleKey) : undefined
+
+  const answer = !services.length ? <p className="demo-answer fire-message">Pick at least one service.</p>
+    : error ? <p className="demo-answer fire-message demo-error" role="alert">{error}</p>
+      : !response || !shownRule ? <Answer value="…" words="asking Pierce" pending />
+        : <div className="fire-answer">
+          <Answer pending={stale} source={provenance} info={answerInfo}
+            value={count(shownRule === 'through-rated-no-opening' ? response.rows.length : shownRule === 'embedded-in-rated' ? embeddedServices! : r3Counts!.unused)}
+            words={<>{shownRule === 'through-rated-no-opening' ? 'passages'
+              : shownRule === 'embedded-in-rated' ? <>{embeddedServices === 1 ? 'service inside' : 'services inside'}
+                {embeddedServices !== response.rows.length && <> ({count(response.rows.length)} pairs)</>}</>
+                : <>unused openings · {count(r3Counts!.used)} used</>} · ≥ {shownRequest?.minRating} min</>}
+            sub={<>{timing}<span className="fire-sep" aria-hidden="true">·</span><VerifierShort response={response} rule={shownRule} manifest={manifest} fire={fire} /></>}>
+            <button type="button" className="demo-button demo-small" onClick={() => openDrawer('results')}>List</button>
+            <button type="button" className="demo-ghost demo-small" onClick={() => openDrawer('explain')}>Explain</button>
+            {exampleItem && <button type="button" className="demo-ghost demo-small" aria-pressed={selectedKey === exampleKey}
+              title="The running example: a ventilation duct through the roof slab" onClick={() => select(exampleItem)}>Example</button>}
+          </Answer>
+          {selected && <Inspect item={selected} index={shown.indexOf(selected)} total={shown.length} floors={floors}
+            onStep={step} onClose={() => setSelectedKey('')} onMove={onMove} />}
+        </div>
+
+  const results = <ResultList items={shown} selected={selected} floors={floors} floor={current?.request.floors?.[0] ?? null}
+    rule={shownRule} disputed={disputed} selectedKey={selectedKey} r3Filter={r3Filter} onR3Filter={setR3Filter} onSelect={select} />
 
   return {
-    scene, hud, results, explanation, step,
+    scene, hud, answer, results, explanation, step,
     resultsTitle: shownRule === 'openings-use' ? 'Openings' : shownRule === 'embedded-in-rated' ? 'Services inside' : 'Passages',
     onPick: key => select(shown.find(item => item.key === key) ?? items.find(item => item.key === key)),
     onBackground: () => { setSelectedKey(''); setOpenHost(null) },
@@ -377,23 +490,95 @@ function elementName(manifest: DemoData['manifest'], discipline: string, id: num
   return element ? kindOf(element) + ' ' + element.name : discipline + ' #' + id
 }
 
-/** R2's skipped open hosts (and ambiguous pairs, if any), next to the count. */
+/** The selected finding: what it is, ← / → through the shown findings, and "Move this" for a service. */
+function Inspect({ item, index, total, floors, onStep, onClose, onMove }: {
+  item: Item; index: number; total: number; floors: Floor[]
+  onStep: (delta: number) => void; onClose: () => void; onMove?: (ref: ElementRef) => void
+}) {
+  const host = item.host
+  const rating = isR1(item) ? item.row.rating : item.row.hostRating
+  const floorText = item.floor === null ? 'outside the storeys' : floorLabel(floors[item.floor])
+  return <section className="demo-panel fire-inspect" aria-label="Selected finding">
+    <div className="fire-inspect-nav">
+      <button type="button" className="demo-ghost demo-small" onClick={() => onStep(-1)} aria-label="Previous (←)" title="Previous (←)">←</button>
+      <span className="fire-inspect-count">{index < 0 ? '–' : count(index + 1)} / {count(total)}</span>
+      <button type="button" className="demo-ghost demo-small" onClick={() => onStep(1)} aria-label="Next (→)" title="Next (→)">→</button>
+      <button type="button" className="demo-ghost demo-small fire-inspect-close" onClick={onClose} aria-label="Close">×</button>
+    </div>
+    <p className="fire-inspect-title">
+      <i style={{ background: isR1(item) ? findingSelected : item.row.used ? usedColor : findingColor }} />
+      {isR1(item) ? <>{kindOf(item.service)} <small>{labels[item.row.service.discipline]} · {item.service.name}</small></>
+        : <>{item.row.used ? 'Opening, used by ' + item.row.services.length + (item.row.services.length === 1 ? ' service' : ' services') : 'Unused opening'}
+          {' '}<small>box {item.size.map(value => value.toFixed(2)).join(' × ')} m</small></>}
+    </p>
+    <dl className="fire-inspect-facts">
+      <dt>{isR1(item) ? 'Host' : 'In'}</dt><dd>{host ? kindOf(host) + ' ' + host.name : 'no host'}</dd>
+      <dt>Recorded fire rating</dt><dd><i style={{ background: ratingColor(rating) }} /> {rating} min</dd>
+      <dt>Floor</dt><dd title="computed in the browser: from the centre of the overlap">{floorText}</dd>
+    </dl>
+    {onMove && isR1(item) && <button type="button" className="demo-button demo-small"
+      onClick={() => onMove({ discipline: item.row.service.discipline, id: item.row.service.id })}>Move this</button>}
+  </section>
+}
+
+/** R2's skipped open hosts (and ambiguous pairs, if any), behind the answer's (i). */
 function EmbeddedNotes({ response }: { response: EmbeddedResponse }) {
   const { hostsNotClosed, byDiscipline } = response.skipped
   const parts = (['structure', 'architecture'] as const).filter(key => byDiscipline[key] > 0)
     .map(key => count(byDiscipline[key]) + ' ' + labels[key].toLowerCase())
   return <>
-    {hostsNotClosed > 0 && <p className="demo-skipped">
+    {hostsNotClosed > 0 && <span className="fire-info-line">
       {count(hostsNotClosed)} rated {hostsNotClosed === 1 ? 'element is an open surface' : 'elements are open surfaces'} and
       cannot contain anything; skipped{parts.length ? ' (' + parts.join(', ') + ')' : ''}.
-    </p>}
-    {response.ambiguous.length > 0 && <p className="demo-skipped">
+    </span>}
+    {response.ambiguous.length > 0 && <span className="fire-info-line">
       {count(response.ambiguous.length)} {response.ambiguous.length === 1 ? 'pair is' : 'pairs are'} neither inside nor outside:
       the service’s sample points disagree. They are not counted above.
-    </p>}
+    </span>}
   </>
 }
 
+/** One line on the answer: how far the independent check agrees; its details behind an (i), the full list in Explain. */
+function VerifierShort({ response, rule, manifest, fire }: {
+  response: AskResponse; rule: CardId; manifest: DemoData['manifest']; fire: DemoData['fire']
+}) {
+  const verifier = response.verifier
+  if (!verifier) return <span className="fire-check" data-state="none">no independent check</span>
+  const differences = verifier.onlyPierce.length + verifier.onlyVerifier.length
+  const of = verifier.kind === 'openings' ? verifier.of : response.rows.length
+  const name = verifier.kind === 'embedded' ? 'Containment check' : 'CPU check'
+  const file = verifier.source
+  const describe = ([service, serviceId, host, hostId]: Verifier['onlyPierce'][number]) =>
+    elementName(manifest, service, serviceId) + (rule === 'embedded-in-rated' ? ' inside ' : ' through ') + elementName(manifest, host, hostId)
+  const openingName = (id: number) => {
+    const opening = fire.datasets.openings.elements[id]
+    return 'Opening in ' + (opening?.host ? elementName(manifest, opening.host.discipline, opening.host.id) : 'no host')
+  }
+  // Inside the answer's <p>: spans shown as blocks.
+  const listed = (lines: string[]) => <>{lines.slice(0, 4).map(line => <span key={line} className="fire-info-line fire-info-cite">{line}</span>)}
+    {lines.length > 4 && <span className="fire-info-line fire-info-cite">and {count(lines.length - 4)} more, listed in Explain</span>}</>
+  return <span className="fire-check" data-state={differences ? 'differences' : 'match'}>
+    {name} agrees: <strong>{count(verifier.matched)} of {count(of)}</strong>
+    <InfoTip label="Independent check" side="below">
+      <span className="fire-info-line">{verifier.kind === 'embedded'
+        ? 'An independent winding-number check on the CPU decides for each pair whether the service lies inside the host.'
+        : 'An independent CPU check computes the same answer without Pierce.'} It ran when the data was prepared ({file}).</span>
+      <span className="fire-info-line">It agrees on {count(verifier.matched)} of {count(of)} {verifier.kind === 'openings' ? 'openings' : 'rows'}
+        {differences ? `; ${count(differences)} ${differences === 1 ? 'differs' : 'differ'}:` : '.'}</span>
+      {verifier.kind === 'openings' ? <>
+        {differences > 0 && listed([...verifier.onlyPierce.map(id => 'Used according to Pierce only: ' + openingName(id)),
+          ...verifier.onlyVerifier.map(id => 'Used according to the CPU check only: ' + openingName(id))])}
+        {differences > 0 && <span className="fire-info-line demo-muted">{verifier.note}</span>}
+      </> : differences > 0 && listed([...verifier.onlyPierce.map(key => 'Only Pierce: ' + describe(key)),
+        ...verifier.onlyVerifier.map(key => 'Only the check: ' + describe(key))])}
+      {verifier.kind === 'embedded' && verifier.openHosts.length > 0 && <span className="fire-info-line demo-muted">
+        The check found {count(verifier.openHosts.length)} open {verifier.openHosts.length === 1 ? 'element' : 'elements'}; Pierce
+        skips the same. Listed in Explain.</span>}
+    </InfoTip>
+  </span>
+}
+
+/** The full verifier, in Explain. */
 function VerifierLine({ verifier, rows, manifest, fire, onOpening, onHost }: {
   verifier: Verifier | OpeningVerifier | EmbeddedVerifier | null | undefined; rows: number; manifest: DemoData['manifest']
   fire: DemoData['fire']; onOpening: (id: number) => void; onHost: (discipline: Discipline, id: number) => void
@@ -450,8 +635,8 @@ function OpeningVerifierLine({ verifier, manifest, fire, onOpening }: {
   </div>
 }
 
-function ResultList({ items: all, selected, total, floors, floor, rule, disputed, selectedKey, r3Filter, onR3Filter, onSelect }: {
-  items: Item[]; selected: Item | undefined; total: number; floors: Floor[]; floor: number | null; rule: CardId | undefined
+function ResultList({ items: all, selected, floors, floor, rule, disputed, selectedKey, r3Filter, onR3Filter, onSelect }: {
+  items: Item[]; selected: Item | undefined; floors: Floor[]; floor: number | null; rule: CardId | undefined
   disputed: Set<number>; selectedKey: string
   r3Filter: R3Filter; onR3Filter: (filter: R3Filter) => void; onSelect: (item: Item) => void
 }) {
@@ -463,8 +648,7 @@ function ResultList({ items: all, selected, total, floors, floor, rule, disputed
     const byFloor = new Map<number | null, Map<string, Item[]>>()
     for (const item of items) {
       const hosts = byFloor.get(item.floor) ?? new Map<string, Item[]>()
-      const host = isR1(item) ? item.row.host.discipline + ':' + item.row.host.id
-        : item.row.host ? item.row.host.discipline + ':' + item.row.host.id : 'none'
+      const host = isR1(item) ? refKey(item.row.host) : item.row.host ? refKey(item.row.host) : 'none'
       hosts.set(host, [...(hosts.get(host) ?? []), item])
       byFloor.set(item.floor, hosts)
     }
@@ -481,17 +665,17 @@ function ResultList({ items: all, selected, total, floors, floor, rule, disputed
         onClick={() => onR3Filter(filter)}>{filter === 'unused' ? 'Unused' : filter === 'used' ? 'Used' : 'All'}</button>)}
     </div>}
     <p className="demo-muted">
-      {count(all.length)}{floor !== null ? ' of ' + count(total) : ''}{' '}
+      {count(all.length)}{' '}
       {rule === 'openings-use' ? 'openings' : rule === 'embedded-in-rated' ? 'services inside' : 'passages'}
       {floor !== null ? ' on ' + floorLabel(floors[floor]) : ''}.{' '}
-      <SourceTag source={{ kind: 'browser', what: 'floor from the centre of the bounding-box overlap' }} />
+      <SourceTag source={{ kind: 'browser', what: 'floor headings from the centre of the bounding-box overlap' }} />
     </p>
     {all.length > listLimit && <p className="demo-muted">The list shows the first {count(listLimit)}; choose a floor under View to narrow it.</p>}
     {groups.map(([floorId, hosts]) => <section key={String(floorId)} className="demo-result-floor">
       <h3>{floorId === null ? 'Outside the storeys' : floorLabel(floors[floorId])}</h3>
       {[...hosts].map(([hostKey, list]) => {
         const first = list[0]
-        const host = isR1(first) ? first.host : first.host
+        const host = first.host
         const rating = isR1(first) ? first.row.rating : first.row.hostRating
         return <div key={hostKey} className="demo-result-host">
           <p className="demo-host-line">
