@@ -3,6 +3,7 @@
 // Everything in one race is one recorded session, so its ratios and Pierce's answer counts compare like with like.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { InfoTip } from './kit'
 
 export type RaceSystem = { key: string; name: string; where: string; color: string }
 export type RaceResult = { medianMs?: number; status: string; threads?: number; byThreads?: Record<string, { medianMs?: number }> }
@@ -27,11 +28,6 @@ export function versusPierce(point: RacePoint, key: string) {
   const value = point.systems[key]?.medianMs, pierce = pierceBasis(point)
   if (key === 'pierce' || value === undefined || pierce === undefined) return ''
   return value >= pierce ? `${times(value / pierce)} slower` : `${times(pierce / value)} faster`
-}
-
-const isFastest = (point: RacePoint) => {
-  const pierce = point.systems.pierce?.medianMs
-  return pierce !== undefined && Object.values(point.systems).every(result => result.medianMs === undefined || result.medianMs >= pierce)
 }
 
 /** How many of Pierce's back-to-back answers were ready by `time` (completion times are sorted). */
@@ -161,9 +157,15 @@ function spaced(ticks: number[], y: (v: number) => number, gap = 14) {
  * The race. Bars follow `systems`' order; the finish tiles follow `tileOrder`. `tileDetail` adds a system's own
  * lines to its tile (its source tag, a pair count as reported, ...).
  */
-export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail }: {
+export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail, info, extra, logRace = false }: {
   systems: RaceSystem[]; points: RacePoint[]; selected: number; onSelect: (index: number) => void; run: string; onReplay: () => void
   tileOrder: string[]; tileDetail: (system: string, point: RacePoint) => ReactNode
+  /** Details behind the title's (i): method, sources, footnotes. */
+  info?: ReactNode
+  /** Shown in place of the chart and the tiles while set (e.g. the values as a table). */
+  extra?: ReactNode
+  /** Race on the log axis too (no linear race, no morph): the fastest bar stays readable throughout. */
+  logRace?: boolean
 }) {
   const values = points.flatMap(p => systems.map(s => p.systems[s.key]?.medianMs).filter((v): v is number => v !== undefined))
   const slowest = values.length ? Math.max(...values) : 0
@@ -175,6 +177,10 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const wasRunning = useRef(false)
   // The race runs on a linear axis; half a second after it ends, the axis morphs into log on its own.
   useEffect(() => {
+    if (logRace) {
+      wasRunning.current = running
+      return
+    }
     if (running) {
       cancelMorph()
       setLambda(1)
@@ -184,7 +190,7 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
       animateTo(0, MORPH_DELAY_MS)
     }
     wasRunning.current = running
-  }, [running, cancelMorph, setLambda, animateTo])
+  }, [running, cancelMorph, setLambda, animateTo, logRace])
 
   const width = 760, height = 320, left = 64, right = 16, top = 30, bottom = 44
   const plotWidth = width - left - right, base = height - bottom
@@ -193,13 +199,13 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const lo = values.length ? 10 ** Math.floor(Math.log10(Math.min(...values))) : 1
   const hi = Math.max(slowest * 1.12, lo * 10)
   const position = (v: number) => {
-    if (running) return v / linearMax
+    if (running && !logRace) return v / linearMax
     const ratio = Math.max(v, lo) / lo, range = hi / lo
     return lambda < 1e-3 ? Math.log(ratio) / Math.log(range) : (ratio ** lambda - 1) / (range ** lambda - 1)
   }
   const y = (v: number) => base - (base - top) * position(v)
   const morphing = !running && lambda > 1e-3 && lambda < 1 - 1e-3
-  const gridSets = running ? [{ key: 'linear', ticks: linearTicks(linearMax), opacity: 1 }] : [
+  const gridSets = running && !logRace ? [{ key: 'linear', ticks: linearTicks(linearMax), opacity: 1 }] : [
     { key: 'linear', ticks: linearTicks(hi), opacity: clamp01((lambda - .3) / .5) },
     { key: 'log', ticks: decades([lo, hi]), opacity: clamp01((.8 - lambda) / .5) },
   ]
@@ -218,7 +224,7 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const start = startSpeed(slowest)
   const loop = point.pierceLoop
   const changeScale = (next: Scale) => {
-    if (running) skip()
+    if (running && !logRace) skip()
     setTarget(next)
     animateTo(next === 'linear' ? 1 : 0)
   }
@@ -228,28 +234,29 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   return <section className="demo-panel demo-race" aria-labelledby="race-title">
     <div className="demo-race-head">
       <div>
-        <h2 id="race-title">Query time on a stopwatch</h2>
-        <p className="demo-muted">All systems start together. A bar stops growing when that system has its answer.</p>
+        <h2 id="race-title">Query time {info && <InfoTip label="About the race">{info}
+          <p>All systems start together; a bar stops growing when that system has its answer.{' '}
+            {target === 'log' ? 'Log time axis: every gridline is 10× the one below. Linear shows the true proportions.'
+              : 'Linear time axis: a bar twice as tall took twice as long.'}{' '}
+            The race {start < 1 ? `starts in slow motion (1/${Math.round(1 / start)} speed), because it takes only ${raceMs(slowest)} in total`
+              : 'runs in real time'}; when systems are still running after {SPEED_STEP_MS / 1000} seconds it fast-forwards 10× at a time, as the badge says.</p>
+        </InfoTip>}</h2>
       </div>
       <div className="demo-race-controls">
         <div className="demo-segmented" role="group" aria-label="Time axis">
           {(['linear', 'log'] as Scale[]).map(option => <button key={option} type="button" aria-pressed={target === option}
             onClick={() => changeScale(option)}>{option === 'linear' ? 'Linear' : 'Log'}</button>)}
         </div>
-        {running ? <button type="button" className="demo-ghost" onClick={skip}>Skip to end</button>
+        {running ? <button type="button" className="demo-ghost" onClick={skip}>Skip</button>
           : <button type="button" className="demo-ghost" onClick={onReplay}>Replay</button>}
       </div>
     </div>
     <div className="demo-stopwatch" role="timer" aria-live="off">
       <span className="demo-stopwatch-time">{stopwatch(Math.min(clock, slowest))}</span>
-      <span className="demo-speed" data-speed={running ? speedKind(speed) : morphing ? 'scale' : 'done'}>
-        {running ? speedLabel(speed) : morphing ? (target === 'log'
-          ? 'Switching to a log axis · each gridline 10× the one below' : 'Switching to a linear axis') : 'Finished'}</span>
+      {(running || morphing) && <span className="demo-speed" data-speed={running ? speedKind(speed) : 'scale'}>
+        {running ? speedLabel(speed) : target === 'log' ? 'To log axis' : 'To linear axis'}</span>}
     </div>
-    <ul className="demo-race-legend" aria-label="Systems">
-      {systems.map(s => <li key={s.key}><i style={{ background: s.color }} />{s.name}<small>{s.where}</small></li>)}
-    </ul>
-    <div className="demo-race-chart">
+    {extra ?? <><div className="demo-race-chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img"
         aria-label={`Median query time per system for each block, ${target === 'linear' ? 'linear' : 'logarithmic'} scale. ${points.map(p =>
           `${p.label}: ${systems.map(s => `${s.name} ${p.systems[s.key]?.medianMs !== undefined ? raceMs(p.systems[s.key].medianMs!) : 'not measured'}`).join(', ')}`).join('. ')}`}>
@@ -298,33 +305,25 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
           : <span>{statusText(hovered.systems[hover.system])}</span>}
       </div>}
     </div>
-    <p className="demo-muted">{running || target === 'linear'
-      ? <>Linear time axis: a bar twice as tall took twice as long. During the race the axis zooms out with the stopwatch,
-        so finished bars shrink while slower systems keep going. The race {start < 1 ? `starts in slow motion (1/${Math.round(1 / start)} speed), because it takes only ${raceMs(slowest)} in total`
-          : 'runs in real time'}; when systems are still running after {SPEED_STEP_MS / 1000} seconds it fast-forwards 10× at a time, as the badge says.</>
-      : <>Logarithmic time axis: every gridline is 10× the one below, so the small times stay readable. Linear shows the true proportions.</>}
-      {' '}Click a block to select it.</p>
     <ol className="demo-finish" aria-label={`Results for ${point.label}`}>
       {tileOrder.map(key => {
         const result = point.systems[key], value = result?.medianMs
         const done = value !== undefined && clock >= value
         const meanwhile = key !== 'pierce' && done ? answersBy(loop, value!) : undefined
         const pierceSoFar = key === 'pierce' && loop ? answersBy(loop, Math.min(clock, loop.windowMs)) : undefined
-        return <li key={key} data-done={done || undefined}>
+        const where = systems.find(s => s.key === key)?.where
+        const titleText = [where, meanwhile !== undefined ? `Meanwhile Pierce answered ${meanwhile.toLocaleString('en-US')}× back to back (same session, query time only)` : '',
+          pierceSoFar !== undefined ? `${pierceSoFar.toLocaleString('en-US')} answers back to back ${clock < loop!.windowMs ? 'so far' : 'in ' + raceMs(loop!.windowMs)}` : ''].filter(Boolean).join('. ')
+        return <li key={key} data-done={done || undefined} title={titleText}>
           <span className="demo-finish-name"><i style={{ background: color(key) }} />{name(key)}</span>
           {value === undefined ? <span className="demo-muted">{statusText(result)}</span>
             : done ? <>
               <span className="demo-finish-time">{raceMs(value)}</span>
-              <span className="demo-finish-ratio">{key === 'pierce' ? (isFastest(point) ? 'finished first' : '') : versusPierce(point, key)}</span>
-              {meanwhile !== undefined && <span className="demo-finish-count" title="Measured in the same session: Pierce ran this query back to back; this many answers fit into this time, counting query time only">
-                Meanwhile Pierce answered <strong>{meanwhile.toLocaleString('en-US')}×</strong></span>}
+              <span className="demo-finish-ratio">{key === 'pierce' ? '' : versusPierce(point, key)}</span>
             </> : <span className="demo-muted">running…</span>}
-          {pierceSoFar !== undefined && <span className="demo-finish-count" title="Measured: Pierce ran this query back to back until its query times passed the slowest baseline's median">
-            {clock < loop!.windowMs ? 'Answers so far, back to back' : `Answers in ${raceMs(loop!.windowMs)}, back to back`}
-            {' '}<strong>{pierceSoFar.toLocaleString('en-US')}</strong></span>}
           {tileDetail(key, point)}
         </li>
       })}
-    </ol>
+    </ol></>}
   </section>
 }

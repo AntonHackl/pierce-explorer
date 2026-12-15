@@ -131,6 +131,8 @@ function DemoStage({ data, scenario, dataSteps, onScenario }: {
   const inside = useInside(data, live, scenario === 'inside', floor, openDrawer)
   const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
   const onBuilding = buildingTabs.includes(scenario)
+  const [paperSeen, setPaperSeen] = useState(scenario === 'paper-scale')
+  useEffect(() => { if (scenario === 'paper-scale') setPaperSeen(true) }, [scenario])
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -178,7 +180,9 @@ function DemoStage({ data, scenario, dataSteps, onScenario }: {
       <div className="demo-corner">
         <button type="button" className="demo-ghost" onClick={() => setReset(value => value + 1)} title="Fit the building (F)">Fit view</button>
       </div>
-    </> : <PaperScaleTab data={data} live={live} />}
+    </> : null}
+    {/* At scale stays mounted once shown, so its race and live result survive a tab switch. */}
+    {paperSeen && <PaperScaleTab data={data} live={live} hidden={tab !== null} />}
     {status && <p className="demo-status" role="status">{status}</p>}
   </div>
 }
