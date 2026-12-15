@@ -107,6 +107,30 @@ class DemoQueryTests(unittest.TestCase):
         with self.assertRaises(QueryError):
             side_mask(MANIFEST, {"discipline": "structure", "floors": [2]}, index)
 
+    def test_element_ids_mask_one_side(self):
+        from backend.demo_query import QueryError, answer, side_mask, stored_masks, worker_masks
+
+        one = {"discipline": "plumbing", "ids": [2]}
+        self.assertEqual(side_mask(MANIFEST, one).tolist(), [False, False, True])
+        # With classes (or floors) the mask is the intersection: element 1 is a fitting, not a segment.
+        self.assertEqual(side_mask(MANIFEST, {**one, "ids": [1, 2], "classes": ["IfcFlowSegment"]}).tolist(),
+                         [False, False, True])
+        index = {"elements": {"structure": [0, 1], "plumbing": [1, 1, 0]}}
+        self.assertEqual(side_mask(MANIFEST, {**one, "ids": [0, 2], "floors": [1]}, index).tolist(),
+                         [True, False, False])
+        for bad in ([], [3], [-1]):
+            with self.assertRaises(QueryError):
+                side_mask(MANIFEST, {**one, "ids": bad})
+        # Asked in the other order, the element's mask goes to the stored B side.
+        mask_a, mask_b = stored_masks(MANIFEST, one, {"discipline": "structure"})
+        self.assertEqual((mask_a, mask_b.tolist()), (None, [False, False, True]))
+        self.assertEqual(worker_masks(mask_a, mask_b), {"maskB": "BA=="})
+        moved = answer(MANIFEST, {"discipline": "structure"}, one, np.array([[0, 0], [0, 2], [1, 2]]),
+                       move={"side": "b", "vector": [0, 0, 0.1]})
+        self.assertEqual(moved["pairs"], [[0, 2, 0], [1, 2, 0]])
+        self.assertIn("WHERE b.id IN (2)", moved["query"]["sql"])
+        self.assertEqual(moved["selection"]["b"], {"elements": 1, "of": 3, "edges": None})
+
 
 @unittest.skipIf(np is None, "Install numpy for the demo query tests")
 class DirectionBitsTests(unittest.TestCase):

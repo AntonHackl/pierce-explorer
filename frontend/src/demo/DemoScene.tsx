@@ -7,14 +7,16 @@ import { IfcLoader, megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import type { LoadedChunk, Marker, Outline, Ray } from './sceneCore'
 import {
-  applyHighlights, chunkBytes, clearGroup, createCameraRig, installPointer, loadChunk, markerDots, outlineBoxes,
-  rayLines, setMaterialOpacity, surfaceMaterial, toBox, updateDepthRange,
+  applyHighlights, chunkBytes, clearGroup, createCameraRig, elementGeometry, installPointer, loadChunk, markerDots,
+  outlineBoxes, rayLines, setMaterialOpacity, surfaceMaterial, toBox, updateDepthRange,
 } from './sceneCore'
 
 export type { Marker, Outline, Ray } from './sceneCore'
 export type LayerStyle = { visible: boolean; opacity: number }
 /** Elements drawn in one colour. Later entries win when an element appears twice. */
 export type Highlight = { key: string; color: string; opacity?: number; elements: [Discipline, number][] }
+/** One element split out of its chunk and drawn on its own, translated by `vector` (Move & recheck). */
+export type MovedElement = { discipline: Discipline; id: number; vector: Point; color: string }
 
 /** What a tab wants the shared scene to show. */
 export type SceneView = {
@@ -30,6 +32,8 @@ export type SceneView = {
   /** Fly to this box whenever `at` changes. */
   focus: { box: [Point, Point]; at: number } | null
   floor: number | null
+  /** Hidden in its chunk and drawn again as its own mesh, moved. */
+  moved?: MovedElement | null
 }
 
 type Props = SceneView & {
@@ -90,6 +94,13 @@ export function DemoScene(props: Props) {
     const materials = Object.fromEntries(disciplines.map(discipline =>
       [discipline, surfaceMaterial(new THREE.Color(layerColors[discipline]).getHex())])) as Record<Discipline, THREE.MeshLambertMaterial>
     let highlightMaterials: THREE.MeshLambertMaterial[] = []
+    // The moved element: its range is drawn with a hidden material in its chunk, and its own mesh in `movedGroup`.
+    const hiddenMaterial = surfaceMaterial(0xffffff)
+    setMaterialOpacity(hiddenMaterial, 0)
+    const movedMaterial = surfaceMaterial(0xffffff)
+    const movedGroup = new THREE.Group()
+    scene.add(movedGroup)
+    let movedKey = ''
     const loaded: LoadedChunk[] = []
     const sceneBounds = new THREE.Box3()
     const viewBounds = new THREE.Box3()
@@ -128,6 +139,20 @@ export function DemoScene(props: Props) {
       view.highlights.forEach((entry, index) => {
         for (const [discipline, id] of entry.elements) highlighted.set(discipline + ':' + id, index + 1)
       })
+      const moved = view.moved ?? null
+      const nextMovedKey = moved ? moved.discipline + ':' + moved.id : ''
+      if (moved) highlighted.set(nextMovedKey, highlightMaterials.length + 1)
+      if (nextMovedKey !== movedKey) {
+        clearGroup(movedGroup, false)
+        movedKey = nextMovedKey
+        const chunk = moved && loaded.find(item => item.descriptor.discipline === moved.discipline
+          && item.descriptor.ranges.some(range => range.id === moved.id))
+        if (moved && chunk) movedGroup.add(new THREE.Mesh(elementGeometry(chunk, moved.id), movedMaterial))
+      }
+      if (moved) {
+        movedGroup.position.set(...moved.vector)
+        movedMaterial.color.set(moved.color)
+      }
 
       const section = view.floor === null ? undefined : view.floors[view.floor]?.bounds
       const zMin = section ? section[0] - sectionBias : -Infinity
@@ -143,7 +168,7 @@ export function DemoScene(props: Props) {
       for (const item of loaded) {
         const discipline = item.descriptor.discipline as Discipline
         const style = view.layers[discipline]
-        const lit = applyHighlights(item, materials[discipline], highlightMaterials,
+        const lit = applyHighlights(item, materials[discipline], [...highlightMaterials, hiddenMaterial],
           id => highlighted.get(discipline + ':' + id) ?? 0)
         const bounds = item.mesh.geometry.boundingBox!
         const inSection = bounds.max.z >= zMin && bounds.min.z <= zMax
@@ -255,15 +280,16 @@ export function DemoScene(props: Props) {
       removePointer()
       controls.dispose()
       clearGroup(overlay)
+      clearGroup(movedGroup, false)
       for (const item of loaded) item.mesh.geometry.dispose()
-      for (const material of [...Object.values(materials), ...highlightMaterials]) material.dispose()
+      for (const material of [...Object.values(materials), ...highlightMaterials, hiddenMaterial, movedMaterial]) material.dispose()
       renderer.dispose()
       renderer.domElement.remove()
     }
   }, [bundleId, chunks])
 
-  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset } = props
-  useEffect(() => { tools.current?.update() }, [layers, highlights, markers, outlines, rays, offsets, activeKey, floor])
+  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset, moved } = props
+  useEffect(() => { tools.current?.update() }, [layers, highlights, markers, outlines, rays, offsets, activeKey, floor, moved])
   useEffect(() => { tools.current?.focus() }, [focus?.at])
   useEffect(() => { if (reset) tools.current?.fitAll() }, [reset])
 

@@ -63,12 +63,43 @@ export function applyHighlights(item: LoadedChunk, base: THREE.Material, extra: 
   return true
 }
 
-export function clearGroup(group: THREE.Object3D) {
+/** Removes and disposes a group's children; `materials` false keeps their (shared) materials. */
+/** One element's triangles from a loaded chunk, as a geometry of its own (its vertices copied, so disposing it
+ *  never touches the chunk's buffers). */
+export function elementGeometry(item: LoadedChunk, id: number) {
+  const source = item.mesh.geometry
+  const positions = source.getAttribute('position') as THREE.BufferAttribute
+  const index = source.getIndex()!
+  const remap = new Map<number, number>()
+  const vertices: number[] = []
+  const triangles: number[] = []
+  for (const range of item.descriptor.ranges) {
+    if (range.id !== id) continue
+    for (let i = range.first * 3; i < (range.first + range.count) * 3; i++) {
+      const vertex = index.getX(i)
+      let next = remap.get(vertex)
+      if (next === undefined) {
+        next = remap.size
+        remap.set(vertex, next)
+        vertices.push(positions.getX(vertex), positions.getY(vertex), positions.getZ(vertex))
+      }
+      triangles.push(next)
+    }
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+  geometry.setIndex(triangles)
+  geometry.computeVertexNormals()
+  geometry.computeBoundingBox()
+  return geometry
+}
+
+export function clearGroup(group: THREE.Object3D, materials = true) {
   for (const child of [...group.children]) {
     if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments || child instanceof THREE.Points) {
       child.geometry.dispose()
       const material = child.material as THREE.Material | THREE.Material[]
-      for (const item of Array.isArray(material) ? material : [material]) item.dispose()
+      if (materials) for (const item of Array.isArray(material) ? material : [material]) item.dispose()
     }
     child.removeFromParent()
   }

@@ -16,7 +16,7 @@ import { DemoScene } from './DemoScene'
 import { ExplainPanel } from './Explain'
 import { RequestQueue, useQueueState } from './requestQueue'
 import type { DemoData, DrawerKind, TabOutput } from './tab'
-import type { BuildingSummary, DemoManifest, FireManifest } from './api'
+import type { BuildingSummary, DemoManifest, ElementRef, FireManifest } from './api'
 import { demoApi } from './api'
 import { buildingSentence } from './copy'
 import { InfoTip } from './kit'
@@ -88,7 +88,7 @@ export function DemoApp() {
     <ExplorerHeader scenario={scenario} onScenario={navigate} />
     {error ? <div className="demo-empty" role="alert"><p>{error}</p></div>
       : !data ? <div className="demo-stage"><LoaderOnly steps={steps} /></div>
-        : <DemoStage data={data} scenario={scenario} dataSteps={steps} />}
+        : <DemoStage data={data} scenario={scenario} dataSteps={steps} onScenario={navigate} />}
   </main>
 }
 
@@ -105,7 +105,13 @@ function LoaderOnly({ steps }: { steps: LoadStep[] }) {
   </div>
 }
 
-function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Scenario; dataSteps: LoadStep[] }) {
+/** useAsk with the optional `onMove` (Fire check → Move & recheck), typed so it compiles before and after that
+ *  parameter exists in AskTab.tsx. */
+const useAskWithMove = useAsk as (...args: [...Parameters<typeof useAsk>, ...unknown[]]) => TabOutput
+
+function DemoStage({ data, scenario, dataSteps, onScenario }: {
+  data: DemoData; scenario: Scenario; dataSteps: LoadStep[]; onScenario: (next: Scenario) => void
+}) {
   const [drawer, setDrawer] = useState<DrawerKind | null>(null)
   const [floor, setFloor] = useState<number | null>(null)
   const [reset, setReset] = useState(0)
@@ -114,8 +120,14 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
 
   // Every tab keeps its state while another is shown.
   const live = useSourceChoice(data)
-  const ask = useAsk(data, live, scenario === 'ask', floor, setFloor, openDrawer)
-  const whatIf = useWhatIf(data, live, scenario === 'what-if', floor, openDrawer)
+  // An element chosen in Fire check to move alone in Move & recheck.
+  const [moveRequest, setMoveRequest] = useState<{ ref: ElementRef; at: number } | null>(null)
+  const onMove = useCallback((ref: ElementRef) => {
+    setMoveRequest({ ref, at: performance.now() })
+    onScenario('what-if')
+  }, [onScenario])
+  const ask = useAskWithMove(data, live, scenario === 'ask', floor, setFloor, openDrawer, onMove)
+  const whatIf = useWhatIf(data, live, scenario === 'what-if', floor, openDrawer, moveRequest)
   const inside = useInside(data, live, scenario === 'inside', floor, openDrawer)
   const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
   const onBuilding = buildingTabs.includes(scenario)
@@ -137,8 +149,9 @@ function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Sc
   // close-up sets its own focus.
   const previousScenario = useRef(scenario)
   useEffect(() => {
-    if (previousScenario.current !== scenario && buildingTabs.includes(scenario)) setReset(value => value + 1)
+    if (previousScenario.current !== scenario && buildingTabs.includes(scenario) && !tab?.ownsEntryCamera) setReset(value => value + 1)
     previousScenario.current = scenario
+    // Only on a tab switch.
   }, [scenario])
 
   const scene = tab?.scene ?? ask.scene

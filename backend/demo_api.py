@@ -87,6 +87,8 @@ class Side(BaseModel):
     discipline: Discipline
     classes: Optional[List[str]] = None
     floors: Optional[List[int]] = None
+    # Element indices of this discipline (e.g. the one element a What-if moves); a mask like classes and floors.
+    ids: Optional[List[int]] = Field(default=None, max_length=10_000)
 
 
 class Move(BaseModel):
@@ -106,6 +108,9 @@ class QueryRequest(BaseModel):
     containment: Optional[Literal["bInA", "aInB"]] = None
     offset: Optional[Move] = None
     source: Source = "replay"
+    # False: live, one untimed pass for the pairs only (no warm-up, no timed passes, no direction runs). The pairs
+    # are the same; the response carries no query time (metrics.timed is false).
+    timed: bool = True
 
 
 class ElementRef(BaseModel):
@@ -317,6 +322,17 @@ def _live(request, jobs, warmup_jobs=None, warm_hold_s=WARM_HOLD_S):
         raise
 
 
+def _untimed(request, job):
+    """One pass of one job, under the runner's lock: no warm-up, no timed passes (QueryRequest.timed false)."""
+    try:
+        [result] = request.app.state.pierce_runner.run_ifc_matrix([job])
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+    return result
+
+
 # Pair counts seen at moved positions, per job key and masks: {(key, masks): {worker offset: count}}. The recorded
 # count bounds an unmoved query exactly, but a move can find more pairs (the grid estimate ignores moves), so a
 # moved query is sized from the count at the nearest offset already run when that is larger (plan C2).
@@ -496,10 +512,14 @@ def query(body: QueryRequest, request: Request):
         # A pair's first containment query builds its containment data (up to 2.9 s per dataset, outside the timer):
         # never skip the warm-up before it.
         hold = WARM_HOLD_S if not containing or _containment_built(runner, job) else 0.0
-        [result], warmup = _live(request, [job], warmup_jobs=everything + warmers, warm_hold_s=hold)
+        if body.timed:
+            [result], warmup = _live(request, [job], warmup_jobs=everything + warmers, warm_hold_s=hold)
+        else:
+            # The fast path for the pairs alone: one untimed pass, nothing warmed up, timed or attributed.
+            result, warmup = _untimed(request, job), None
         pairs = np.asarray(result["pairs"], dtype=np.int64).reshape(-1, 2)
         flags = np.asarray(result["flags"], dtype=np.uint8) if containing else None
-        if predicate != "containment":
+        if predicate != "containment" and body.timed:
             # Two more runs, one per direction, untimed: overlap runs that attribute each overlap pair. They never
             # enter a timing.
             from_a, from_b = runner.ifc_directions([job])[job[0]]
@@ -535,7 +555,10 @@ def query(body: QueryRequest, request: Request):
         directions = getattr(runner, "last_directions", None)
         directions = directions.get(job[0]) if isinstance(directions, dict) and predicate != "containment" else None
         metrics = {**_metrics(result, runner, directions=directions, sizing=sizing), "warmup": warmup}
-        if predicate != "containment":
+        if not body.timed:
+            # One cold pass: its time is no measurement, so none is reported.
+            metrics.update(queryMs=None, runsMs=None, phasesMs=None, traceDirectionsMs=None, timed=False)
+        elif predicate != "containment":
             metrics["directionRuns"] = "two extra untimed overlap runs, one per direction"
     elif containing:
         rows, ambiguous = _recorded_inside(stored, tested, None)
