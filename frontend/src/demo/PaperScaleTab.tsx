@@ -6,7 +6,8 @@ import type { SourceChoice } from './LiveControls'
 import type { RacePoint, RaceSystem } from './Race'
 import { RaceChart, answersBy, raceMs } from './Race'
 import type { Provenance } from './SourceTag'
-import { SourceTag, dateOf } from './SourceTag'
+import { dateOf } from './SourceTag'
+import { InfoTip, Placeholder, SourceDot } from './kit'
 import { describeError } from './client'
 import type { DemoData } from './tab'
 import type { PaperScale, PaperScaleLive } from './api'
@@ -44,20 +45,15 @@ const racePoints: RacePoint[] = recorded.points.map(point => ({
     key === 'pierce' ? { ...point.systems.pierce, medianMs: point.pierceLoop.queryMedianMs } : point.systems[key]])),
 }))
 
-/** A system's own lines in its finish tile: its pairs against the agreed set, and its source. */
-function tileDetail(key: string, race: RacePoint) {
-  const point = recorded.points.find(item => item.id === race.id)!
-  const system = point.systems[key as SystemKey]
+/** A system's pairs on one block against the agreed set, for the race's (i). */
+function pairsText(key: SystemKey, point: Point) {
+  const system = point.systems[key]
   const pairs = key === 'face' || key === 'touch' ? point.pairSets[key] : system.pairs
-  const difference = pairs === undefined ? null : pairs - point.pairs
-  return <>
-    {key === 'pierce' && <span className="demo-finish-pairs" title="The bar and the ratios on the other tiles use this median">
-      Median of {count(point.pierceLoop.completedMs.length)} queries back to back</span>}
-    {pairs !== undefined && <span className="demo-finish-pairs">{key === 'tdbase'
-      ? <>Reports {count(pairs)} pairs{difference ? <> ({difference > 0 ? count(difference) + ' more' : count(-difference) + ' fewer'} than the agreed {count(point.pairs)})</> : ', the agreed count'}</>
-      : difference === 0 ? <>The same {count(point.pairs)} pairs</> : <>{count(pairs)} pairs</>}</span>}
-    <SourceTag source={baselineTag(key as SystemKey)} />
-  </>
+  if (pairs === undefined) return null
+  const difference = pairs - point.pairs
+  return key === 'tdbase'
+    ? `reports ${count(pairs)} pairs${difference ? ` (${difference > 0 ? count(difference) + ' more' : count(-difference) + ' fewer'} than the agreed ${count(point.pairs)})` : ', the agreed count'}`
+    : difference === 0 ? `the same ${count(point.pairs)} pairs` : `${count(pairs)} pairs`
 }
 
 /** Pierce live on one block, through the GPU queue. */
@@ -88,7 +84,7 @@ function useLiveRun(data: DemoData) {
   return { running, elapsed: running ? now - running.started : 0, result, error, run }
 }
 
-export function PaperScaleTab({ data, live }: { data: DemoData; live: SourceChoice }) {
+export function PaperScaleTab({ data, live, hidden }: { data: DemoData; live: SourceChoice; hidden?: boolean }) {
   const [selected, setSelected] = useState(1)
   const [replays, setReplays] = useState(0)
   const [table, setTable] = useState(false)
@@ -97,110 +93,94 @@ export function PaperScaleTab({ data, live }: { data: DemoData; live: SourceChoi
   const [block, setBlock] = useState<LiveBlock>(liveBlocks.includes(point.id as LiveBlock) ? point.id as LiveBlock : liveBlocks[0])
   const [windowMs, setWindowMs] = useState(3000)
   const liveRun = useLiveRun(data)
+  const blockFacts = <>{count(point.vessels)} {point.vessels === 1 ? 'vessel' : 'vessels'} × {count(point.nuclei)} nuclei</>
 
-  return <div className="demo-page">
-    <section className="demo-panel" aria-label="At paper scale">
-      <p className="demo-eyebrow">At paper scale</p>
-      <p>The paper’s join of vessels and nuclei, cut into blocks of 1, 27 and 125 vessels. Pierce and three baselines
-        answer the same join on the same blocks, recorded in one session.</p>
-      <div className="demo-segmented demo-block-picker" role="group" aria-label="Block">
-        {recorded.points.map((item, index) => <button key={item.id} type="button" aria-pressed={index === selected}
-          onClick={() => setSelected(index)}>{blockLabel(item.id)}</button>)}
-      </div>
-      <p className="demo-facts-line">
-        <span><strong>{count(point.vessels)}</strong> {point.vessels === 1 ? 'vessel' : 'vessels'}</span>
-        <span><strong>{count(point.nuclei)}</strong> nuclei</span>
-        <span><strong>{count(point.triangles)}</strong> triangles</span>
-        <span><strong>{count(point.pairs)}</strong> overlapping pairs</span>
-        <SourceTag source={pierceRecorded} />
-      </p>
-      <p className="demo-muted">{recorded.method.verified}</p>
-    </section>
+  const raceInfo = <>
+    <p>The paper’s join of vessels and nuclei, cut into blocks of 1, 27 and 125 vessels. Pierce and three baselines
+      answer the same join on the same blocks, recorded in one session. Click a block under the chart to select it.</p>
+    <p>{recorded.method.verified}</p>
+    <ul>
+      <li><strong>Pierce:</strong> the median query of its back-to-back loop. {recorded.method.loop}
+        {' '}On the {blockLabel(point.id)}: {count(point.pierceLoop.completedMs.length)} queries.</li>
+      {(['tdbase', 'face', 'touch'] as const).map(key => <li key={key}>
+        <strong>{systems.find(item => item.key === key)!.name}:</strong> {recorded.method[key]}
+        {pairsText(key, point) && <> On the {blockLabel(point.id)}: {pairsText(key, point)}.</>}</li>)}
+    </ul>
+    <p><strong>Ratios:</strong> each baseline’s median against the median query of Pierce’s back-to-back loop, measured in
+      the same session. Hover a bar for how many answers Pierce gave meanwhile. The live run on the right is another
+      session and is never part of a ratio.</p>
+    <p>Recorded {date} on {recorded.hardware.gpu} and {recorded.hardware.cpu} ({recorded.hardware.threads} threads). Data:
+      {' '}{recorded.source.dataset}, revision {recorded.source.revision.slice(0, 12)}.</p>
+  </>
 
+  return <div className="demo-page demo-scale" hidden={hidden}>
     <RaceChart systems={systems} points={racePoints} selected={selected} onSelect={setSelected} run={String(replays)}
-      onReplay={() => setReplays(value => value + 1)} tileOrder={tileOrder} tileDetail={tileDetail} />
+      onReplay={() => setReplays(value => value + 1)} tileOrder={tileOrder} logRace info={raceInfo}
+      tileDetail={key => <SourceDot source={baselineTag(key as SystemKey)} />}
+      extra={table ? <ValuesTable /> : undefined} />
 
-    <section className="demo-panel" aria-label="Outside the query time">
-      <p className="demo-eyebrow">Outside the query time · {blockLabel(point.id)}</p>
-      <dl className="demo-facts">
-        <dt>Reading and uploading both .pre files</dt><dd>{raceMs(point.pierceLoadMs)}</dd>
-        <dt>Building both BVHs</dt><dd>{raceMs(point.pierceBvhMs)}</dd>
-        <dt>Peak GPU memory while querying</dt><dd>{gib(point.peakGpuBytes)}</dd>
-      </dl>
-      <p className="demo-muted">None of these is in the query times above. Loading and building come from one untimed run of
-        Pierce’s command-line tool. Peak memory is the device’s memory in use at its peak while the worker repeats the
-        query, minus its use before the worker started, sampled every 20 ms in a separate untimed run.{' '}
-        <SourceTag source={pierceRecorded} /></p>
-    </section>
+    <div className="demo-scale-side">
+      <section className="demo-panel" aria-label="The block">
+        <p className="demo-eyebrow">{blockLabel(point.id)} <InfoTip label="The block" side="left">
+          <p>{blockFacts}, {count(point.triangles)} triangles, {count(point.pairs)} overlapping pairs (Pierce, recorded {date}).</p>
+          <p><strong>Outside the query time</strong>, Pierce on this block: reading and uploading both .pre files
+            {' '}{raceMs(point.pierceLoadMs)}; building both BVHs {raceMs(point.pierceBvhMs)}; peak GPU memory while
+            querying {gib(point.peakGpuBytes)}. Loading and building come from one untimed run of Pierce’s command-line
+            tool; peak memory is the device’s memory in use at its peak while the worker repeats the query, minus its
+            use before the worker started, sampled every 20 ms in a separate untimed run.</p>
+        </InfoTip></p>
+        <div className="demo-scale-picture"><Placeholder what={`a picture of the ${blockLabel(point.id)}: vessels and nuclei`}><></></Placeholder></div>
+        <p className="demo-scale-facts">{blockFacts} <SourceDot source={pierceRecorded} /></p>
+        <button type="button" className="demo-link" aria-expanded={table} onClick={() => setTable(value => !value)}>
+          {table ? 'Chart' : 'Values'}</button>
+      </section>
 
-    <section className="demo-panel" aria-label="Run Pierce live">
-      <p className="demo-eyebrow">Run Pierce live</p>
-      <p className="demo-muted">Loads a block next to the building, warms up for 1 s, then queries back to back until the
-        queries’ own time fills the window. A new session: its numbers stand apart from the race above.</p>
-      <div className="demo-params">
-        <div className="demo-param">
-          <span className="demo-param-label">Block</span>
-          <div className="demo-chips" role="group" aria-label="Block to run live">
-            {liveBlocks.map(id => <button key={id} type="button" className="demo-chip" aria-pressed={block === id}
-              disabled={Boolean(liveRun.running)} onClick={() => setBlock(id)}>{blockLabel(id)}</button>)}
-          </div>
+      <section className="demo-panel" aria-label="Run Pierce live">
+        <div className="demo-chips" role="group" aria-label="Block to run live">
+          {liveBlocks.map(id => <button key={id} type="button" className="demo-chip" aria-pressed={block === id}
+            disabled={Boolean(liveRun.running)} onClick={() => setBlock(id)}>{blockLabel(id)}</button>)}
         </div>
-        <div className="demo-param">
-          <span className="demo-param-label">Query time to fill</span>
-          <div className="demo-chips" role="group" aria-label="Window">
-            {windows.map(value => <button key={value} type="button" className="demo-chip" aria-pressed={windowMs === value}
-              disabled={Boolean(liveRun.running)} onClick={() => setWindowMs(value)}>{value / 1000} s</button>)}
-          </div>
+        <div className="demo-actions">
+          <button type="button" className="demo-button" disabled={live.replayOnly || Boolean(liveRun.running)}
+            title={live.replayOnly ? 'This backend serves recordings only, so nothing runs live here.' : undefined}
+            onClick={() => liveRun.run(block, windowMs)}>{liveRun.running ? 'Running…' : 'Run Pierce live'}</button>
+          <InfoTip label="The live run" side="left">
+            <p>Loads the block next to the building, warms up for 1 s, then queries back to back until the queries’ own
+              time fills the window. Each query is one round trip to the worker, so the run takes longer than its query
+              time. A new session: its numbers stand apart from the recorded race and are never part of a ratio.</p>
+            <div className="demo-chips" role="group" aria-label="Query time to fill">
+              {windows.map(value => <button key={value} type="button" className="demo-chip" aria-pressed={windowMs === value}
+                disabled={Boolean(liveRun.running)} onClick={() => setWindowMs(value)}>{value / 1000} s of query time</button>)}
+            </div>
+            {live.replayOnly && <p>This backend serves recordings only, so nothing runs live here.</p>}
+          </InfoTip>
         </div>
-      </div>
-      <div className="demo-actions">
-        <button type="button" className="demo-button" disabled={live.replayOnly || Boolean(liveRun.running)}
-          onClick={() => liveRun.run(block, windowMs)}>{liveRun.running ? 'Running…' : 'Run Pierce live'}</button>
-      </div>
-      {live.replayOnly && <p className="demo-muted">This backend serves recordings only, so nothing runs live here.</p>}
-      {liveRun.running && <p className="demo-live-notice" role="status">
-        <span className="demo-live-spinner" aria-hidden="true" />
-        Running the {blockLabel(liveRun.running.block)} live: {(liveRun.elapsed / 1000).toFixed(1)} s so far. Each query is
-        one round trip to the worker, so the run takes longer than its {liveRun.running.windowMs / 1000} s of query time.
-      </p>}
-      {liveRun.error && <p className="demo-error" role="alert">{liveRun.error}</p>}
-      {liveRun.result && <LiveResult result={liveRun.result} />}
-    </section>
-
-    <section className="demo-panel" aria-label="Values">
-      <button type="button" className="demo-link" aria-expanded={table} onClick={() => setTable(value => !value)}>
-        {table ? 'Hide the values' : 'Show the values as a table'}</button>
-      {table && <ValuesTable />}
-    </section>
-
-    <footer className="demo-footnote demo-page-foot">
-      <p><strong>Pierce in the race:</strong> the median query of its back-to-back loop. {recorded.method.loop}</p>
-      {(['tdbase', 'face', 'touch'] as const).map(key => <p key={key}>
-        <strong>{systems.find(item => item.key === key)!.name}:</strong> {recorded.method[key]}</p>)}
-      <p><strong>Pierce, 5 sized queries after 1 s warm-up</strong> (the table only): {recorded.method.pierce}</p>
-      <p><strong>Ratios:</strong> each baseline’s median against the median query of Pierce’s back-to-back loop, measured
-        in the same session. The live run below is never part of a ratio.</p>
-      <p>Recorded {date} on {recorded.hardware.gpu} and {recorded.hardware.cpu} ({recorded.hardware.threads} threads). Data:
-        {' '}{recorded.source.dataset}, revision {recorded.source.revision.slice(0, 12)}.</p>
-    </footer>
+        {liveRun.running && <p className="demo-live-notice" role="status">
+          <span className="demo-live-spinner" aria-hidden="true" />
+          {(liveRun.elapsed / 1000).toFixed(1)} s</p>}
+        {liveRun.error && <p className="demo-error" role="alert">{liveRun.error}</p>}
+        {liveRun.result && <LiveResult result={liveRun.result} />}
+      </section>
+    </div>
   </div>
 }
 
 function LiveResult({ result }: { result: PaperScaleLive }) {
   const filled = result.completedMs.at(-1) ?? 0
   return <div className="demo-live-result" aria-live="polite">
-    <p className="demo-big"><strong>{count(result.answered)}</strong> answers back to back on the {blockLabel(result.block)}</p>
-    <p className="demo-step-facts"><SourceTag source={{ kind: 'live' }} /></p>
-    <dl className="demo-facts">
-      <dt>Query time filled</dt><dd>{(filled / 1000).toFixed(2)} s of a {(result.windowMs / 1000).toLocaleString('en-US')} s window, after {result.warmupS} s of warm-up ({count(result.warmupQueries)} queries)</dd>
-      {result.queryMedianMs !== null && <><dt>One query</dt><dd>median {raceMs(result.queryMedianMs)}
-        {result.queryMinMs !== null && result.queryMaxMs !== null && <> (from {raceMs(result.queryMinMs)} to {raceMs(result.queryMaxMs)})</>}</dd></>}
-      <dt>Pairs</dt><dd>{count(result.pairs)}{result.pairsEqualRecorded === true ? <>, the same as recorded{result.recordedAt ? ' on ' + dateOf(result.recordedAt) : ''}</>
-        : result.pairsEqualRecorded === false ? <>; recorded: {count(result.recordedPairs ?? 0)}</> : null}</dd>
-      <dt>Hash table</dt><dd>sized from the {result.sizing.source === 'recorded' ? 'recorded exact count' : 'grid estimate'} ({count(result.sizing.pairs)} pairs);
-        {' '}{result.hashAttempts === 1 ? 'one attempt per query' : `up to ${result.hashAttempts} attempts`}</dd>
-      <dt>Loading the block</dt><dd>{raceMs(result.loadMs)}, not in the loop</dd>
-    </dl>
+    <p className="demo-big"><strong>{count(result.answered)}</strong> answers <SourceDot source={{ kind: 'live' }} />
+      <InfoTip label="This live run" side="left"><dl className="demo-facts">
+        <dt>Block</dt><dd>{blockLabel(result.block)}</dd>
+        <dt>Query time filled</dt><dd>{(filled / 1000).toFixed(2)} s of a {(result.windowMs / 1000).toLocaleString('en-US')} s window, after {result.warmupS} s of warm-up ({count(result.warmupQueries)} queries)</dd>
+        {result.queryMedianMs !== null && result.queryMinMs !== null && result.queryMaxMs !== null && <><dt>Range</dt>
+          <dd>from {raceMs(result.queryMinMs)} to {raceMs(result.queryMaxMs)}</dd></>}
+        <dt>Pairs</dt><dd>{count(result.pairs)}{result.pairsEqualRecorded === true ? <>, the same as recorded{result.recordedAt ? ' on ' + dateOf(result.recordedAt) : ''}</>
+          : result.pairsEqualRecorded === false ? <>; recorded: {count(result.recordedPairs ?? 0)}</> : null}</dd>
+        <dt>Hash table</dt><dd>sized from the {result.sizing.source === 'recorded' ? 'recorded exact count' : 'grid estimate'} ({count(result.sizing.pairs)} pairs);
+          {' '}{result.hashAttempts === 1 ? 'one attempt per query' : `up to ${result.hashAttempts} attempts`}</dd>
+        <dt>Loading the block</dt><dd>{raceMs(result.loadMs)}, not in the loop</dd>
+      </dl></InfoTip></p>
+    {result.queryMedianMs !== null && <p className="demo-muted">median {raceMs(result.queryMedianMs)} per query</p>}
   </div>
 }
 
@@ -220,6 +200,6 @@ function ValuesTable() {
         <td>{count(answersBy(point.pierceLoop, point.pierceLoop.windowMs) ?? 0)}</td>
       </tr>)}</tbody>
     </table>
-    <p className="demo-muted"><SourceTag source={pierceRecorded} /> Baselines: recorded {date}.</p>
+    <p className="demo-muted"><SourceDot source={pierceRecorded} label /> Baselines: recorded {date}.</p>
   </div>
 }

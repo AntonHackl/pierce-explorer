@@ -230,7 +230,10 @@ export type QueryResponse = {
 /** POST /api/demo/pair-hits: how the join finds one pair. Live only (replay: 422 not_recorded). One diagnostic run
  *  of a query restricted to the two elements, plus writing every hit: never show its time as a join time.
  *  `limit` (default 10000) caps the hits returned; hitCount counts them all. */
-export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; limit?: number; source?: Source }
+export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; limit?: number; source?: Source
+  /** Live only, without a move: the backend also writes the answer to <bundle>/pair-hits/, which replay then serves
+   *  (replay without such a recording is 422 not_recorded). */
+  record?: boolean }
 /** A traced edge: [edge index, x0, y0, z0, x1, y1, z1], scene frame (the moved side moved, the other fixed). */
 export type Ray = [number, number, number, number, number, number, number]
 export type PairHit = {
@@ -255,9 +258,11 @@ export type PairHitsResponse = {
   /** Hits in `hits` by side; hitCount counts every hit, truncated when more than `limit` were found. */
   counts: { fromA: number; fromB: number }
   hitCount: number; truncated: boolean; limit: number
-  metrics: { source: 'live'; queryMs: number | null; rawHits: number | null; activeEdges: [number, number] | null
+  metrics: { source: 'live' | 'replay'; queryMs: number | null; rawHits: number | null; activeEdges: [number, number] | null
     program: 'plain' | 'extended' | null; diagnostic: string; backendMs: number }
-  source: 'live'
+  source: 'live' | 'replay'
+  /** Replay only: when the recorded live run was made. */
+  recordedAt?: string
 }
 
 // --- what if -------------------------------------------------------------------------------------------------

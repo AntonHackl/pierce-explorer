@@ -623,6 +623,33 @@ class DemoApiTests(unittest.TestCase):
                 response = client.post("/api/demo/pair-hits", json=request)
                 self.assertEqual((response.status_code, response.json()["code"]), (422, code))
 
+    def test_recorded_pair_hits_are_replayed_in_request_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            found = {"raysA": [[4, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]], "raysB": [[9, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0]],
+                     "hits": [[1, 9, 2, 0.5, 0, 0, 0, 0, 1, 0, 1, 0, 0]], "hitCount": 1, "truncated": False,
+                     "limit": 10000, "found": True, "result": {"queryExecutionMs": 1.2}}
+            client = self.client(root, Mock(pair_hits=Mock(return_value=found)))
+            request = {"a": {"discipline": "ventilation", "id": 1}, "b": {"discipline": "structure", "id": 0}}
+            # Nothing recorded yet; a live run without record=true writes nothing.
+            self.assertEqual(client.post("/api/demo/pair-hits", json=request).json()["code"], "not_recorded")
+            live = client.post("/api/demo/pair-hits", json={**request, "source": "live"}).json()
+            self.assertFalse((directory / "pair-hits").exists())
+            client.post("/api/demo/pair-hits", json={**request, "source": "live", "record": True})
+            self.assertTrue((directory / "pair-hits" / "structure-0-ventilation-1.json").is_file())
+            replayed = client.post("/api/demo/pair-hits", json=request).json()
+            self.assertEqual((replayed["source"], replayed["metrics"]["source"]), ("replay", "replay"))
+            self.assertTrue(replayed["recordedAt"])
+            for key in ("a", "b", "rays", "hits", "counts", "found", "hitCount"):
+                self.assertEqual(replayed[key], live[key], key)
+            # Asked in the stored order: the same recording, sides swapped back.
+            stored = client.post("/api/demo/pair-hits", json={"a": request["b"], "b": request["a"]}).json()
+            self.assertEqual((stored["rays"]["a"], stored["counts"]), (live["rays"]["b"], {"fromA": 0, "fromB": 1}))
+            self.assertEqual((live["hits"][0]["from"], stored["hits"][0]["from"]), ("a", "b"))
+            # A move is never replayed.
+            moved = client.post("/api/demo/pair-hits", json={**request, "offset": {"side": "a", "vector": [0, 0, 1]}})
+            self.assertEqual(moved.json()["code"], "not_recorded")
+
     def test_replayed_sweeps_come_from_recordings_only(self):
         with tempfile.TemporaryDirectory() as root:
             directory = write_bundle(root)

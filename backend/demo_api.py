@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Literal, Optional
@@ -40,6 +41,8 @@ PAPER_SCALE_WARMUP_S = 1.0
 LIVE_RUNS = 5
 # A sweep runs this many times and reports the run with the median time; its counts must agree across runs.
 SWEEP_RUNS = 3
+# Recorded /pair-hits answers (one JSON per pair, in the stored cell's order), written by a live run with record=true.
+PAIR_HITS_DIR = "pair-hits"
 MAX_SWEEP_STEPS = 201
 # How long the GPU clock stays up after work, measured on the RTX 5070 Laptop (2026-12-11, R1's six joins; the time
 # of a pass after idling, as a multiple of a warm pass): up to 0.25 s idle a pass is as fast as a warm one (median
@@ -135,6 +138,8 @@ class PairHitsRequest(BaseModel):
     offset: Optional[Move] = None
     limit: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     source: Source = "replay"
+    # Live only, without a move: also write the answer to <bundle>/pair-hits/, which replay then serves.
+    record: bool = False
 
 
 class SweepRequest(BaseModel):
@@ -634,9 +639,17 @@ def pair_hits(body: PairHitsRequest, request: Request):
         offset = demo_query.stored_offset(manifest, a, b, move) if move else None
     except demo_query.QueryError as error:
         raise DemoApiError(422, str(error), error.code) from error
-    if source_of(body.source) != "live":
-        raise DemoApiError(422, "Pair hits run live only: replay has no recorded rays and hits.", "not_recorded")
     stored_a, stored_b = (b, a) if swapped else (a, b)
+    recording = directory / PAIR_HITS_DIR / f"{cell['a']}-{stored_a['id']}-{cell['b']}-{stored_b['id']}.json"
+    if source_of(body.source) != "live":
+        if move or not recording.is_file():
+            raise DemoApiError(422, "No recorded rays and hits for this pair: pair hits run live, or from a recording "
+                                    "made with record=true.", "not_recorded")
+        recorded = read(recording)
+        answer = _swap_pair_hits(recorded) if swapped else dict(recorded)
+        return {**answer, "bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped},
+                "metrics": {**recorded["metrics"], "source": "replay",
+                            "backendMs": (time.perf_counter() - started) * 1000}, "source": "replay"}
     runner = request.app.state.pierce_runner
     try:
         found = runner.pair_hits(_job(bundle_id, directory, manifest, cell), stored_a["id"], stored_b["id"], offset,
@@ -669,7 +682,7 @@ def pair_hits(body: PairHitsRequest, request: Request):
         hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
                      "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
     result = found["result"] or {}
-    return {"bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped}, "a": a, "b": b,
+    answer = {"bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped}, "a": a, "b": b,
             "move": move, "found": found["found"], "rays": rays, "hits": hits,
             "counts": {"fromA": sum(hit["from"] == "a" for hit in hits),
                        "fromB": sum(hit["from"] == "b" for hit in hits)},
@@ -680,6 +693,20 @@ def pair_hits(body: PairHitsRequest, request: Request):
                                       "hit; not a timed join",
                         "backendMs": (time.perf_counter() - started) * 1000},
             "source": "live"}
+    if body.record and not move:
+        stored = _swap_pair_hits(answer) if swapped else answer
+        recording.parent.mkdir(exist_ok=True)
+        recording.write_text(json.dumps({**stored, "recordedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}),
+                             encoding="utf-8")
+    return answer
+
+
+def _swap_pair_hits(answer):
+    """A pair-hits answer with its sides swapped (request order <-> the stored cell's order)."""
+    other = {"a": "b", "b": "a"}
+    return {**answer, "a": answer["b"], "b": answer["a"], "rays": {"a": answer["rays"]["b"], "b": answer["rays"]["a"]},
+            "hits": [{**hit, "from": other[hit["from"]]} for hit in answer["hits"]],
+            "counts": {"fromA": answer["counts"]["fromB"], "fromB": answer["counts"]["fromA"]}}
 
 
 @router.post("/sweep")
