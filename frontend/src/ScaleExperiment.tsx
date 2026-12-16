@@ -28,12 +28,11 @@ type Recorded = {
 }
 const recorded = recordedData as Recorded
 
-// Bar, tile and table order. TOUCH comes last, as on the demo's At scale tab; the colours (style.css) are the
-// validated categorical slots 1-4 in this order.
+// Bar, tile and table order, TOUCH last; the colours (style.css) are the validated categorical slots 1-4 in this order.
 const systems: { key: SystemKey; name: string; where: string; detail: string }[] = [
   { key: 'pierce', name: 'Pierce', where: 'GPU', detail: 'GPU ray tracing' },
-  { key: 'tdbase', name: 'TDBase', where: 'CPU + GPU', detail: 'CPU filter, GPU refine' },
   { key: 'face', name: 'Face', where: 'CPU', detail: 'CPU, triangle BVH' },
+  { key: 'tdbase', name: 'TDBase', where: 'CPU + GPU', detail: 'CPU filter, GPU refine' },
   { key: 'touch', name: 'TOUCH', where: 'CPU', detail: 'CPU, R-tree join' },
 ]
 const axes: { key: Axis; title: string; caption: string; xTitle: string }[] = [

@@ -73,9 +73,9 @@ footer span:last-child { max-width: 480px; }
 .memory-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Scale experiment. Series colours: validated categorical slots 1-4 on #fbfcf7 (adjacent pairs), in bar order
-   Pierce, TDBase, Face, TOUCH: the same hue per system as the demo's At scale tab. Three sit below 3:1 contrast,
-   so the tiles name every system and a table view exists. */
-.scale-root { --series-pierce: #257de0; --series-tdbase: #f47230; --series-face: #00b894; --series-touch: #f2a600; }
+   Pierce, Face, TDBase, TOUCH. Orange next to amber fails the check, so Face and TDBase do not take the At scale
+   tab's hues. Three sit below 3:1 contrast, so the tiles name every system and a table view exists. */
+.scale-root { --series-pierce: #257de0; --series-face: #f47230; --series-tdbase: #00b894; --series-touch: #f2a600; }
 .series-pierce { --series: var(--series-pierce); } .series-face { --series: var(--series-face); }
 .series-touch { --series: var(--series-touch); } .series-tdbase { --series: var(--series-tdbase); }
 .scale-root h1 { font-family: 'Space Grotesk', sans-serif; font-weight: 500; font-size: 32px; margin: 0; letter-spacing: -.8px; }
