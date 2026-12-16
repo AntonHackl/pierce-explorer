@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { ExplorerHeader } from './ExplorerHeader'
 import recordedData from './scale-experiment.json'
 
@@ -15,6 +16,8 @@ type Point = {
   pairs: number | null; measuredAt?: string; systems: Record<SystemKey, SystemResult>
   /** Pierce queried back to back until its measured query times add up to the slowest baseline's time; the running sum at each answer (backend measure_loops). */
   pierceLoop?: { windowMs: number; completedMs: number[]; queryMedianMs: number | null; warmupS: number }
+  /** Pierce's median from the pierce_overlap CLI (5 runs). The race uses the loop's median instead; this stays for the table. */
+  pierceCliMs?: number
 }
 type Axis = 'objects' | 'complexity'
 type Recorded = {
@@ -25,20 +28,42 @@ type Recorded = {
 }
 const recorded = recordedData as Recorded
 
-const systems: { key: SystemKey; name: string; where: string }[] = [
-  { key: 'pierce', name: 'Pierce', where: 'GPU ray tracing' },
-  { key: 'face', name: 'Face', where: 'CPU, triangle BVH' },
-  { key: 'touch', name: 'TOUCH', where: 'CPU, R-tree join' },
-  { key: 'tdbase', name: 'TDBase', where: 'CPU filter, GPU refine' },
+// Bar, tile and table order. TOUCH comes last, as on the demo's At scale tab; the colours (style.css) are the
+// validated categorical slots 1-4 in this order.
+const systems: { key: SystemKey; name: string; where: string; detail: string }[] = [
+  { key: 'pierce', name: 'Pierce', where: 'GPU', detail: 'GPU ray tracing' },
+  { key: 'tdbase', name: 'TDBase', where: 'CPU + GPU', detail: 'CPU filter, GPU refine' },
+  { key: 'face', name: 'Face', where: 'CPU', detail: 'CPU, triangle BVH' },
+  { key: 'touch', name: 'TOUCH', where: 'CPU', detail: 'CPU, R-tree join' },
 ]
-const axes: { key: Axis; title: string; caption: string }[] = [
-  { key: 'objects', title: 'More objects', caption: 'Random cubes, sizes 1–2, fixed selectivity. The number of objects grows; each mesh stays 12 triangles.' },
-  { key: 'complexity', title: 'More complex meshes', caption: '500 × 500 spheres at fixed positions. The tessellation of every sphere grows; the result stays the same.' },
+const axes: { key: Axis; title: string; caption: string; xTitle: string }[] = [
+  { key: 'objects', title: 'More objects', caption: 'Random cubes of size 1–2, 12 triangles each. Only the number of cubes grows.',
+    xTitle: 'Cubes per side' },
+  { key: 'complexity', title: 'More complex meshes', caption: '500 × 500 spheres at fixed positions. Only the triangles per sphere grow.',
+    xTitle: 'Triangles per sphere' },
 ]
 
-const ms = (value: number) => value >= 1000 ? `${(value / 1000).toLocaleString(undefined, { maximumFractionDigits: value >= 10_000 ? 0 : 1 })} s`
-  : `${value.toLocaleString(undefined, { maximumFractionDigits: value >= 10 ? 0 : value >= 1 ? 1 : 2 })} ms`
-const times = (ratio: number) => `${ratio.toLocaleString(undefined, { maximumFractionDigits: ratio >= 10 ? 0 : 1 })}×`
+/** Triangles per object. Every sphere of a point is a copy of one template mesh, so the division is exact. */
+const perObject = (p: Point) => p.trianglesPerSide / p.objects
+/** The point's value on its x axis: cubes per side, or triangles per sphere. */
+const tick = (p: Point) => (p.axis === 'objects' ? p.objects : perObject(p)).toLocaleString('en-US')
+const pointName = (p: Point) => p.axis === 'objects' ? `${p.objects.toLocaleString('en-US')} cubes per side`
+  : `${perObject(p).toLocaleString('en-US')} triangles per sphere`
+
+/**
+ * Every Pierce figure in the race comes from one run, so the bar, the ratios and the answer count agree: the median
+ * query of the back-to-back loop when the point has one. A live re-run has no loop and keeps the CLI median.
+ */
+function withPierceBasis(p: Point): Point {
+  const cli = p.systems.pierce?.medianMs, loopMedian = p.pierceLoop?.queryMedianMs
+  if (loopMedian == null) return { ...p, pierceCliMs: cli }
+  return { ...p, pierceCliMs: cli, systems: { ...p.systems, pierce: { ...p.systems.pierce, medianMs: loopMedian } } }
+}
+
+// Numbers in English format, like the demo's tabs: 47,088 triangles, 0.52 ms.
+const ms = (value: number) => value >= 1000 ? `${(value / 1000).toLocaleString('en-US', { maximumFractionDigits: value >= 10_000 ? 0 : 1 })} s`
+  : `${value.toLocaleString('en-US', { maximumFractionDigits: value >= 10 ? 0 : value >= 1 ? 1 : 2 })} ms`
+const times = (ratio: number) => `${ratio.toLocaleString('en-US', { maximumFractionDigits: ratio >= 10 ? 0 : 1 })}×`
 const statusText = (result: SystemResult) => result.status === 'timeout' ? `Timed out (> ${result.timeoutS} s)`
   : result.status === 'not-prepared' ? 'Not measured' : result.status === 'missing' ? 'Not measured yet' : ''
 /** How a system compares with Pierce on one point, e.g. "50× slower". */
@@ -112,7 +137,7 @@ function useStopwatch(slowest: number, run: string) {
 
 const speedKind = (speed: number) => Math.abs(speed - 1) < 1e-9 ? 'real' : speed < 1 ? 'slow' : 'fast'
 const speedLabel = (speed: number) => ({ slow: `Slow motion · 1/${Math.round(1 / speed)} speed`, real: 'Real time',
-  fast: `Fast-forward · ${Math.round(speed).toLocaleString()}×` })[speedKind(speed)]
+  fast: `Fast-forward · ${Math.round(speed).toLocaleString('en-US')}×` })[speedKind(speed)]
 const stopwatch = (value: number) => value < 1000
   ? `${value.toFixed(value < 10 ? 2 : value < 100 ? 1 : 0)} ms` : `${(value / 1000).toFixed(2)} s`
 /** Round gridlines (1, 2 or 5 × a power of ten) from 0 to `max`. */
@@ -183,8 +208,8 @@ function spaced(ticks: number[], y: (v: number) => number, gap = 14) {
   return kept
 }
 
-function RaceChart({ points, selected, onSelect, run, onReplay }: {
-  points: Point[]; selected: number; onSelect: (i: number) => void; run: string; onReplay: () => void
+function RaceChart({ points, selected, onSelect, run, onReplay, xTitle }: {
+  points: Point[]; selected: number; onSelect: (i: number) => void; run: string; onReplay: () => void; xTitle: string
 }) {
   const values = medians(points)
   const slowest = values.length ? Math.max(...values) : 0
@@ -207,7 +232,7 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
     wasRunning.current = running
   }, [running, cancelMorph, setLambda, animateTo])
 
-  const width = 760, height = 340, left = 64, right = 16, top = 30, bottom = 48
+  const width = 760, height = 356, left = 80, right = 16, top = 30, bottom = 64
   const plotWidth = width - left - right, base = height - bottom
   // During the race the linear axis zooms out with the stopwatch, so the clock sits at the same height near the top.
   const linearMax = Math.max(fastest * 3, Math.min(clock, slowest) * 1.12)
@@ -236,20 +261,25 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
   }
   const point = points[selected]
   const hovered = hover && points[hover.point]
-  const start = startSpeed(slowest)
   const loop = point.pierceLoop
+  // The loop's window is the slowest baseline's median on this point; name that baseline next to Pierce's count.
+  const windowSystem = loop && systems.find(s => s.key !== 'pierce' && point.systems[s.key]?.medianMs === loop.windowMs)
+  const answered = loop ? answersBy(loop, Math.min(clock, loop.windowMs)) : undefined
   const changeScale = (next: Scale) => {
     if (running) skip()
     setTarget(next)
     animateTo(next === 'linear' ? 1 : 0)
   }
+  const onTickKey = (event: KeyboardEvent, i: number) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    onSelect(i)
+  }
+  const yTitle = `Median query time (${running || target === 'linear' ? 'linear' : 'log'} scale)`
 
   return <article className="scale-panel" aria-labelledby="race-title">
     <div className="race-head">
-      <div>
-        <h2 id="race-title">Query time on a stopwatch</h2>
-        <p className="scale-note">All systems start together. A bar stops growing when that system has its answer.</p>
-      </div>
+      <h2 id="race-title">Query time</h2>
       <div className="race-controls">
         <div className="scale-toggle" role="group" aria-label="Time axis">
           {(['linear', 'log'] as Scale[]).map(option => <button key={option} aria-pressed={target === option}
@@ -262,17 +292,14 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
     <div className="stopwatch" role="timer" aria-live="off">
       <span className="stopwatch-time">{stopwatch(Math.min(clock, slowest))}</span>
       <span className="speed-badge" data-speed={running ? speedKind(speed) : morphing ? 'scale' : 'done'}>
-        {running ? speedLabel(speed) : morphing ? (target === 'log'
-          ? 'Switching to a log axis · each gridline 10× the one below' : 'Switching to a linear axis') : 'Finished'}</span>
+        {running ? speedLabel(speed) : morphing ? (target === 'log' ? 'Switching to a log axis' : 'Switching to a linear axis')
+          : 'Finished'}</span>
     </div>
-    <ul className="scale-legend" aria-label="Systems">
-      {systems.map(s => <li key={s.key}><span className={`swatch series-${s.key}`} />{s.name}<small>{s.where}</small></li>)}
-    </ul>
     <div className="race-chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img"
-        aria-label={`Median query time per system for each workload, ${target === 'linear' ? 'linear' : 'logarithmic'} scale. ${points.map(p =>
-          `${p.label}: ${systems.map(s => `${s.name} ${p.systems[s.key]?.medianMs !== undefined ? ms(p.systems[s.key].medianMs!) : 'not measured'}`).join(', ')}`).join('. ')}`}>
-        <rect className="selected-band" x={left + band * selected + 4} y={top - 22} width={band - 8} height={base - top + 22 + 40} rx={10} />
+        aria-label={`${yTitle} per system for each workload. ${points.map(p =>
+          `${pointName(p)}: ${systems.map(s => `${s.name} ${p.systems[s.key]?.medianMs !== undefined ? ms(p.systems[s.key].medianMs!) : 'not measured'}`).join(', ')}`).join('. ')}`}>
+        <rect className="selected-band" x={left + band * selected + 4} y={top - 22} width={band - 8} height={base - top + 22 + 38} rx={10} />
         {gridSets.map(set => set.opacity > 0 && <g key={set.key} style={{ opacity: set.opacity }}>
           {spaced(set.ticks, y).map(tick => <g key={tick} className="grid">
             <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} />
@@ -293,24 +320,30 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
           <text x={width - right} y={y(clock) - 6} textAnchor="end">{stopwatch(clock)}</text>
         </g>}
         <line className="baseline" x1={left} x2={width - right} y1={base} y2={base} />
-        {points.map((p, i) => <text key={p.id} className={`x-label${i === selected ? ' current' : ''}`} x={left + band * (i + .5)} y={base + 24}
-          textAnchor="middle">{p.label.replace(' cubes', '').replace(' spheres', '')}</text>)}
+        <text className="axis-title" transform={`translate(16 ${(top + base) / 2}) rotate(-90)`} textAnchor="middle">{yTitle}</text>
+        <text className="axis-title" x={left + plotWidth / 2} y={height - 6} textAnchor="middle">{xTitle}</text>
         {points.map((p, i) => systems.map((s, k) => <rect key={`hit-${p.id}-${s.key}`} className="hit"
           x={barX(i, k) - gap / 2} y={top} width={barWidth + gap} height={base - top}
           onMouseEnter={() => setHover({ point: i, system: s.key, x: barX(i, k) + barWidth / 2,
             y: Math.min(y(Math.min(p.systems[s.key]?.medianMs ?? 0, clock)), base - 2) })}
           onMouseLeave={() => setHover(null)} onClick={() => onSelect(i)} />))}
-        {points.map((p, i) => <rect key={`group-${p.id}`} className="group-hit" x={left + band * i} y={base} width={band} height={bottom}
-          onClick={() => onSelect(i)}><title>Select {p.label}</title></rect>)}
+        {/* The x-axis labels are the workload selector. */}
+        {points.map((p, i) => {
+          const label = tick(p), pill = label.length * 7 + 22, middle = left + band * (i + .5)
+          return <g key={`tick-${p.id}`} className="x-tick" role="button" tabIndex={0} aria-pressed={i === selected}
+            aria-label={`Select ${pointName(p)}`} onClick={() => onSelect(i)} onKeyDown={event => onTickKey(event, i)}>
+            <rect className="x-tick-hit" x={left + band * i} y={base} width={band} height={36} />
+            <rect className="x-tick-pill" x={middle - pill / 2} y={base + 9} width={pill} height={22} rx={11} />
+            <text x={middle} y={base + 24} textAnchor="middle">{label}</text>
+          </g>
+        })}
       </svg>
       {hover && hovered && <div className="race-tooltip" role="status"
         style={{ left: `${100 * hover.x / width}%`, top: `${100 * hover.y / height}%` }}>
-        <strong>{systems.find(s => s.key === hover.system)!.name} · {hovered.label}</strong>
+        <strong>{systems.find(s => s.key === hover.system)!.name} · {pointName(hovered)}</strong>
         {hovered.systems[hover.system]?.medianMs !== undefined
           ? <><span>Median query time<b>{ms(hovered.systems[hover.system].medianMs!)}</b></span>
             {hover.system !== 'pierce' && <span>Compared with Pierce<b>{versusPierce(hovered, hover.system)}</b></span>}
-            {hover.system !== 'pierce' && answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!) !== undefined &&
-              <span>Pierce answered meanwhile<b>{answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!)!.toLocaleString()}×</b></span>}
             {hovered.systems[hover.system].threads !== undefined &&
               <span>CPU threads<b>{hovered.systems[hover.system].threads}
                 {Object.entries(hovered.systems[hover.system].byThreads ?? {})
@@ -319,30 +352,22 @@ function RaceChart({ points, selected, onSelect, run, onReplay }: {
           : <span>{statusText(hovered.systems[hover.system] ?? { status: 'not-prepared' })}</span>}
       </div>}
     </div>
-    <p className="scale-note">{running || target === 'linear'
-      ? <>Linear time axis: a bar twice as tall took twice as long. During the race the axis zooms out with the stopwatch,
-        so finished bars shrink while slower systems keep going. The race {start < 1 ? `starts in slow motion (1/${Math.round(1 / start)} speed), because it takes only ${ms(slowest)} in total`
-          : 'runs in real time'}; when systems are still running after {SPEED_STEP_MS / 1000} seconds it fast-forwards 10× at a time, as the badge says.</>
-      : <>Logarithmic time axis: every gridline is 10× the one below, so the small times stay readable. Linear shows the true proportions.</>}
-      {' '}Click a workload to select it.</p>
-    <ol className="finish" aria-label={`Results for ${point.label}`}>
+    <ol className="finish" aria-label={`Results for ${pointName(point)}`}>
       {systems.map(s => {
         const result = point.systems[s.key], value = result?.medianMs
         const done = value !== undefined && clock >= value
-        const meanwhile = s.key !== 'pierce' && done ? answersBy(loop, value!) : undefined
-        const pierceSoFar = s.key === 'pierce' && loop ? answersBy(loop, Math.min(clock, loop.windowMs)) : undefined
-        return <li key={s.key} className={done ? 'done' : ''}>
-          <span className="finish-name"><i className={`swatch series-${s.key}`} />{s.name}</span>
+        return <li key={s.key} className={done ? 'done' : ''} title={s.detail}>
+          <span className="finish-name"><i className={`swatch series-${s.key}`} />{s.name}<small>{s.where}</small></span>
           {value === undefined ? <span className="finish-time muted">{statusText(result ?? { status: 'not-prepared' })}</span>
             : done ? <>
               <span className="finish-time">{ms(value)}</span>
-              <span className="finish-ratio">{s.key === 'pierce' ? 'finished first' : versusPierce(point, s.key)}</span>
-              {meanwhile !== undefined && <span className="finish-count" title="Measured: Pierce ran this query back to back; this many answers fit into this time, counting query time only">
-                Meanwhile Pierce answered <strong>{meanwhile.toLocaleString()}×</strong></span>}
+              {s.key !== 'pierce' && <span className="finish-ratio">{versusPierce(point, s.key)}</span>}
             </> : <span className="finish-time muted">running…</span>}
-          {pierceSoFar !== undefined && <span className="finish-count" title="Measured: Pierce ran this query back to back until its query times added up to the slowest baseline's time">
-            {clock < loop!.windowMs ? 'Answers so far, back to back' : `Answers in ${ms(loop!.windowMs)}, back to back`}
-            <strong className="finish-counter">{pierceSoFar.toLocaleString()}</strong></span>}
+          {s.key === 'pierce' && answered !== undefined && <span className="finish-count"
+            title="Measured: Pierce ran this query back to back until its query times added up to the slowest baseline's median">
+            <strong className="finish-counter">{answered.toLocaleString('en-US')}</strong>
+            {clock < loop!.windowMs ? 'answers so far, back to back'
+              : windowSystem ? `answers while ${windowSystem.name} answered once` : `answers in ${ms(loop!.windowMs)}`}</span>}
         </li>
       })}
     </ol>
@@ -356,7 +381,9 @@ export function ScaleExperiment() {
   const [replays, setReplays] = useState(0)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const points = recorded.points.filter(p => p.axis === axis).map(p => live[p.id] ? { ...p, ...live[p.id] } : p)
+  // A live re-run measures Pierce with its CLI only, so its point drops the recorded loop (another session).
+  const points = recorded.points.filter(p => p.axis === axis)
+    .map(p => withPierceBasis(live[p.id] ? { ...p, ...live[p.id], pierceLoop: undefined } : p))
   const selected = Math.min(index[axis], points.length - 1)
   const point = points[selected]
   const axisInfo = axes.find(a => a.key === axis)!
@@ -382,57 +409,69 @@ export function ScaleExperiment() {
 
   const isLive = !!live[point.id]
   const measuredAt = isLive ? live[point.id].measuredAt : point.measuredAt
-  const when = measuredAt ? new Date(measuredAt).toLocaleString() : ''
   return <main className="scale-root">
     <ExplorerHeader />
     <section className="workload" aria-labelledby="scale-title">
       <h1 id="scale-title">Scale experiment</h1>
-      <p>Grow one dimension at a time and compare Pierce with three baselines on identical inputs. Pierce runs on the GPU; Face, TOUCH, and TDBase run under WSL.</p>
+      <p>Pierce and three baselines on identical inputs, growing one dimension at a time.</p>
       <div className="axis-toggle" role="group" aria-label="What grows">
         {axes.map(a => <button key={a.key} aria-pressed={axis === a.key} disabled={pending} onClick={() => setAxis(a.key)}>{a.title}</button>)}
       </div>
       <p className="axis-caption">{axisInfo.caption}</p>
-      <label className="scale-slider">
-        <span>Workload size</span>
-        <input type="range" min={0} max={points.length - 1} step={1} value={selected} disabled={pending}
-          onChange={event => select(Number(event.target.value))}
-          aria-valuetext={point.label} />
-        <span className="slider-ticks" aria-hidden="true">{points.map((p, i) =>
-          <span key={p.id} className={i === selected ? 'current' : ''}>{p.label.replace(' cubes', '').replace(' spheres', '')}</span>)}</span>
-      </label>
       <div className="facts">
-        <span><strong>{point.objects.toLocaleString()}</strong> objects per side</span>
-        <span><strong>{point.trianglesPerSide.toLocaleString()}</strong> triangles per side</span>
-        <span><strong>{point.pairs?.toLocaleString() ?? '—'}</strong> result pairs</span>
+        {axis === 'objects' ? <span><strong>{point.objects.toLocaleString('en-US')}</strong> cubes per side</span>
+          : <span><strong>{perObject(point).toLocaleString('en-US')}</strong> triangles per sphere</span>}
+        <span><strong>{point.trianglesPerSide.toLocaleString('en-US')}</strong> triangles per side</span>
+        <span><strong>{point.pairs?.toLocaleString('en-US') ?? '—'}</strong> result pairs</span>
       </div>
       <div className="actions">
         <button disabled={pending} onClick={() => void rerun()}>Run this point again</button>
         <p role="status">{pending ? 'Running Pierce, then the baselines in WSL…'
-          : isLive ? `Live run · ${when}. Systems slower than 15 s show their recorded time.`
-          : when ? `Recorded results · ${when} · ${recorded.hardware.gpu} and ${recorded.hardware.cpu}.`
+          : isLive ? `Live run · ${measuredAt ? new Date(measuredAt).toLocaleTimeString('en-GB') : ''}. Systems slower than 15 s show their recorded time.`
+          : measuredAt ? `Recorded ${measuredAt.slice(0, 10)}.`
           : 'This point has not been measured yet.'}</p>
       </div>
       {error && <p role="alert">{error}</p>}
     </section>
     <RaceChart points={points} selected={selected} onSelect={select} run={`${axis}-${replays}`}
-      onReplay={() => setReplays(n => n + 1)} />
+      onReplay={() => setReplays(n => n + 1)} xTitle={axisInfo.xTitle} />
     <details className="scale-panel scale-table">
       <summary>Show values as a table</summary>
       <div className="memory-table-scroll">
         <table>
-          <thead><tr><th scope="col">Workload</th><th scope="col">Triangles per side</th>
-            {systems.map(s => <th scope="col" key={s.key}>{s.name}</th>)}</tr></thead>
+          <thead><tr><th scope="col">Workload</th><th scope="col">Triangles per side</th><th scope="col">Result pairs</th>
+            {systems.map(s => <th scope="col" key={s.key}>{s.key === 'pierce' ? 'Pierce, back to back' : s.name}</th>)}
+            <th scope="col">Pierce, 5 runs (CLI)</th><th scope="col">Pierce answers in the slowest baseline’s time</th></tr></thead>
           <tbody>{points.map(p => <tr key={p.id}>
-            <th scope="row">{p.label}</th><td className="memory-number">{p.trianglesPerSide.toLocaleString()}</td>
+            <th scope="row">{pointName(p)}</th><td className="memory-number">{p.trianglesPerSide.toLocaleString('en-US')}</td>
+            <td className="memory-number">{p.pairs?.toLocaleString('en-US') ?? '—'}</td>
             {systems.map(s => { const r = p.systems[s.key]
-              return <td key={s.key} className="memory-number">{r?.medianMs !== undefined ? ms(r.medianMs) : statusText(r ?? { status: 'not-prepared' })}</td> })}
+              return <td key={s.key} className="memory-number">{s.key === 'pierce' && !p.pierceLoop ? '—'
+                : r?.medianMs !== undefined ? ms(r.medianMs) : statusText(r ?? { status: 'not-prepared' })}</td> })}
+            <td className="memory-number">{p.pierceCliMs !== undefined ? ms(p.pierceCliMs) : '—'}</td>
+            <td className="memory-number">{p.pierceLoop ? p.pierceLoop.completedMs.length.toLocaleString('en-US') : '—'}</td>
           </tr>)}</tbody>
         </table>
       </div>
     </details>
+    <details className="scale-panel scale-table">
+      <summary>How this was measured</summary>
+      <ul className="scale-method">
+        <li><strong>Pierce:</strong> {recorded.method.loop} The bar, the ratios and the answer count all come from
+          this one run; the bar is its median query. The ratios compare medians, while the count includes every query
+          of the run, the slower ones too, so the two differ slightly.</li>
+        <li><strong>Pierce, 5 runs (table only):</strong> {recorded.method.pierce}</li>
+        <li><strong>Baselines:</strong> {recorded.method.baselines}</li>
+        {recorded.method.pairs && <li><strong>Pairs:</strong> {recorded.method.pairs}</li>}
+        <li><strong>Run this point again:</strong> Pierce runs with its command-line tool (5 runs), so a live point
+          has no answer count; systems slower than 15 s keep their recorded time.</li>
+      </ul>
+    </details>
     <footer>
-      <span>Pierce: {recorded.method.pierce} {recorded.method.baselines} {recorded.method.missing}</span>
-      <span>Measured on one laptop: {recorded.hardware.gpu} for Pierce; {recorded.hardware.cpu} ({recorded.hardware.threads} threads) under WSL for the baselines. Spheres beyond stage 4 exceed the 8 GB GPU.</span>
+      <span>Measured on one laptop: {recorded.hardware.gpu} for Pierce; {recorded.hardware.cpu} ({recorded.hardware.threads} threads)
+        under WSL for the baselines.</span>
+      <span>Spheres finer than {perObject(recorded.points.filter(p => p.axis === 'complexity').at(-1)!).toLocaleString('en-US')} triangles
+        exceed the 8 GB GPU.</span>
     </footer>
   </main>
 }

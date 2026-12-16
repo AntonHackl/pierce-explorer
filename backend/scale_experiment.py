@@ -243,7 +243,7 @@ LOOP_METHOD = (f"Pierce's answer count: pierce_worker runs the query back to bac
 BASELINES_METHOD = (f"Face, TOUCH, TDBase: median of {BASELINE_RUNS} runs after one warm-up (3 runs, warm-up kept, "
                     "when a run exceeds 10 s); query time without index construction. Face and TOUCH run with "
                     + " and ".join(map(str, THREAD_OPTIONS)) + " threads; each point shows the faster. TDBase: "
-                    "compressed tiles, index + compute + evaluate. Stage 3-4 sphere tiles are not packed.")
+                    "compressed tiles, index + compute + evaluate. TDBase tiles for the two finest sphere meshes are not packed.")
 
 
 def baselines():
