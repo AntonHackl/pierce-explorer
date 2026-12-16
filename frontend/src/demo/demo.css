@@ -363,6 +363,7 @@
 .demo-race-grid line { stroke: rgba(176, 201, 214, .12); }
 .demo-race-grid text, .demo-race-x { fill: var(--hud-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .demo-race-x[data-current] { fill: var(--hud-text); font-weight: 600; }
+.demo-race-axis-title { fill: var(--hud-muted); font-size: 12px; }
 .demo-race-baseline { stroke: rgba(176, 201, 214, .4); }
 .demo-race-missing { fill: var(--hud-muted); font-size: 12px; }
 .demo-race-clock line { stroke: var(--hud-text); stroke-dasharray: 3 4; opacity: .5; }
@@ -378,7 +379,8 @@
 .demo-finish-name { font-weight: 600; font-size: 13px; }
 .demo-finish-time { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .demo-finish-ratio, .demo-finish-pairs { color: var(--hud-muted); }
-.demo-finish-count strong { font-variant-numeric: tabular-nums; }
+.demo-finish-count { color: var(--hud-muted); }
+.demo-finish-count strong { color: var(--hud-text); font-size: 14px; font-variant-numeric: tabular-nums; }
 .demo-finish .source-tag { justify-self: start; margin-top: .15rem; }
 .demo-live-result { margin-top: .6rem; }
 .demo-table-scroll { overflow-x: auto; margin-top: .5rem; }
