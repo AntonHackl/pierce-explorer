@@ -7,7 +7,7 @@ import { IfcLoader, megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import type { LoadedChunk, Marker, Outline, Ray, Surface } from './sceneCore'
 import {
-  applyHighlights, chunkBytes, clearGroup, createCameraRig, elementGeometry, installPointer, loadChunk, markerDots,
+  applyHighlights, chunkBytes, clearGroup, createCameraRig, elementGeometry, filledBox, installPointer, loadChunk, markerDots,
   outlineBoxes, rayLines, setMaterialOpacity, surfaceMaterial, surfaceObjects, toBox, updateDepthRange,
 } from './sceneCore'
 
@@ -115,7 +115,11 @@ export function DemoScene(props: Props) {
     let disposed = false
     let frame = 0
     let geometryReady = false
-    const rig = createCameraRig(camera, controls, () => disposed)
+    // The HUD column covers the canvas's left edge: the view's centre moves into the free part right of it, so a
+    // focused pair lands in view instead of under the panels. Picking projects through the same camera.
+    let inset = 0
+    const rig = createCameraRig(camera, controls, () => disposed,
+      () => Math.max(host.clientWidth - inset, 1) / Math.max(host.clientHeight, 1))
 
     const invalidate = () => {
       if (disposed || frame) return
@@ -203,7 +207,10 @@ export function DemoScene(props: Props) {
       for (const level of new Set(outlines.map(item => item.opacity ?? 0.6))) {
         overlay.add(outlineBoxes(outlines.filter(item => (item.opacity ?? 0.6) === level), level))
       }
-      if (view.rays.length) overlay.add(rayLines(view.rays))
+      for (const item of outlines) if (item.fill) overlay.add(filledBox(item))
+      for (const level of new Set(view.rays.map(item => item.opacity ?? 1))) {
+        overlay.add(rayLines(view.rays.filter(item => (item.opacity ?? 1) === level), level))
+      }
       const markers = view.markers.filter(item => inView(item.position[2]))
       const active = markers.filter(item => item.key === view.activeKey)
       const rest = markers.filter(item => item.key !== view.activeKey)
@@ -229,6 +236,9 @@ export function DemoScene(props: Props) {
       if (!clientWidth || !clientHeight) return
       renderer.setSize(clientWidth, clientHeight)
       camera.aspect = clientWidth / clientHeight
+      const hud = host.closest('.demo-stage')?.querySelector('.demo-hud-column')
+      inset = hud ? Math.min(Math.max(hud.getBoundingClientRect().right - host.getBoundingClientRect().left, 0), clientWidth / 2) : 0
+      camera.setViewOffset(clientWidth, clientHeight, -inset / 2, 0, clientWidth, clientHeight)
       camera.updateProjectionMatrix()
       invalidate()
     })

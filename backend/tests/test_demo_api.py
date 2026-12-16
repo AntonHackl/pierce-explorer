@@ -204,6 +204,10 @@ class DemoApiTests(unittest.TestCase):
             rule = {"rule": "through-rated-no-opening", "minRating": 20}
             self.assertEqual(client.post("/api/demo/rule", json={**rule, "floors": [1]}).json()["rows"], [])
             self.assertEqual(len(client.post("/api/demo/rule", json={**rule, "floors": [0]}).json()["rows"]), 2)
+            # Each row carries the floor the filter selects by.
+            self.assertEqual([row["floor"] for row in client.post("/api/demo/rule", json=rule).json()["rows"]], [0, 0])
+            openings = client.post("/api/demo/rule", json={"rule": "openings-use", "minRating": 20}).json()["rows"]
+            self.assertTrue(openings and all(row["floor"] == 0 for row in openings))
             self.assertEqual(client.post("/api/demo/rule", json={**rule, "floors": [5]}).status_code, 422)
 
     def test_live_query_attributes_directions_without_timing_them(self):
@@ -649,6 +653,58 @@ class DemoApiTests(unittest.TestCase):
             # A move is never replayed.
             moved = client.post("/api/demo/pair-hits", json={**request, "offset": {"side": "a", "vector": [0, 0, 1]}})
             self.assertEqual(moved.json()["code"], "not_recorded")
+
+    def test_passage_hits_trace_the_service_against_each_face(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            calls = []
+
+            def pair_hits(job, object_a, object_b, offset, limit):
+                calls.append((job[0], object_a, object_b))
+                # The pipe's one edge crosses each face (skin 0 at z 0, skin 1 at z 1) halfway along.
+                z = float(object_a)
+                return {"raysA": [[3, 0.0, 0.0, z, 1.0, 0.0, z]], "raysB": [[5, 0.5, 0.0, z - 0.5, 0.5, 0.0, z + 0.5]],
+                        "hits": [[1, 5, 2, 0.5, 0, 0, 0, 1, 0, 0, 0, 1, 0]], "hitCount": 1, "truncated": False,
+                        "limit": 10000, "found": True, "result": {}}
+
+            client = self.client(root, Mock(pair_hits=Mock(side_effect=pair_hits)))
+            request = {"service": {"discipline": "plumbing", "id": 1}, "host": {"discipline": "structure", "id": 0}}
+            self.assertEqual(client.post("/api/demo/passage-hits", json=request).json()["code"], "not_recorded")
+            live = client.post("/api/demo/passage-hits", json={**request, "source": "live", "record": True}).json()
+            self.assertEqual(calls, [(f"fire-{BUNDLE}-skins-plumbing", 0, 1), (f"fire-{BUNDLE}-skins-plumbing", 1, 1)])
+            self.assertEqual([(face["face"], face["side"]) for face in live["faces"]], [(0, "+n"), (1, "-n")])
+            first = live["faces"][0]
+            self.assertEqual((first["rays"]["face"], first["rays"]["service"]),
+                             ([[3, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]], [[5, 0.5, 0.0, -0.5, 0.5, 0.0, 0.5]]))
+            self.assertEqual(first["hits"], [{"from": "service", "edge": 5, "point": [0.5, 0.0, 0.0]}])
+            self.assertEqual(first["counts"], {"fromFace": 0, "fromService": 1})
+            self.assertIn("not a timed join", live["metrics"]["diagnostic"])
+            self.assertTrue((directory / "passage-hits" / "plumbing-1-structure-0.json").is_file())
+            replayed = client.post("/api/demo/passage-hits", json=request).json()
+            self.assertEqual((replayed["source"], replayed["faces"]), ("replay", live["faces"]))
+            self.assertTrue(replayed["recordedAt"])
+            # An element without faces, and a service that is no service.
+            for body, code in (({**request, "host": {"discipline": "architecture", "id": 1}}, "no_faces"),
+                               ({**request, "service": {"discipline": "structure", "id": 0}}, None)):
+                response = client.post("/api/demo/passage-hits", json=body)
+                self.assertEqual((response.status_code, response.json()["code"]), (422, code))
+
+    def test_touch_candidates_against_one_element(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = write_bundle(root)
+            client = self.client(root)
+            missing = client.get("/api/demo/touch/structure/0/ventilation")
+            self.assertEqual((missing.status_code, missing.json()["code"]), (404, "not_recorded"))
+            (directory / "baselines").mkdir()
+            (directory / "baselines.json").write_text(json.dumps({"measuredAt": "2026-12-11T16:19:26+00:00"}))
+            (directory / "baselines" / "structure-ventilation.json").write_text(json.dumps({
+                "a": "structure", "b": "ventilation", "treeSide": "structure",
+                "candidates": [[0, 1, 1, 38], [0, 6, 0, 12], [1, 2, 0, 4]]}))
+            body = client.get("/api/demo/touch/structure/0/ventilation").json()
+            self.assertEqual((body["candidates"], body["counts"], body["treeSide"], body["measuredAt"]),
+                             ([[1, 1, 38], [6, 0, 12]], {"candidates": 2, "cross": 1}, "structure",
+                              "2026-12-11T16:19:26+00:00"))
+            self.assertEqual(client.get("/api/demo/touch/structure/0/plumbing").status_code, 422)
 
     def test_replayed_sweeps_come_from_recordings_only(self):
         with tempfile.TemporaryDirectory() as root:

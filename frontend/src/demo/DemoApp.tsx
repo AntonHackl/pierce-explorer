@@ -2,11 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ExplorerHeader, scenarios } from '../ExplorerHeader'
 import type { Scenario } from '../ExplorerHeader'
-import { floorLabel } from '../ifcModel'
+import { floorLabel, floorShort } from '../ifcModel'
 import { megabytes } from '../IfcLoader'
 import type { LoadStep } from '../IfcLoader'
 import { useAsk } from './AskTab'
-import { useInside } from './InsideTab'
 import { useWhatIf } from './WhatIfTab'
 import { PaperScaleTab } from './PaperScaleTab'
 import { useSourceChoice } from './LiveControls'
@@ -15,15 +14,16 @@ import { describeError, getWithProgress } from './client'
 import { DemoScene } from './DemoScene'
 import { ExplainPanel } from './Explain'
 import { RequestQueue, useQueueState } from './requestQueue'
-import type { DemoData, DrawerKind, TabOutput } from './tab'
+import type { DemoData, DrawerKind, FloorCounts, TabOutput } from './tab'
 import type { BuildingSummary, DemoManifest, ElementRef, FireManifest } from './api'
 import { demoApi } from './api'
-import { buildingSentence } from './copy'
+import { buildingSentence, creditLine } from './copy'
 import { InfoTip } from './kit'
+import { MemoryCard, MemoryDetails, useMemory } from './MemoryCard'
 import './demo.css'
 
 const scenarioIds = scenarios.map(([id]) => id) as Scenario[]
-const buildingTabs: Scenario[] = ['ask', 'what-if', 'inside']
+const buildingTabs: Scenario[] = ['ask', 'what-if']
 
 function scenarioFromPath(): Scenario {
   const name = window.location.pathname.replace(/^\/demo\/?/, '').split('/')[0] as Scenario
@@ -88,7 +88,7 @@ export function DemoApp() {
     <ExplorerHeader scenario={scenario} onScenario={navigate} />
     {error ? <div className="demo-empty" role="alert"><p>{error}</p></div>
       : !data ? <div className="demo-stage"><LoaderOnly steps={steps} /></div>
-        : <DemoStage data={data} scenario={scenario} dataSteps={steps} onScenario={navigate} />}
+        : <DemoStage data={data} scenario={scenario} dataSteps={steps} />}
   </main>
 }
 
@@ -105,13 +105,7 @@ function LoaderOnly({ steps }: { steps: LoadStep[] }) {
   </div>
 }
 
-/** useAsk with the optional `onMove` (Fire check → Move & recheck), typed so it compiles before and after that
- *  parameter exists in AskTab.tsx. */
-const useAskWithMove = useAsk as (...args: [...Parameters<typeof useAsk>, ...unknown[]]) => TabOutput
-
-function DemoStage({ data, scenario, dataSteps, onScenario }: {
-  data: DemoData; scenario: Scenario; dataSteps: LoadStep[]; onScenario: (next: Scenario) => void
-}) {
+function DemoStage({ data, scenario, dataSteps }: { data: DemoData; scenario: Scenario; dataSteps: LoadStep[] }) {
   const [drawer, setDrawer] = useState<DrawerKind | null>(null)
   const [floor, setFloor] = useState<number | null>(null)
   const [reset, setReset] = useState(0)
@@ -120,16 +114,11 @@ function DemoStage({ data, scenario, dataSteps, onScenario }: {
 
   // Every tab keeps its state while another is shown.
   const live = useSourceChoice(data)
-  // An element chosen in Fire check to move alone in Move & recheck.
-  const [moveRequest, setMoveRequest] = useState<{ ref: ElementRef; at: number } | null>(null)
-  const onMove = useCallback((ref: ElementRef) => {
-    setMoveRequest({ ref, at: performance.now() })
-    onScenario('what-if')
-  }, [onScenario])
-  const ask = useAskWithMove(data, live, scenario === 'ask', floor, setFloor, openDrawer, onMove)
-  const whatIf = useWhatIf(data, live, scenario === 'what-if', floor, openDrawer, moveRequest)
-  const inside = useInside(data, live, scenario === 'inside', floor, openDrawer)
-  const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : scenario === 'inside' ? inside : null
+  const memory = useMemory(data.manifest.id)
+  const ask = useAsk(data, live, scenario === 'ask', floor, setFloor, openDrawer)
+  const whatIf = useWhatIf(data, live, scenario === 'what-if', floor, openDrawer)
+  const tab = scenario === 'ask' ? ask : scenario === 'what-if' ? whatIf : null
+
   const onBuilding = buildingTabs.includes(scenario)
   const [paperSeen, setPaperSeen] = useState(scenario === 'paper-scale')
   useEffect(() => { if (scenario === 'paper-scale') setPaperSeen(true) }, [scenario])
@@ -165,17 +154,18 @@ function DemoStage({ data, scenario, dataSteps, onScenario }: {
         {...scene} floor={floor} reset={reset} onPick={tab?.onPick ?? (() => {})} onBackground={tab?.onBackground ?? (() => {})} />
     </div>
     {tab ? <>
-      <div className="demo-hud-column">{tab.hud}</div>
+      <div className="demo-hud-column">{tab.hud}<MemoryCard memory={memory} open={drawer === 'memory'} onOpen={() => openDrawer('memory')} /></div>
       {tab.answer && <div className="demo-answer-slot">{tab.answer}</div>}
-      <FloorRail floors={data.manifest.floors} floor={floor} onFloor={setFloor} />
+      <FloorRail floors={data.manifest.floors} floor={floor} counts={tab.floorCounts ?? null} onFloor={setFloor} />
       <p className="demo-scene-credit">Sixty5, Eindhoven <InfoTip label="The building" side="below">
-        <p>{buildingSentence}</p><p>{data.building.attribution}</p></InfoTip></p>
-      {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : 'Explain'} onClose={() => setDrawer(null)}
+        <p>{buildingSentence}</p><p>{creditLine}</p></InfoTip></p>
+      {drawer && <Drawer title={drawer === 'results' ? tab.resultsTitle || 'Results' : drawer === 'memory' ? 'GPU memory' : 'Explain'} onClose={() => setDrawer(null)}
         tabs={<div className="demo-segmented" role="group" aria-label="Drawer">
           <button type="button" aria-pressed={drawer === 'results'} onClick={() => setDrawer('results')}>{tab.resultsTitle || 'Results'}</button>
           <button type="button" aria-pressed={drawer === 'explain'} onClick={() => setDrawer('explain')}>Explain</button>
+          <button type="button" aria-pressed={drawer === 'memory'} onClick={() => setDrawer('memory')}>GPU memory</button>
         </div>}>
-        {drawer === 'results' ? tab.results : <ExplainPanel explanation={tab.explanation} />}
+        {drawer === 'results' ? tab.results : drawer === 'memory' ? <MemoryDetails memory={memory} /> : <ExplainPanel explanation={tab.explanation} />}
       </Drawer>}
       <div className="demo-corner">
         <button type="button" className="demo-ghost" onClick={() => setReset(value => value + 1)} title="Fit the building (F)">Fit view</button>
@@ -194,12 +184,29 @@ function Drawer({ title, tabs, children, onClose }: { title: string; tabs: React
   </aside>
 }
 
-function FloorRail({ floors, floor, onFloor }: { floors: DemoManifest['floors']; floor: number | null; onFloor: (floor: number | null) => void }) {
-  return <label className="demo-floor">
-    <span>View</span>
-    <select value={floor ?? ''} onChange={event => onFloor(event.target.value === '' ? null : Number(event.target.value))}>
-      <option value="">Whole building</option>
-      {floors.map((item, index) => <option key={index} value={index}>{floorLabel(item)}</option>).reverse()}
-    </select>
-  </label>
+/** Every floor with a bar of the tab's findings on it (as in the IFC pilot); a click shows only that floor. */
+function FloorRail({ floors, floor, counts, onFloor }: {
+  floors: DemoManifest['floors']; floor: number | null; counts: FloorCounts | null; onFloor: (floor: number | null) => void
+}) {
+  const max = Math.max(1, ...(counts?.counts ?? []))
+  const number = (value: number) => value.toLocaleString('en-US')
+  return <nav className="demo-floor" aria-label="Floors">
+    <p className="demo-floor-title">Floors</p>
+    <ol>
+      {floors.map((item, index) => ({ item, index })).reverse().map(({ item, index }) => {
+        const value = counts?.counts[index] ?? 0
+        return <li key={index}>
+          <button type="button" aria-pressed={floor === index} onClick={() => onFloor(floor === index ? null : index)}
+            title={floorLabel(item) + (counts ? ` · ${number(value)} ${counts.what}. A finding’s floor: ${counts.by}.` : '')}>
+            <span className="demo-floor-label">{floorShort(item, index)}</span>
+            <span className="demo-floor-bar"><i style={{ width: value ? Math.max(6, 100 * value / max) + '%' : 0 }} /></span>
+            <span className="demo-floor-count">{counts && value ? number(value) : ''}</span>
+          </button>
+        </li>
+      })}
+    </ol>
+    <button type="button" className="demo-floor-all" aria-pressed={floor === null} onClick={() => onFloor(null)}>
+      Whole building {counts && <span>{number(counts.total)}</span>}
+    </button>
+  </nav>
 }

@@ -21,6 +21,10 @@ export type Explanation = {
   backendMs?: number
   /** What backendMs covers; default: the backend's set operations. */
   backendLabel?: string
+  /** Where backendMs comes from; default: this request. A replayed live answer carries the recording's. */
+  backendProvenance?: Provenance
+  /** What the Pierce time covers when it isn't one query per join, e.g. a whole sweep. */
+  timedWhat?: string
   query?: { sql: string; plan?: string[] }
   verifier?: ReactNode
   livePairsEqualRecorded?: boolean
@@ -56,7 +60,7 @@ function maskText(masks: Record<string, number>, fireDampersExcluded?: number) {
 /** One line on the untimed passes before the timed ones (DemoMetrics.warmup, RuleResponse.warmup). */
 export function warmupText(warmup: Warmup) {
   const idle = warmup.idleMs === null ? 'the GPU’s first work since the backend started' : `the GPU had been idle for ${duration(warmup.idleMs)}`
-  if (warmup.kind === 'none') return `No warm-up: ${idle}, so its clock was still up.`
+  if (warmup.kind === 'none') return `No warm-up: ${idle}; after up to 0.25 s idle a pass ran as fast as a warm one (measured 2026-12-11).`
   const passes = `${count(warmup.passes)} untimed ${warmup.passes === 1 ? 'pass' : 'passes'}`
   const settled = warmup.settled === true ? '; the last three agreed' : warmup.settled === false ? '; they had not settled yet' : ''
   return warmup.kind === 'short'
@@ -109,7 +113,7 @@ export function StepList({ steps, provenance, compact = false }: { steps: Explai
         {!compact && step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
         {!compact && step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
         {!compact && step.hostsNotClosed !== undefined && <p className="demo-step-note">
-          {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is an open surface: skipped, it contains nothing' : 'are open surfaces: skipped, they contain nothing'}.</p>}
+          {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is not closed and consistently wound: skipped, it cannot contain anything' : 'are not closed and consistently wound: skipped, they cannot contain anything'}.</p>}
         {!compact && step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
         {!compact && step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
         {!compact && step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
@@ -138,26 +142,12 @@ function StepNotes({ steps }: { steps: ExplainStep[] }) {
       {step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
       {step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
       {step.hostsNotClosed !== undefined && <p className="demo-step-note">
-        {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is an open surface: skipped, it contains nothing' : 'are open surfaces: skipped, they contain nothing'}.</p>}
+        {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is not closed and consistently wound: skipped, it cannot contain anything' : 'are not closed and consistently wound: skipped, they cannot contain anything'}.</p>}
       {step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
       {step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
       {step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
     </li>)}
   </ol>
-}
-
-/** Share of native time per Pierce step, one thin bar each (live runs only). */
-function StepBars({ steps }: { steps: ExplainStep[] }) {
-  const timed = steps.flatMap((step, index) => step.kind === 'pierce' && typeof step.ms === 'number' ? [{ index, step, value: step.ms }] : [])
-  const longest = Math.max(...timed.map(item => item.value), 0)
-  if (!timed.length || !longest) return null
-  return <figure className="demo-bars" aria-label="Native Pierce time per step">
-    {timed.map(({ index, value }) => <div key={index} className="demo-bar-row" title={`Step ${index + 1}: ${ms(value)}`}>
-      <span>Step {index + 1}</span>
-      <span className="demo-bar-track"><i style={{ width: (100 * value / longest) + '%' }} /></span>
-      <span>{ms(value)}</span>
-    </div>)}
-  </figure>
 }
 
 /** The median pass's phases of one join, on a scale shared by every join in the drawer. */
@@ -209,6 +199,30 @@ function JoinDetail({ cell, step, longest, provenance }: { cell: ExplainCell; st
   </details>
 }
 
+/** A join's sides in plain words: the fire datasets get their on-screen names. */
+const sideWords: Record<string, string> = { skins: 'faces', openings: 'openings' }
+const joinWords = (cell: ExplainCell) => `${sideWords[cell.a] ?? cell.a} × ${sideWords[cell.b] ?? cell.b}`
+const sameProvenance = (a: Provenance, b: Provenance) =>
+  JSON.stringify(a) === JSON.stringify(b) || (a.kind === 'live' && b.kind === 'backend')
+
+/** Where the time went: one bar per timed Pierce join, plus the server's share when it comes from the same run. */
+function TimeBars({ cells, filtersMs }: { cells: { cell: ExplainCell; step: number }[]; filtersMs?: number }) {
+  const rows = [
+    ...cells.map(({ cell, step }) => ({ key: step + cell.a + cell.b, label: joinWords(cell), value: cell.metrics!.queryMs!, kind: 'pierce' })),
+    ...(filtersMs !== undefined ? [{ key: 'server', label: 'server', value: filtersMs, kind: 'backend' }] : []),
+  ]
+  const longest = Math.max(0, ...rows.map(row => row.value))
+  if (rows.length < 2 || !longest) return null
+  return <figure className="demo-bars demo-time-bars" aria-label="Time per join">
+    {rows.map(row => <div key={row.key} className="demo-bar-row" data-kind={row.kind} title={`${row.label}: ${ms(row.value)}`}>
+      <span>{row.label}</span>
+      <span className="demo-bar-track"><i style={{ width: (100 * row.value / longest) + '%' }} /></span>
+      <span>{ms(row.value)}</span>
+    </div>)}
+  </figure>
+}
+
+/** Explain: the time and the check up front, everything else folded under "More detail". */
 export function ExplainPanel({ explanation }: { explanation: Explanation | null }) {
   if (!explanation) return <p className="demo-muted">Run a card to see how Pierce answered it.</p>
   const { steps, provenance, backendMs, query, verifier, source, warmup } = explanation
@@ -218,52 +232,64 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
   const residents = metrics.flatMap(m => m.residentGpuBytes != null ? [m.residentGpuBytes] : [])
   const device = metrics.map(m => m.device).filter(Boolean).at(-1)
   const masked = metrics.some(m => m.program === 'extended')
+  const total = pierceMs(steps)
+  const joins = steps.reduce((sum, step) => sum + (step.kind === 'pierce' ? Math.max(1, step.cells?.length ?? 1) : 0), 0)
+  // backendMs is either the server's own share (set operations and rows; no backendLabel) or the whole request,
+  // Pierce included (backendLabel).
+  const filters = backendMs !== undefined && !explanation.backendLabel ? backendMs : undefined
+  const filtersSource = explanation.backendProvenance ?? { kind: 'backend' }
+  // The filters share the joins' chart only when both come from the same run.
+  const filtersOnChart = filters !== undefined && total !== null && sameProvenance(provenance, filtersSource)
+  const pairsCheck = explanation.livePairsEqualRecorded
   return <div className="demo-explain">
-    {explanation.planShown ? <section>
-      <h3>Steps</h3>
-      <p className="demo-muted">{explanation.title}. Each step is either a join Pierce runs on the GPU or a set
-        operation the backend runs on the pairs Pierce returned.</p>
-      <StepNotes steps={steps} />
-      {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
-    </section> : <section>
-      <h3>Plan</h3>
-      <p className="demo-muted">{explanation.title}. Each step is either a join Pierce runs on the GPU or a set
-        operation the backend runs on the pairs Pierce returned.</p>
-      <StepList steps={steps} provenance={provenance} />
-      {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
+    <p className="demo-explain-title">{explanation.title}</p>
+    <section>
+      <h3>Time</h3>
+      {total !== null
+        ? <p>Pierce <strong>{ms(total)}</strong> on the GPU{explanation.timedWhat ? `, ${explanation.timedWhat}` : joins > 1 ? `, ${joins} joins` : ''}
+          {filtersOnChart && <> · server <strong>{ms(filters!)}</strong></>} <SourceTag source={provenance} /></p>
+        : <p className="demo-muted">{source === 'live' ? 'This answer is not timed (More detail says why).'
+          : 'No Pierce timing: these pairs were recorded without one. Run it live to time it.'}</p>}
+      <TimeBars cells={cells} filtersMs={filtersOnChart ? filters : undefined} />
+      {filters !== undefined && !filtersOnChart && <p>Server: <strong>{ms(filters)}</strong> <SourceTag source={filtersSource} /></p>}
+      {filters !== undefined && <p className="demo-muted">Server: the set operations on Pierce’s pairs and building the
+        answer’s rows (NumPy).</p>}
+    </section>
+    {(verifier || pairsCheck !== undefined) && <section>
+      <h3>Check</h3>
+      {verifier}
+      {pairsCheck !== undefined && <p className="demo-muted">
+        {pairsCheck ? 'The live pairs equal the recorded, verified pairs.' : 'The live pairs differ from the recorded pairs.'}</p>}
     </section>}
-    {source === 'live' && <section>
-      <h3>Time per join</h3>
-      <StepBars steps={steps} />
-      {steps.some(step => step.kind === 'pierce' && typeof step.ms === 'number') && <SourceTag source={provenance} />}
-      {warmup && <p className="demo-muted">{warmupText(warmup)}</p>}
-      {explanation.livePairsEqualRecorded !== undefined && <p className="demo-muted">
-        {explanation.livePairsEqualRecorded ? 'The live pairs equal the recorded, verified pairs.' : 'The live pairs differ from the recorded pairs.'}
-      </p>}
-    </section>}
-    {cells.length > 0 && <section>
-      <h3>Inside each join</h3>
-      {masked && <p className="demo-muted">With a mask, only the selected objects’ edges trace rays; the other side’s
-        triangles are still traversed and its hits filtered. The time does not shrink in proportion to the selection.</p>}
-      {cells.map(({ cell, step }) => <JoinDetail key={step + cell.a + cell.b} cell={cell} step={step} longest={longestPhase} provenance={provenance} />)}
-    </section>}
-    {backendMs !== undefined && <section>
-      <h3>{explanation.backendLabel ? 'Server time' : 'Backend overhead'}</h3>
-      <p>{explanation.backendLabel ?? 'Set operations in Python'}: <strong>{ms(backendMs)}</strong> <SourceTag source={{ kind: 'backend' }} /></p>
-    </section>}
-    {residents.length > 0 && <section>
-      <h3>GPU memory</h3>
-      <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents))}</strong> <SourceTag source={provenance} /></p>
-      {device && <p className="demo-muted">Device: {gib(device.freeBytes)} free of {gib(device.totalBytes)}, {mib(device.reservedBytes)} reserved.{' '}
-        <SourceTag source={provenance} /></p>}
-    </section>}
-    {verifier && <section><h3>Independent check</h3>{verifier}</section>}
-    {query && <section><QueryText sql={query.sql} /></section>}
-    {source === 'replay' && <section>
-      <h3>Live runs report more</h3>
-      <p className="demo-muted">Recorded pairs carry no measurements. Live on the GPU, each join reports its phases, the
-        objects and edges it traced, the grid estimate and hash table, its reads, uploads and builds, and the warm-up
-        before the timed passes.</p>
-    </section>}
+    <details className="demo-explain-more">
+      <summary>More detail</summary>
+      <section>
+        <h3>Steps</h3>
+        <p className="demo-muted">Each step is either a join Pierce runs on the GPU or a set operation the server runs on
+          the pairs Pierce returned.</p>
+        {explanation.planShown ? <StepNotes steps={steps} /> : <StepList steps={steps} provenance={provenance} />}
+        {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
+        {warmup && <p className="demo-muted">{warmupText(warmup)}</p>}
+      </section>
+      {cells.length > 0 && <section>
+        <h3>Inside each join</h3>
+        {masked && <p className="demo-muted">With a mask, only the selected objects’ edges trace rays; the other side’s
+          triangles are still traversed and its hits filtered. The time does not shrink in proportion to the selection.</p>}
+        {cells.map(({ cell, step }) => <JoinDetail key={step + cell.a + cell.b} cell={cell} step={step} longest={longestPhase} provenance={provenance} />)}
+      </section>}
+      {backendMs !== undefined && explanation.backendLabel && <section>
+        <h3>Server time</h3>
+        <p>{explanation.backendLabel}: <strong>{ms(backendMs)}</strong> <SourceTag source={filtersSource} /></p>
+      </section>}
+      {residents.length > 0 && <section>
+        <h3>GPU memory</h3>
+        <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents))}</strong> <SourceTag source={provenance} /></p>
+        {device && <p className="demo-muted">Device: {gib(device.freeBytes)} free of {gib(device.totalBytes)}, {mib(device.reservedBytes)} reserved.{' '}
+          <SourceTag source={provenance} /></p>}
+      </section>}
+      {query && <section><QueryText sql={query.sql} /></section>}
+      {source === 'replay' && cells.length === 0 && <p className="demo-muted">Live on the GPU, each join also reports its
+        phases, the objects and edges it traced, its hash table, and its reads, uploads and builds.</p>}
+    </details>
   </div>
 }

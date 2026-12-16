@@ -1,8 +1,10 @@
 """Demo API over the demo bundle and its fire datasets (plan C3). Its contract is frontend/src/demo/api.ts.
 
 Assets: GET /building (summary), /manifest (the bundle manifest), /fire (the fire manifest), /fire/mesh/{name},
-/what-if/baselines (the recorded What-if baselines).
-Questions: POST /rule runs a rule card (C5), POST /query a free overlap query between two disciplines (C2).
+/what-if/baselines (the recorded What-if baselines), /touch/{discipline}/{id}/{service} (TOUCH's recorded candidates
+against one element).
+Questions: POST /rule runs a rule card (C5), POST /query a free overlap query between two disciplines (C2),
+POST /passage-hits the rays that find one passage of the Fire check.
 
 Every question can be answered from recordings ("replay": the bundle's verified pair files and the recorded
 direction runs, no GPU) or by the resident worker ("live": warm GPU, median of the timed passes, live pairs
@@ -11,6 +13,7 @@ says which one answered, and every step says whether Pierce or the backend did i
 
 Errors are {"detail": text, "code": "busy" | "memory_budget_exceeded" | "not_available" | "stale_bundle" | null}.
 """
+import gc
 import json
 import os
 import re
@@ -25,7 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import demo_containment, demo_query, demo_rules as rules, demo_sweeps
+from . import demo_containment, demo_query, demo_recordings as recordings, demo_rules as rules, demo_sweeps
 from .demo_directions import flags_for, load_flags, recording as direction_recording
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
@@ -43,6 +46,8 @@ LIVE_RUNS = 5
 SWEEP_RUNS = 3
 # Recorded /pair-hits answers (one JSON per pair, in the stored cell's order), written by a live run with record=true.
 PAIR_HITS_DIR = "pair-hits"
+# Recorded /passage-hits answers (one JSON per service and host), written the same way.
+PASSAGE_HITS_DIR = "passage-hits"
 MAX_SWEEP_STEPS = 201
 # How long the GPU clock stays up after work, measured on the RTX 5070 Laptop (2026-12-11, R1's six joins; the time
 # of a pass after idling, as a multiple of a warm pass): up to 0.25 s idle a pass is as fast as a warm one (median
@@ -171,7 +176,11 @@ class RuleRequest(BaseModel):
 
 @lru_cache(maxsize=4)
 def _read(path, stamp):
-    return json.loads(path.read_text(encoding="utf-8"))
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    # The parsed manifests live as long as the server: keep the garbage collector from rescanning their millions of
+    # objects whenever a request builds its rows.
+    gc.freeze()
+    return parsed
 
 
 def read(path, prepare="backend.prepare_ifc_fire"):
@@ -462,8 +471,39 @@ def prepare(request: Request):
 
 # --- questions ------------------------------------------------------------------------------------------------
 
+def _with_recordings(route, body, request, answer, prefer_recorded=False):
+    """Answer a question, with the live answers recorded for replay (demo_recordings).
+
+    Live: the answer, also written to <bundle>/answers/ when PIERCE_DEMO_RECORD=1. Replay: the usual replay answer;
+    where replay has none (422 not_recorded), the recorded live answer of exactly this request. `prefer_recorded`
+    serves that recording first (the Fire check: it carries the query times the replay of the pairs cannot have),
+    as long as its pairs equalled the recorded ones."""
+    _, directory, _, _ = demo_bundle(body.bundleId)
+    if source_of(body.source) != "live":
+        if prefer_recorded:
+            recorded = recordings.load(directory, route, body)
+            if recorded is not None and recorded.get("livePairsEqualRecorded") is True:
+                return recorded
+        try:
+            return answer()
+        except DemoApiError as error:
+            recorded = recordings.load(directory, route, body) if error.code == "not_recorded" else None
+            if recorded is None:
+                raise
+            return recorded
+    result = answer()
+    runner = getattr(request.app.state, "pierce_runner", None)
+    memory = getattr(runner, "memory", None)
+    recordings.save(directory, route, body, result, device=memory.get("device") if isinstance(memory, dict) else None)
+    return result
+
+
 @router.post("/query")
 def query(body: QueryRequest, request: Request):
+    return _with_recordings("query", body, request, lambda: _query(body, request))
+
+
+def _query(body: QueryRequest, request: Request):
     """Pairs between two disciplines by one predicate, with masks; overlap pairs carry the side whose edges found
     them, inside pairs (containment, intersection) the direction."""
     import numpy as np
@@ -625,8 +665,6 @@ def _containment_built(runner, job):
 @router.post("/pair-hits")
 def pair_hits(body: PairHitsRequest, request: Request):
     """How the join finds one pair: the two elements' edge rays and every hit between them (one diagnostic run)."""
-    import math
-
     started = time.perf_counter()
     bundle_id, directory, manifest, _ = demo_bundle(body.bundleId)
     a, b = body.a.model_dump(), body.b.model_dump()
@@ -651,36 +689,16 @@ def pair_hits(body: PairHitsRequest, request: Request):
                 "metrics": {**recorded["metrics"], "source": "replay",
                             "backendMs": (time.perf_counter() - started) * 1000}, "source": "replay"}
     runner = request.app.state.pierce_runner
-    try:
-        found = runner.pair_hits(_job(bundle_id, directory, manifest, cell), stored_a["id"], stored_b["id"], offset,
-                                 body.limit)
-    except DemoError as error:
-        if error.status_code == 409 and not error.code:
-            error.code = "busy"
-        raise
+    found = _pair_hits_run(runner, _job(bundle_id, directory, manifest, cell), stored_a["id"], stored_b["id"], offset,
+                           body.limit)
     # The worker's frame moves the stored A side by `offset`. The scene moves the request's moved side by its vector
     # and keeps the other one: when that side is the stored B, everything shifts by the vector.
     shift = move["vector"] if move and not demo_query.moves_stored_a(manifest, a, b, move["side"]) else [0.0] * 3
-
-    def moved(x, y, z):
-        return [x + shift[0], y + shift[1], z + shift[2]]
-
-    rays = {name: [[int(row[0]), *moved(*row[1:4]), *moved(*row[4:7])] for row in found[key]]
-            for name, key in (("a", "raysA"), ("b", "raysB"))}
+    rays, hits = _traced(found, shift)
     if swapped:
+        other = {"a": "b", "b": "a"}
         rays = {"a": rays["b"], "b": rays["a"]}
-    by_edge = {name: {row[0]: row for row in rows} for name, rows in rays.items()}
-    hits = []
-    for direction, edge, triangle, t, *vertices in found["hits"]:
-        side = ("a" if direction == 0 else "b") if not swapped else ("b" if direction == 0 else "a")
-        ray = by_edge[side].get(int(edge))
-        point = None
-        if ray is not None:
-            start, end = ray[1:4], ray[4:7]
-            length = math.dist(start, end)
-            point = [s0 + t * (e0 - s0) / length for s0, e0 in zip(start, end)] if length else list(start)
-        hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
-                     "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
+        hits = [{**hit, "from": other[hit["from"]]} for hit in hits]
     result = found["result"] or {}
     answer = {"bundleId": bundle_id, "cell": {"a": cell["a"], "b": cell["b"], "swapped": swapped}, "a": a, "b": b,
             "move": move, "found": found["found"], "rays": rays, "hits": hits,
@@ -709,8 +727,153 @@ def _swap_pair_hits(answer):
             "counts": {"fromA": answer["counts"]["fromB"], "fromB": answer["counts"]["fromA"]}}
 
 
+def _pair_hits_run(runner, job, object_a, object_b, offset=None, limit=None):
+    try:
+        return runner.pair_hits(job, object_a, object_b, offset, limit)
+    except DemoError as error:
+        if error.status_code == 409 and not error.code:
+            error.code = "busy"
+        raise
+
+
+def _traced(found, shift=(0.0, 0.0, 0.0)):
+    """A worker's pair hits, shifted by `shift`: each side's edge rays ("a", "b": the job's order) and every hit with
+    the point where the edge crosses the other side's triangle (Pierce's t along the ray)."""
+    import math
+
+    def moved(x, y, z):
+        return [x + shift[0], y + shift[1], z + shift[2]]
+
+    rays = {name: [[int(row[0]), *moved(*row[1:4]), *moved(*row[4:7])] for row in found[key]]
+            for name, key in (("a", "raysA"), ("b", "raysB"))}
+    by_edge = {name: {row[0]: row for row in rows} for name, rows in rays.items()}
+    hits = []
+    for direction, edge, triangle, t, *vertices in found["hits"]:
+        side = "a" if direction == 0 else "b"
+        ray = by_edge[side].get(int(edge))
+        point = None
+        if ray is not None:
+            start, end = ray[1:4], ray[4:7]
+            length = math.dist(start, end)
+            point = [s0 + t * (e0 - s0) / length for s0, e0 in zip(start, end)] if length else list(start)
+        hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
+                     "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
+    return rays, hits
+
+
+class PassageRequest(BaseModel):
+    """One passage of the Fire check: a service and the rated element it passes through."""
+    model_config = ConfigDict(extra="forbid")
+    bundleId: Optional[str] = None
+    service: ElementRef
+    host: ElementRef
+    source: Source = "replay"
+    # Live only: also write the answer to <bundle>/passage-hits/, which replay then serves.
+    record: bool = False
+
+
+_faces = {}
+
+
+def _host_faces(fire):
+    """The fire skins (an element's two faces) by host: {(discipline, id): [skin, ...]}, cached per fire manifest."""
+    key = id(fire)
+    if key not in _faces:
+        index = {}
+        for skin in fire["datasets"]["skins"]["elements"]:
+            if skin.get("host"):
+                index.setdefault((skin["host"]["discipline"], skin["host"]["id"]), []).append(skin)
+        _faces.clear()
+        _faces[key] = (fire, index)  # holds the manifest, so its id stays its own
+    return _faces[key][1]
+
+
+@router.post("/passage-hits")
+def passage_hits(body: PassageRequest, request: Request):
+    """How Pierce finds one passage: the service against each face of its host, as the Fire check's first join
+    (overlap of the faces and the services) sees them. Per face: every edge ray of the face and of the service and
+    every hit between them. One diagnostic run per face, restricted to the two objects: not a timed join."""
+    started = time.perf_counter()
+    bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
+    service, host = body.service.model_dump(), body.host.model_dump()
+    if service["discipline"] not in rules.SERVICES:
+        raise DemoApiError(422, "A passage's service is ventilation, plumbing or electrical.")
+    if service["id"] >= len(manifest["elements"][service["discipline"]]):
+        raise DemoApiError(422, f"{service['discipline']} has no element {service['id']}.")
+    faces = _host_faces(fire).get((host["discipline"], host["id"]))
+    if not faces:
+        raise DemoApiError(422, "This element has no faces in the fire datasets.", "no_faces")
+    recording = (directory / PASSAGE_HITS_DIR
+                 / f"{service['discipline']}-{service['id']}-{host['discipline']}-{host['id']}.json")
+    if source_of(body.source) != "live":
+        if not recording.is_file():
+            raise DemoApiError(422, "No recorded rays for this passage: they run live, or from a recording made with "
+                                    "record=true.", "not_recorded")
+        recorded = json.loads(recording.read_text(encoding="utf-8"))
+        return {**recorded, "metrics": {**recorded["metrics"], "source": "replay",
+                                        "backendMs": (time.perf_counter() - started) * 1000}, "source": "replay"}
+    cell = next(c for c in fire["cells"] if c["a"] == "skins" and c["b"] == service["discipline"])
+    job = _job(bundle_id, directory, manifest, cell, fire)
+    runner = request.app.state.pierce_runner
+    traced = []
+    for face in sorted(faces, key=lambda skin: skin["id"]):
+        found = _pair_hits_run(runner, job, face["id"], service["id"])
+        rays, hits = _traced(found)
+        hits = [{"from": "face" if hit["from"] == "a" else "service", "edge": hit["edge"], "point": hit["point"]}
+                for hit in hits]
+        traced.append({"face": face["id"], "side": face.get("side"), "found": found["found"],
+                       "rays": {"face": rays["a"], "service": rays["b"]}, "hits": hits,
+                       "counts": {"fromFace": sum(hit["from"] == "face" for hit in hits),
+                                  "fromService": sum(hit["from"] == "service" for hit in hits)},
+                       "hitCount": found["hitCount"], "truncated": found["truncated"], "limit": found["limit"]})
+    answer = {"bundleId": bundle_id, "service": service, "host": host, "faces": traced,
+              "metrics": {"source": "live", "diagnostic": "one run per face of a query restricted to the face and the "
+                                                          "service, plus writing every hit; not a timed join",
+                          "backendMs": (time.perf_counter() - started) * 1000},
+              "source": "live"}
+    if body.record:
+        recording.parent.mkdir(exist_ok=True)
+        recording.write_text(json.dumps({**answer, "recordedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}),
+                             encoding="utf-8")
+    return answer
+
+
+@lru_cache(maxsize=9)
+def _touch_cell(path, stamp):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@router.get("/touch/{discipline}/{host_id}/{service}")
+def touch_candidates(discipline: Literal["structure", "architecture"], host_id: int, service: Service):
+    """TOUCH's recorded work against one element for one service discipline (backend.ifc_baselines, the element join
+    of the two disciplines): every candidate pair, i.e. every service whose bounding box overlaps the element's, as
+    [service id, crossings TOUCH accepted, triangle tests]."""
+    bundle_id, directory, manifest, _ = demo_bundle()
+    try:
+        cell, swapped = demo_query.stored_cell(manifest, discipline, service)
+    except demo_query.QueryError as error:
+        raise DemoApiError(422, str(error), error.code) from error
+    if not 0 <= host_id < len(manifest["elements"][discipline]):
+        raise DemoApiError(422, f"{discipline} has no element {host_id}.")
+    path = directory / "baselines" / f"{cell['a']}-{cell['b']}.json"
+    summary = directory / "baselines.json"
+    if not path.is_file() or not summary.is_file():
+        raise DemoApiError(404, "TOUCH's work has not been recorded. Run python -m backend.ifc_baselines.",
+                           "not_recorded")
+    work = _touch_cell(path, path.stat().st_mtime_ns)
+    host_column, service_column = (1, 0) if swapped else (0, 1)
+    rows = [[row[service_column], row[2], row[3]] for row in work["candidates"] if row[host_column] == host_id]
+    return {"bundleId": bundle_id, "host": {"discipline": discipline, "id": host_id}, "service": service,
+            "treeSide": work["treeSide"], "measuredAt": _touch_cell(summary, summary.stat().st_mtime_ns)["measuredAt"],
+            "candidates": rows, "counts": {"candidates": len(rows), "cross": sum(row[1] > 0 for row in rows)}}
+
+
 @router.post("/sweep")
 def sweep(body: SweepRequest, request: Request):
+    return _with_recordings("sweep", body, request, lambda: _sweep(body, request))
+
+
+def _sweep(body: SweepRequest, request: Request):
     """Pair counts of one discipline pair while one side slides along an axis: one worker sweep, no pairs."""
     import numpy as np
 
@@ -856,6 +1019,7 @@ def _rule_r2(body, request, bundle_id, directory, manifest, fire, floors, wanted
         for cell in cells:
             skipped[cell["a"]] = demo_containment.skipped(stored[(cell["a"], cell["b"])][2],
                                                           masks[(cell["a"], cell["b"])][0])
+    rules.prepare(manifest, fire)  # the per-dataset indexes, once per bundle: not part of a request's set operations
     started = time.perf_counter()
     result = rules.r2(manifest, fire, joins, masks, skipped, services=services, ambiguous=doubtful)
     backend_ms = (time.perf_counter() - started) * 1000
@@ -882,6 +1046,26 @@ def _rule_r2(body, request, bundle_id, directory, manifest, fire, floors, wanted
 
 @router.post("/rule")
 def rule(body: RuleRequest, request: Request):
+    result = _with_recordings("rule", body, request, lambda: _rule(body, request), prefer_recorded=True)
+    return _with_floors(result, body)
+
+
+def _with_floors(result, body):
+    """Each row's floor from floors.json: its host's IFC storey (an opening takes its host's), the floor the
+    request's `floors` filter selects by. Added on the way out, so recorded answers carry it too."""
+    _, directory, _, _ = demo_bundle(body.bundleId)
+    if not (directory / "floors.json").is_file():
+        return result
+    index = read(directory / "floors.json", "backend.prepare_ifc_floors")
+    if body.rule == "openings-use":
+        floor_of = lambda row: index["datasets"]["openings"][row["opening"]]
+    else:
+        floor_of = lambda row: index["elements"][row["host"]["discipline"]][row["host"]["id"]]
+    # New dicts: a recorded answer may be cached.
+    return {**result, "rows": [{**row, "floor": floor_of(row)} for row in result.get("rows", [])]}
+
+
+def _rule(body: RuleRequest, request: Request):
     import numpy as np
 
     bundle_id, directory, manifest, fire = demo_bundle(body.bundleId)
@@ -913,6 +1097,7 @@ def rule(body: RuleRequest, request: Request):
     else:
         joins, same = {key: rules.keep(recorded[key], masks[key]) for key in ((c["a"], c["b"]) for c in cells)}, True
 
+    rules.prepare(manifest, fire)  # the per-dataset indexes, once per bundle: not part of a request's set operations
     started = time.perf_counter()
     if body.rule == "through-rated-no-opening":
         result = rules.r1(fire, joins, min_rating=body.minRating, services=body.services,

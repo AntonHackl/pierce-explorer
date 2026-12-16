@@ -13,7 +13,7 @@ import { SourceToggle } from './LiveControls'
 import { findingColor, findingSelected, usedColor } from './palette'
 import type { Provenance } from './SourceTag'
 import { dateOf } from './SourceTag'
-import type { DemoData, DrawerKind, TabOutput } from './tab'
+import type { DemoData, DrawerKind, FloorCounts, TabOutput } from './tab'
 import { emptyScene } from './tab'
 import type { ElementRef, QueryRequest, QueryResponse, Side, SweepRequest, SweepResponse, WhatIfBaselines, WhatIfOffset } from './api'
 import { demoApi } from './api'
@@ -81,12 +81,6 @@ function partnersOf(data: DemoData, discipline: Discipline): Discipline[] {
   return data.manifest.cells.flatMap(cell => cell.a === discipline ? [cell.b] : cell.b === discipline ? [cell.a] : [])
 }
 
-function defaultAgainst(data: DemoData, discipline: Discipline): Discipline {
-  const partners = partnersOf(data, discipline)
-  const wanted: Discipline = discipline === 'structure' || discipline === 'architecture' ? 'ventilation' : 'structure'
-  return partners.includes(wanted) ? wanted : partners[0] ?? 'structure'
-}
-
 /** One request through the GPU queue whenever `request` changes (by value); null skips. */
 function useRun<Request, Response>(data: DemoData, label: string, request: Request | null, run: (request: Request, signal: AbortSignal) => Promise<Response>, delayMs = 0) {
   const [result, setResult] = useState<{ request: Request; response: Response } | null>(null)
@@ -121,7 +115,7 @@ function useRun<Request, Response>(data: DemoData, label: string, request: Reque
 const notRecorded = (error: { code: string | null } | null) => error?.code === 'not_recorded'
 
 export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, floor: number | null,
-  openDrawer: (kind: DrawerKind) => void, moveRequest?: { ref: ElementRef; at: number } | null): TabOutput {
+  openDrawer: (kind: DrawerKind) => void): TabOutput {
   const { manifest } = data
   const floors = manifest.floors
   const [mode, setMode] = useState<Mode>('discipline')
@@ -145,17 +139,6 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   const movedElement = elementMode ? manifest.elements[target.ref.discipline]?.[target.ref.id] : undefined
 
   useEffect(() => { if (active) setEntryPending(true) }, [active])
-  const lastMove = useRef(0)
-  useEffect(() => {
-    if (!moveRequest || moveRequest.at === lastMove.current) return
-    lastMove.current = moveRequest.at
-    setTarget({ ref: moveRequest.ref, against: defaultAgainst(data, moveRequest.ref.discipline) })
-    setElementAxis(showcase.axis)
-    setMode('element')
-    setOffset(0)
-    setSelectedKey('')
-    setEntryPending(true)
-  }, [moveRequest, data])
 
   // Offsets: the 41 sweep offsets, plus (whole discipline) the offsets where TOUCH and Face were timed.
   const recorded = elementMode ? null
@@ -180,7 +163,8 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   const sweepResponse = sweep.response
   const sweepMissing = notRecorded(sweep.error)
 
-  // Pairs at 0 m and at the slider, untimed (timing stays with the sweep, in Explain). Moved pairs run live only.
+  // Pairs at 0 m and at the slider, untimed (timing stays with the sweep, in Explain). Replay serves moved pairs only
+  // where a live answer was recorded (python -m backend.demo_record); elsewhere 422 not_recorded and a placeholder.
   const queryAt = (side: Side, at: number): QueryRequest => ({
     a: sideA, b: side, source: live.source, timed: false,
     ...(at !== 0 ? { offset: { side: 'b' as const, vector: vectorOf(axis, at) } } : {}),
@@ -188,10 +172,10 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   const ready = active && live.ready
   const zero = useRun(data, 'Move & recheck: pairs at 0 m', ready ? queryAt(sideB, 0) : null, demoApi.query)
   const here = useRun(data, 'Move & recheck: pairs moved',
-    ready && offset !== 0 && live.source === 'live' ? queryAt(sideB, offset) : null, demoApi.query, 150)
+    ready && offset !== 0 ? queryAt(sideB, offset) : null, demoApi.query, 150)
   // One element: the rest of the building's pairs at 0 m (the whole join minus the element's own pairs).
   const whole = useRun(data, 'Move & recheck: the rest at 0 m', ready && elementMode ? queryAt(wholeB, 0) : null, demoApi.query)
-  const hereMissing = offset !== 0 && live.source !== 'live'
+  const hereMissing = offset !== 0 && notRecorded(here.error)
 
   const elementOf = useCallback((discipline: Discipline, id: number) => manifest.elements[discipline]?.[id], [manifest])
   const items = useMemo((): Item[] => {
@@ -241,6 +225,18 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
   }, [whole.response, zero.response, elementMode, elementOf, mode, target])
 
   const shown = useMemo(() => floor === null ? items : items.filter(item => item.floor === floor), [items, floor])
+  // The floor rail: the pairs at this offset on each floor (lost ones are not at this offset).
+  const floorCounts = useMemo((): FloorCounts | null => {
+    if (!known) return null
+    const counts = floors.map(() => 0)
+    let total = 0
+    for (const item of items) {
+      if (item.change === 'lost') continue
+      total++
+      if (item.floor !== null) counts[item.floor]++
+    }
+    return { counts, total, what: 'pairs at ' + metres(offset), by: 'the storey around the centre of the overlap, computed in the browser' }
+  }, [items, known, floors, offset])
   const selected = items.find(item => item.key === selectedKey)
   useEffect(() => {
     if (selectedKey && !items.some(item => item.key === selectedKey)) setSelectedKey('')
@@ -320,23 +316,29 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
     ? <>
       <p>{elementName} moves alone, {axisArrow[axis]}; the rest of the building stays where it is.</p>
       <p>Moving one element rebuilds nothing: the rays shift and the masks select. Pierce still traces the other
-        discipline’s edges, so TOUCH and Face are not compared here: a CPU R-tree answers one element quickly.</p>
+        discipline’s edges. TOUCH and Face were not timed for one element, so they are not compared here.</p>
       <p>Grey dots: the rest of the building’s pairs at 0 m, from the same source.</p>
     </>
     : <>
       <p>All {labels[preset.b].toLowerCase()} moves {axisArrow[axis]} against {labels[preset.a].toLowerCase()}.
-        Pierce counts the overlapping pairs at each offset on the data already on the GPU: the rays move, nothing
+        Pierce counts the pairs whose surfaces cross or touch at each offset, on the data already on the GPU: the rays move, nothing
         is rebuilt or uploaded.</p>
       <p>Dots: blue unchanged, orange gained, aqua lost against 0 m, when the pairs at both offsets come from the
-        same source. Replay holds the pairs at 0 m only.</p>
+        same source. Replay serves recorded live answers at the slider positions.</p>
       {recordedHere && <p>At this offset the count is Pierce’s own query, recorded with the TOUCH and Face timings.</p>}
     </>
 
+  // The 0 m count and the moved count can come from different recordings: then each gets its own dot.
+  const zeroSource = zero.response ? sourceOf(zero.response) : undefined
+  const hereSource = offset !== 0 && here.response && known ? sourceOf(here.response) : undefined
+  const splitSources = !!zeroSource && !!hereSource && JSON.stringify(zeroSource) !== JSON.stringify(hereSource)
   const answer = elementMode
     ? <Answer pending={zero.pending || here.pending}
-      value={zero.response ? <>{count(zero.response.counts.total)}{offset !== 0 && here.response && known ? <> → {count(here.response.counts.total)}</> : ''}</> : '…'}
-      words={offset === 0 || !(here.response && known) ? <>overlaps at 0 m</> : <>overlaps, 0 m → {metres(offset)}</>}
-      source={zero.response ? sourceOf(zero.response) : undefined} info={answerInfo}
+      value={zero.response ? <>{count(zero.response.counts.total)}{hereSource ? <> → {count(here.response!.counts.total)}</> : ''}</> : '…'}
+      words={!hereSource ? <>crossing pairs at 0 m</>
+        : splitSources ? <>crossing pairs, 0 m <SourceDot source={zeroSource!} /> → {metres(offset)} <SourceDot source={hereSource} /></>
+        : <>crossing pairs, 0 m → {metres(offset)}</>}
+      source={splitSources ? undefined : zeroSource} info={answerInfo}
       sub={offset !== 0 && hereMissing ? <>{metres(offset)}: {pairsPlaceholder}</> : changeLegend}>
       <AnswerActions openDrawer={openDrawer} />
     </Answer>
@@ -398,8 +400,7 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
         onStep={stepBy} />
       {elementMode && sweepMissing ? <p className="whatif-curve-missing"><Placeholder what="this element’s pairs over 41 offsets" /></p>
         : sweepResponse ? <SweepChart response={sweepResponse} offset={offset} onOffset={moveTo} source={sweepSource}
-          moved={elementMode ? elementName : labels[preset.b]}
-          recorded={recorded?.map(item => [item.offset, item.pairs] as [number, number]) ?? []} />
+          moved={elementMode ? elementName : labels[preset.b]} axis={axis} />
           : sweep.error ? <p className="demo-error" role="alert">{sweep.error.text}</p> : <p className="demo-muted">…</p>}
       <div className="demo-params"><SourceToggle choice={live} liveTitle="Runs the sweep and the moved queries on the GPU now." /></div>
     </section>
@@ -410,7 +411,7 @@ export function useWhatIf(data: DemoData, live: SourceChoice, active: boolean, f
     ready={known} missing={hereMissing} offset={offset} />
 
   return {
-    scene, hud, answer, results, explanation, resultsTitle: 'Pairs', ownsEntryCamera: true,
+    scene, hud, answer, results, explanation, resultsTitle: 'Pairs', ownsEntryCamera: true, floorCounts,
     step: stepBy,
     onPick: key => select(items.find(item => item.key === key)),
     onBackground: () => setSelectedKey(''),
@@ -456,16 +457,18 @@ function OffsetSlider({ offset, positions, timed, onOffset, onStep }: {
   </div>
 }
 
-/** Pairs per offset: one series, a crosshair that snaps to the offsets, rings where TOUCH and Face were timed. */
-function SweepChart({ response, offset, onOffset, moved: movedName, recorded, source }: {
-  response: SweepResponse; offset: number; onOffset: (offset: number) => void; moved: string; source: Provenance
-  recorded: [number, number][]
+/** Which way a move along each axis goes, for the chart's axis title. */
+const axisEnds: Record<Axis, [string, string]> = { x: ['← −x', '+x →'], y: ['← −y', '+y →'], z: ['↓ down', 'up ↑'] }
+
+/** Pairs per offset: one series and a crosshair that snaps to the offsets. */
+function SweepChart({ response, offset, onOffset, moved: movedName, axis, source }: {
+  response: SweepResponse; offset: number; onOffset: (offset: number) => void; moved: string; axis: Axis; source: Provenance
 }) {
   const [hover, setHover] = useState<number | null>(null)
   const svg = useRef<SVGSVGElement>(null)
-  const width = 360, height = 120, left = 34, right = 8, top = 8, bottom = 20
+  const width = 360, height = 134, left = 40, right = 8, top = 8, bottom = 32
   const { offsets, counts } = response
-  const top_ = niceCeil(Math.max(...counts, ...recorded.map(([, pairs]) => pairs), 1))
+  const top_ = niceCeil(Math.max(...counts, 1))
   const x = (value: number) => left + (value - offsets[0]) / (offsets[offsets.length - 1] - offsets[0] || 1) * (width - left - right)
   const y = (value: number) => top + (1 - value / top_) * (height - top - bottom)
   const path = offsets.map((value, i) => (i ? 'L' : 'M') + x(value).toFixed(1) + ' ' + y(counts[i]).toFixed(1)).join(' ')
@@ -487,14 +490,15 @@ function SweepChart({ response, offset, onOffset, moved: movedName, recorded, so
         <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} className="demo-grid" />
         <text x={left - 5} y={y(tick) + 3.5} textAnchor="end" className="demo-axis">{short(tick)}</text>
       </g>)}
-      {[-1, 0, 1].map(tick => <text key={tick} x={x(tick)} y={height - 5} textAnchor={tick < 0 ? 'start' : tick > 0 ? 'end' : 'middle'}
-        className="demo-axis">{tick === 0 ? '0' : metres(tick)}</text>)}
+      <text transform={`translate(9 ${(top + height - bottom) / 2}) rotate(-90)`} textAnchor="middle" className="demo-axis demo-axis-title">pairs</text>
+      {[-1, 0, 1].map(tick => <text key={tick} x={x(tick)} y={height - bottom + 12} textAnchor={tick < 0 ? 'start' : tick > 0 ? 'end' : 'middle'}
+        className="demo-axis">{tick === 0 ? '0 = as drawn' : metres(tick)}</text>)}
+      <text x={x(-1)} y={height - 3} className="demo-axis demo-axis-title">{axisEnds[axis][0]}</text>
+      <text x={x(0)} y={height - 3} textAnchor="middle" className="demo-axis demo-axis-title">{movedName} moved</text>
+      <text x={x(1)} y={height - 3} textAnchor="end" className="demo-axis demo-axis-title">{axisEnds[axis][1]}</text>
       <line x1={x(0)} x2={x(0)} y1={top} y2={height - bottom} className="demo-reference" />
       <path d={path} fill="none" stroke={lineColor} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
       {hover !== null && <line x1={x(offsets[hover])} x2={x(offsets[hover])} y1={top} y2={height - bottom} className="demo-crosshair" />}
-      {recorded.map(([value, pairs]) => <circle key={value} cx={x(value)} cy={y(pairs)} r={same(value, offset) ? 5 : 3.5}
-        fill={same(value, offset) ? 'var(--hud-text)' : 'var(--hud-bg-solid)'} stroke="var(--hud-text)" strokeWidth={1.5}>
-        <title>{`${metres(value)}: ${count(pairs)} pairs (Pierce, recorded with the TOUCH and Face timings)`}</title></circle>)}
       {index >= 0 && <circle cx={x(offsets[index])} cy={y(counts[index])} r={4} fill={lineColor} className="demo-dot" />}
       {hover !== null && hover !== index && <circle cx={x(offsets[hover])} cy={y(counts[hover])} r={4} fill={lineColor} className="demo-dot" />}
     </svg>
@@ -503,8 +507,8 @@ function SweepChart({ response, offset, onOffset, moved: movedName, recorded, so
       <SourceDot source={source} />
       <InfoTip label="The curve" side="below">
         <p>Pairs at each of the {offsets.length} offsets, one worker sweep: the rays move, nothing is rebuilt, one
-          hash table serves every offset. Rings: Pierce’s count where TOUCH and Face were timed. Its time is in
-          Explain.</p>
+          hash table serves every offset. Its time is in Explain. The ◇ under the slider mark where TOUCH and Face
+          were timed.</p>
       </InfoTip>
     </figcaption>
   </figure>
@@ -567,7 +571,8 @@ function useExplanation(elementMode: boolean, sweep: SweepResponse | undefined, 
         kind: 'pierce', pairs: index >= 0 ? sweep.counts[index] : 0, ms: sweep.nativeMs, masksAppliedBy: sweep.masksAppliedBy ?? undefined,
       }],
       notes: [
-        'One worker sweep: the rays move, nothing is rebuilt or uploaded, and one hash table serves every offset.',
+        elementMode ? 'One worker sweep: the rays move, nothing is rebuilt, the element’s mask is uploaded once, and one hash table serves every offset.'
+          : 'One worker sweep: the rays move, nothing is rebuilt or uploaded, and one hash table serves every offset.',
         `The step’s pairs are the count at ${metres(offset)}; its time is the whole sweep (estimate, allocation and every offset), median of ${sweep.runsMs.length} runs.`,
         ...(index >= 0 ? [`Within the sweep, ${metres(offset)} took ${ms(sweep.queryMs[index])}: clearing the table, the traces and the count. That is not a query’s time: a single query also estimates, allocates its table and downloads its pairs.`] : []),
         `Table sized for ${count(sweep.sizing.pairs)} pairs (${sweep.sizing.source === 'recorded' ? 'recorded count' : 'the largest count seen at a nearby offset'}); ${sweep.attempts.every(value => value === 1) ? 'every offset fit on the first attempt' : 'some offsets needed a second attempt'}.`,
@@ -576,6 +581,7 @@ function useExplanation(elementMode: boolean, sweep: SweepResponse | undefined, 
         untimed,
       ],
       backendMs: sweep.backendMs, backendLabel: 'The whole sweep request on the server', query: sweep.query,
+      timedWhat: `the whole sweep through ${sweep.offsets.length} offsets`,
       warmup: sweep.warmup ?? null,
     }
   }
@@ -631,7 +637,7 @@ function CostPanel({ entry, baselines, moved: movedName }: { entry: WhatIfOffset
   const longest = Math.max(...rows.map(total), 1)
   return <section className="demo-panel whatif-cost" aria-label="Cost of this move">
     <p className="demo-eyebrow">This move, timed <InfoTip label="How it was timed">
-      <p>{movedName} moved {metres(entry.offset)}: each system answers the moved building once. Median of 5 runs, measured
+      <p>{movedName} moved {metres(entry.offset)}: each system answers the moved building once. Pierce and Face: medians of 5 runs; TOUCH: the run with the median join time. Measured
         in one session on {baselines.hardware.gpu} and {baselines.hardware.cpu}; TOUCH and Face ran in WSL.</p>
       <ul>{rows.map(row => <li key={row.system}>{row.system} {row.note}: {row.segments.map(segment => `${segment.label} ${ms(segment.value)}`).join(' + ')}</li>)}</ul>
       <p>Bars: blue a query or join, orange building a tree, aqua building per-element triangle trees.</p>
