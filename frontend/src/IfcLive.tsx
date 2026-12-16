@@ -108,7 +108,7 @@ const phases = [
   ['download', 'Download', 'Copies the pairs and hit counters back to the host.'],
 ] as const
 
-const recordedDate = (info: RecordedInfo) => new Date(info.measuredAt).toLocaleString()
+const recordedDate = (info: RecordedInfo) => new Date(info.measuredAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
 function JoinDetail({ cell, kind, wallMs, runs, recorded, warmup }: {
   cell: LiveMetrics; kind: MatrixRun['kind']; wallMs: number; runs: number[]; recorded?: RecordedInfo; warmup?: Warmup
@@ -121,18 +121,18 @@ function JoinDetail({ cell, kind, wallMs, runs, recorded, warmup }: {
         : kind === 'join' ? 'Last run on its own' : 'Last run as part of the matrix'}</p>
     </header>
     <dl className="ifc-facts">
-      <div><dt>Crossing pairs</dt><dd>{cell.resultCount.toLocaleString()}</dd></div>
+      <div><dt>Crossing pairs</dt><dd>{cell.resultCount.toLocaleString('en-US')}</dd></div>
       <div title={cell.queryRunsMs ? 'Median of ' + cell.queryRunsMs.length + ' timed runs after the GPU warm-up' : undefined}>
         <dt>Native query{cell.queryRunsMs ? ' (median)' : ''}</dt><dd>{ms(cell.queryExecutionMs)}</dd></div>
-      <div title="Every edge–triangle hit before duplicates collapse to element pairs"><dt>Raw hits</dt><dd>{cell.rawHitCount.toLocaleString()}</dd></div>
+      <div title="Every edge–triangle hit before duplicates collapse to element pairs"><dt>Raw hits</dt><dd>{cell.rawHitCount.toLocaleString('en-US')}</dd></div>
       <div title={cell.sizedPairCount === cell.estimatedPairCount ? 'Sized from Pierce’s grid estimate'
         : 'Sized from the pair count recorded when the bundle was prepared; Pierce’s grid estimate was '
-          + cell.estimatedPairCount.toLocaleString() + ' pairs'}>
+          + cell.estimatedPairCount.toLocaleString('en-US') + ' pairs'}>
         <dt>Hash table sized for</dt>
-        <dd>{cell.sizedPairCount.toLocaleString()} pairs{cell.hashAttempts > 1 ? ' · ' + cell.hashAttempts + ' attempts' : ''}</dd>
+        <dd>{cell.sizedPairCount.toLocaleString('en-US')} pairs{cell.hashAttempts > 1 ? ' · ' + cell.hashAttempts + ' attempts' : ''}</dd>
       </div>
       <div title="Pierce’s grid-based estimate of the pair count; it no longer sizes the table for IFC joins">
-        <dt>Grid estimate</dt><dd>{cell.estimatedPairCount.toLocaleString()} pairs</dd>
+        <dt>Grid estimate</dt><dd>{cell.estimatedPairCount.toLocaleString('en-US')} pairs</dd>
       </div>
     </dl>
     {phaseTotal > 0 && <div className="ifc-phases">
@@ -196,7 +196,7 @@ export function RunLog({ history, recorded, busy, active, onSelect, onUnload }: 
       <tbody>{last.cells.map(cell => <tr key={cell.a + cell.b} aria-current={cellId(cell.a, cell.b) === active || undefined}>
         <td><button className="ifc-link" onClick={() => onSelect(cellId(cell.a, cell.b))}>{cellName(cell.a, cell.b)}</button></td>
         <td>{cell.inputReused ? 'Reused' : cell.datasetReads ? cell.datasetReads + ' loaded' : 'Shared'}</td>
-        <td>{cell.resultCount.toLocaleString()}</td>
+        <td>{cell.resultCount.toLocaleString('en-US')}</td>
         <td title={Object.entries(cell.phaseTimingsMs).map(([key, value]) => key + ' ' + ms(value)).join(' · ')}>{ms(cell.queryExecutionMs)}</td>
       </tr>)}</tbody>
     </table></div>}

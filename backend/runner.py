@@ -266,14 +266,19 @@ class PierceRunner:
 
     @staticmethod
     def _loggable(response):
-        """The response without its pair list: logging every pair cost more than the query itself."""
+        """The response without its pair list and pair hits: logging every pair cost more than the query itself."""
         data = response.get("data") if isinstance(response, dict) else None
-        if isinstance(data, dict) and isinstance(data.get("resultPairs"), list):
+        if not isinstance(data, dict):
+            return response
+        if isinstance(data.get("resultPairs"), list):
             data = {**data, "resultPairs": f"{len(data['resultPairs'])} pairs (not logged)"}
             if isinstance(data.get("resultFlags"), list):
                 data["resultFlags"] = f"{len(data['resultFlags'])} flags (not logged)"
-            return {**response, "data": data}
-        return response
+        hits = data.get("pairHits")
+        if isinstance(hits, dict):
+            data = {**data, "pairHits": {**hits, **{key: f"{len(hits[key])} rows (not logged)"
+                                                    for key in ("hits", "raysA", "raysB") if isinstance(hits.get(key), list)}}}
+        return {**response, "data": data} if data is not response["data"] else response
 
     def _log(self, name, record):
         if self.session_dir:
@@ -557,20 +562,23 @@ class PierceRunner:
         except ValueError as error:
             raise DemoError(f"Worker returned an invalid sweep ({error}). Rebuild pierce_worker if needed.") from error
 
-    def pair_hits(self, job, object_a, object_b, offset=None, limit=None):
+    def pair_hits(self, job, object_a, object_b, offset=None, limit=None, load=True):
         """Every edge ray of two objects and every hit between them: one diagnostic query (protocol 4,
         `collectPairHits`), not a timed join. `job` names the pair (its options are not sent: masks must not go
         with pair hits); `offset` moves the job's A side. Returns the validated `pairHits`, whether the join finds
         the pair, and the query's lastResult. Coordinates are in the worker's frame: A moved by `offset`.
+        With `load=False` a job that is not resident fails (409) instead of being loaded, and no worker is started.
         """
         if not self.lock.acquire(blocking=False):
             raise DemoError("Pierce is busy. Wait for the current operation to finish.", 409)
         try:
             self.health()
-            self._start()
             key, paths, counts, expected_pairs, *_ = job
             if not (0 <= object_a < counts[0] and 0 <= object_b < counts[1]):
                 raise DemoError("Pair hits need object ids of the pair's datasets.", 422)
+            if not load and key not in self.resident:
+                raise DemoError("The join is not on the GPU. Run it to load it.", 409)
+            self._start()
             if key not in self.resident:
                 self._run_ifc_cell(key, paths, counts, expected_pairs, {})
             collect = {"objectA": object_a, "objectB": object_b, **({"limit": limit} if limit else {})}
@@ -918,3 +926,26 @@ class PierceRunner:
                 pass
             finally:
                 self._stop()
+
+
+def traced_hits(found, shift=(0.0, 0.0, 0.0)):
+    """A worker's pair hits, shifted by `shift`: each side's edge rays ("a", "b": the job's order) and every hit with
+    the point where the edge crosses the other side's triangle (Pierce's t along the ray)."""
+    def moved(x, y, z):
+        return [x + shift[0], y + shift[1], z + shift[2]]
+
+    rays = {name: [[int(row[0]), *moved(*row[1:4]), *moved(*row[4:7])] for row in found[key]]
+            for name, key in (("a", "raysA"), ("b", "raysB"))}
+    by_edge = {name: {row[0]: row for row in rows} for name, rows in rays.items()}
+    hits = []
+    for direction, edge, triangle, t, *vertices in found["hits"]:
+        side = "a" if direction == 0 else "b"
+        ray = by_edge[side].get(int(edge))
+        point = None
+        if ray is not None:
+            start, end = ray[1:4], ray[4:7]
+            length = math.dist(start, end)
+            point = [s0 + t * (e0 - s0) / length for s0, e0 in zip(start, end)] if length else list(start)
+        hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
+                     "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
+    return rays, hits

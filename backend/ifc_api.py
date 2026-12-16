@@ -1,4 +1,5 @@
 """IFC pilot assets and live joins over the Sixty5 clash matrix."""
+from collections import Counter
 import json
 import re
 import struct
@@ -9,10 +10,14 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from .paths import demo_dir
-from .runner import ROOT, DemoError
+from .runner import ROOT, DemoError, traced_hits
 
 router = APIRouter(prefix="/api/ifc")
 IFC_ROOT = demo_dir() / "ifc"
+# backend.ifc_pair_hits: totals per cell in <bundle>/pair-hits.json, one row per pair in <bundle>/pair-hits/<a>-<b>.json.
+PAIR_HITS_DIR = "pair-hits"
+# Rays that miss are drawn only where they pass within this many metres of the box both elements share.
+RAY_MARGIN = 0.25
 
 
 @lru_cache(maxsize=8)
@@ -98,6 +103,72 @@ def baseline_cell(bundle_id: str, a: str, b: str):
     if not path.is_file():
         raise HTTPException(404, "TOUCH's work has not been recorded. Run python -m backend.ifc_baselines.")
     return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/{bundle_id}/pair-hits")
+def pair_hits(bundle_id: str):
+    """Pierce's exact hits, rays and duplicates per cell (backend.ifc_pair_hits), or null before the first recording."""
+    directory, _ = matrix_bundle(bundle_id)
+    path = directory / "pair-hits.json"
+    if not path.is_file():
+        return None
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/{bundle_id}/pair-hits/{a}/{b}")
+def pair_hits_cell(bundle_id: str, a: str, b: str):
+    """One row per pair of the cell: how many hits and rays of each side found it."""
+    directory, manifest = matrix_bundle(bundle_id)
+    entry = cell(manifest, a, b)
+    path = directory / PAIR_HITS_DIR / f"{entry['a']}-{entry['b']}.json"
+    if not path.is_file():
+        raise HTTPException(404, "Pierce's hits per pair have not been recorded. Run python -m backend.ifc_pair_hits.")
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+def _near(ray, low, high):
+    """Whether the segment of `ray` [edge, x0, y0, z0, x1, y1, z1] passes through the box low..high."""
+    enter, leave = 0.0, 1.0
+    for axis in range(3):
+        start, delta = ray[1 + axis], ray[4 + axis] - ray[1 + axis]
+        if delta == 0:
+            if not low[axis] <= start <= high[axis]:
+                return False
+            continue
+        first, second = sorted(((low[axis] - start) / delta, (high[axis] - start) / delta))
+        enter, leave = max(enter, first), min(leave, second)
+        if enter > leave:
+            return False
+    return True
+
+
+@router.post("/{bundle_id}/rays/{a}/{b}/{first}/{second}")
+def pair_rays(bundle_id: str, a: str, b: str, first: int, second: int, request: Request):
+    """Pierce's rays for one pair, live on the GPU: every ray of both elements that hits the other one, with the
+    number of its hits, the rays that miss near the crossing, and every hit point. One untimed pair-hits query (the
+    join's rays and BVHs restricted to the two elements); the counts on the page come from the recording.
+    It never loads the join: a join that is not on the GPU answers 409, so unloading leaves the next live run cold."""
+    directory, manifest = matrix_bundle(bundle_id)
+    entry = cell(manifest, a, b)
+    elements = manifest["elements"]
+    if not (0 <= first < len(elements[a]) and 0 <= second < len(elements[b])):
+        raise HTTPException(422, f"{a} x {b} has no element pair {first}, {second}.")
+    try:
+        found = request.app.state.pierce_runner.pair_hits(live_cell(bundle_id, directory, manifest, entry), first, second,
+                                                          load=False)
+    except DemoError as error:
+        raise HTTPException(error.status_code, str(error)) from error
+    rays, hits = traced_hits(found)
+    bounds = [elements[a][first]["bounds"], elements[b][second]["bounds"]]
+    low = [max(box[0][axis] for box in bounds) - RAY_MARGIN for axis in range(3)]
+    high = [min(box[1][axis] for box in bounds) + RAY_MARGIN for axis in range(3)]
+    counts = {side: Counter(hit["edge"] for hit in hits if hit["from"] == side) for side in ("a", "b")}
+    shown = {side: [[*ray, counts[side][ray[0]]] for ray in rays[side] if counts[side][ray[0]] or _near(ray, low, high)]
+             for side in ("a", "b")}
+    return {"a": a, "b": b, "pair": [first, second], "found": found["found"],
+            "traced": {side: len(rays[side]) for side in ("a", "b")}, "rays": shown,
+            "hits": [{"from": hit["from"], "edge": hit["edge"], "point": hit["point"]} for hit in hits],
+            "hitCount": found["hitCount"], "truncated": found["truncated"], "limit": found["limit"]}
 
 
 def live_cell(bundle_id, directory, manifest, entry):

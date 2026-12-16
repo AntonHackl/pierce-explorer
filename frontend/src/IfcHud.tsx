@@ -8,8 +8,12 @@ import { cellName, ms } from './IfcLive'
 import type { LiveRun, MatrixRun } from './IfcLive'
 import { MemorySection } from './IfcMemory'
 import type { Measurement, MemoryJob } from './IfcMemory'
+import { PairWork, droppedColor } from './IfcCompare'
+import type { PairRow } from './ifcPairHits'
 
-export const lensColors = { crossing: signalColors.crossing, candidate: signalColors.candidate, confirmed: signalColors.crossing, pending: signalColors.pending }
+export const lensColors = { crossing: signalColors.crossing, candidate: signalColors.candidate, confirmed: signalColors.crossing, pending: signalColors.pending, dropped: droppedColor }
+/** Numbers in English format, like the demo's other tabs. */
+const fmt = (value: number) => value.toLocaleString('en-US')
 
 function Icon({ path, label }: { path: string; label?: string }) {
   return <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden={label ? undefined : true} role={label ? 'img' : undefined}
@@ -48,10 +52,12 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
 export type CellStats = { crossings: number }
 
 /** The clash matrix: one cell per discipline pair, showing its surface crossings and query time; clicking a cell inspects it. */
-export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runningJoin, warming, error, lastRun, memory, memoryJob, memoryOpen,
+export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runningJoin, tracing, warming, error, lastRun, memory, memoryJob, memoryOpen,
   onSelect, onRun, onRunJoin, onLog, onMemory }: {
   bundle: Bundle; stats: Partial<Record<CellId, CellStats>>; live: Partial<Record<CellId, LiveRun>>; recorded?: MatrixRun
-  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; runningJoin?: CellId; warming: boolean; error: string; lastRun?: MatrixRun
+  active: CellId; busy: false | 'join' | 'matrix' | 'unload'; runningJoin?: CellId
+  /** A pair's rays are being traced: the GPU runs one thing at a time, so the joins wait for it. */
+  tracing: boolean; warming: boolean; error: string; lastRun?: MatrixRun
   memory: Measurement; memoryJob?: MemoryJob; memoryOpen: boolean
   onSelect: (cell: CellId) => void; onRun: () => void; onRunJoin: () => void; onLog: () => void; onMemory: () => void
 }) {
@@ -67,17 +73,19 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runni
   const recordedMs = new Map(recorded?.cells.map(cell => [cellId(cell.a, cell.b), cell.queryExecutionMs]) ?? [])
   const activeRecorded = recordedMs.get(active)
   const measuring = Boolean(memoryJob?.running)
-  const blocked = Boolean(busy) || measuring || warming
+  const blocked = Boolean(busy) || measuring || warming || tracing
   const blockedTitle = warming ? 'The GPU is getting ready; the joins can run in a moment'
-    : measuring ? 'Wait for the memory measurement to finish' : undefined
+    : measuring ? 'Wait for the memory measurement to finish'
+    : tracing ? 'The GPU is tracing the selected pair\'s rays; the joins can run in a moment' : undefined
   const order = bundle.disciplines
   const cells = new Map(bundle.cells.map(cell => [cellId(cell.a, cell.b), cell]))
   const peak = Math.max(1, ...Object.values(stats).map(value => value?.crossings ?? 0))
   const header = (discipline: Discipline) => <span className="ifc-matrix-label"><i style={{ background: layerColors[discipline] }} />
-    {labels[discipline]}</span>
+    <span>{labels[discipline]}</span></span>
   return <section className="ifc-hud ifc-query" aria-label="Clash matrix">
     <p className="ifc-eyebrow">Sixty5 · clash matrix</p>
     <table className="ifc-matrix">
+      <colgroup><col className="ifc-matrix-rows" />{order.slice(1).map(discipline => <col key={discipline} />)}</colgroup>
       <thead><tr><td />{order.slice(1).map(discipline => <th key={discipline} scope="col">{header(discipline)}</th>)}</tr></thead>
       <tbody>{order.slice(0, -1).map((row, rowIndex) => <tr key={row}>
         <th scope="row">{header(row)}</th>
@@ -94,12 +102,12 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runni
               data-skips={hoveredDataset && row !== hoveredDataset && column !== hoveredDataset ? 'true' : undefined}
               onMouseEnter={() => setHovered([row, column])} onMouseLeave={() => setHovered(undefined)}
               onFocus={() => setHovered([row, column])} onBlur={() => setHovered(undefined)}
-              title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + value.crossings.toLocaleString() + ' surface crossings' : '')
+              title={labels[row] + ' × ' + labels[column].toLowerCase() + (value ? ': ' + fmt(value.crossings) + ' surface crossings' : '')
                 + (run ? ' · live query ' + ms(run.queryExecutionMs)
                   : recordedMs.has(id) ? ' · recorded query ' + ms(recordedMs.get(id)!) + ' (median); run the matrix to time it live'
                   : ' · run the matrix to time this join')}
               style={{ '--heat': value ? Math.sqrt(value.crossings / peak).toFixed(3) : 0 } as React.CSSProperties}>
-              <strong>{value ? value.crossings.toLocaleString() : '…'}</strong>
+              <strong>{value ? fmt(value.crossings) : '…'}</strong>
               <small data-source={run ? 'live' : recordedMs.has(id) ? 'recorded' : undefined}>
                 {timing(id) ? '…' : run ? ms(run.queryExecutionMs) : recordedMs.has(id) ? ms(recordedMs.get(id)!) : '–'}</small>
             </button>
@@ -115,9 +123,9 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runni
           : busy === 'matrix' ? 'Warming up the GPU, then timing the matrix…' : 'Unloading from the GPU…'}</span>
           : warming ? <span className="ifc-pulse" title="The backend loads the building onto the GPU and runs the joins untimed until the GPU clock has ramped up">
             Getting the GPU ready · the joins can run in a moment</span>
-          : activeRun ? <><strong>{activeRun.resultCount.toLocaleString()}</strong> crossing pairs
+          : activeRun ? <><strong>{fmt(activeRun.resultCount)}</strong> crossing pairs
             <span className="ifc-chip-meta">{cellName(...activePair)} · live · {ms(activeRun.queryExecutionMs)}</span></>
-          : <>{stats[active] && <><strong>{stats[active]!.crossings.toLocaleString()}</strong> crossing pairs</>}
+          : <>{stats[active] && <><strong>{fmt(stats[active]!.crossings)}</strong> crossing pairs</>}
             <span className="ifc-chip-meta">{cellName(...activePair)} · recorded{activeRecorded !== undefined ? ' · ' + ms(activeRecorded) : ''}</span></>}
       </button>
       <div className="ifc-run-actions">
@@ -139,7 +147,7 @@ export function MatrixPanel({ bundle, stats, live, recorded, active, busy, runni
 export function DirectionStatus({ measured, total, unavailable }: { measured: number; total: number; unavailable: boolean }) {
   return unavailable ? <p className="ifc-muted">Direction measurement needs the 3D view.</p>
     : measured < total ? <div className="ifc-progress" role="status">
-      <span>Measuring directions · {measured.toLocaleString()} / {total.toLocaleString()}</span>
+      <span>Measuring directions · {fmt(measured)} / {fmt(total)}</span>
       <div><i style={{ width: 100 * measured / Math.max(total, 1) + '%' }} /></div>
     </div> : null
 }
@@ -196,7 +204,7 @@ export function FloorRail({ floors, counts, filter, contacts, onChoose }: {
         </li>)}
     </ol>
     <button className="ifc-rail-all" aria-pressed={filter === null} onClick={() => onChoose(null)}>
-      All <span>{total.toLocaleString()}</span>
+      All <span>{fmt(total)}</span>
     </button>
   </nav>
 }
@@ -227,8 +235,8 @@ export function Navigator({ index, total, kind, onStep, onList, onClearKind }: {
   return <section className="ifc-hud ifc-navigator" aria-label="Crossing navigator">
     <IconButton icon="left" label="Previous crossing (←)" disabled={!total} onClick={() => onStep(-1)} />
     <button className="ifc-navigator-count" onClick={onList} title="Browse all crossings">
-      {index >= 0 ? <><strong>{index + 1}</strong> of {total.toLocaleString()}</>
-        : <><strong>{total.toLocaleString()}</strong> {total === 1 ? 'result' : 'results'}</>}
+      {index >= 0 ? <><strong>{fmt(index + 1)}</strong> of {fmt(total)}</>
+        : <><strong>{fmt(total)}</strong> {total === 1 ? 'result' : 'results'}</>}
       <Icon path={icons.list} />
     </button>
     <IconButton icon="right" label="Next crossing (→)" disabled={!total} onClick={() => onStep(1)} />
@@ -236,7 +244,7 @@ export function Navigator({ index, total, kind, onStep, onList, onClearKind }: {
   </section>
 }
 
-function DirectionSplit({ counts, cell: [a, b] }: { counts?: DirectionCounts | null; cell: [Discipline, Discipline] }) {
+function DirectionSplit({ counts, cell: [a, b], unit }: { counts?: DirectionCounts | null; cell: [Discipline, Discipline]; unit?: string }) {
   if (counts === undefined) return <p className="ifc-muted">Measuring directions…</p>
   if (counts === null) return <p className="ifc-muted">Geometry unavailable for direction measurement.</p>
   const total = counts.forward + counts.reverse
@@ -247,8 +255,8 @@ function DirectionSplit({ counts, cell: [a, b] }: { counts?: DirectionCounts | n
       {!total && <span style={{ flex: 1 }} />}
     </div>
     <dl>
-      <div><dt><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges through {labels[b].toLowerCase()}</dt><dd>{counts.forward}</dd></div>
-      <div><dt><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges through {labels[a].toLowerCase()}</dt><dd>{counts.reverse}</dd></div>
+      <div><dt><i style={{ background: directionColor([a, b], 'forward') }} />{labels[a]} edges through {labels[b].toLowerCase()}</dt><dd>{fmt(counts.forward)}{unit && ' ' + unit}</dd></div>
+      <div><dt><i style={{ background: directionColor([a, b], 'reverse') }} />{labels[b]} edges through {labels[a].toLowerCase()}</dt><dd>{fmt(counts.reverse)}{unit && ' ' + unit}</dd></div>
     </dl>
   </div>
 }
@@ -262,10 +270,13 @@ function overlapSize([aLow, aHigh]: [Point, Point], [bLow, bHigh]: [Point, Point
   return [0, 1, 2].map(k => length(Math.max(0, Math.min(aHigh[k], bHigh[k]) - Math.max(aLow[k], bLow[k])))).join(' × ')
 }
 
-export function InspectCard({ crossing, lens, compareStep, triangleTests, probe, counts, contacts, floors, contactFloors, zoomed, onZoom, onClose }: {
+export function InspectCard({ crossing, lens, compareStep, triangleTests, probe, pairRow, rays, counts, contacts, floors, contactFloors,
+  zoomed, onZoom, onClose }: {
   crossing?: Crossing; lens: Lens; compareStep: CompareStep
   /** TOUCH's triangle tests for this candidate pair, in the compare lens's check step. */
   triangleTests?: number
+  /** Pierce's recorded hits on this pair and the state of its drawn rays, in the compare lens's Pierce step. */
+  pairRow?: PairRow | null; rays?: ReactNode
   /** Box tests TOUCH spent on the candidate's element from the probing discipline, in the find step. */
   probe?: { discipline: Discipline; tests: number }
   counts?: DirectionCounts | null; contacts: number | null; floors: Floor[]; contactFloors: number[]; zoomed: boolean; onZoom: () => void; onClose: () => void
@@ -280,20 +291,23 @@ export function InspectCard({ crossing, lens, compareStep, triangleTests, probe,
     place = names.length > 1 ? 'Spans floors ' + names.slice(0, -1).join(', ') + ' and ' + names.at(-1)
       : shown.length ? floorLabel(floors[shown[0]]) : 'Outside the storey sections'
     if (lens === 'compare' && compareStep === 'find') {
-      body = <><p className="ifc-verdict" data-kind={crossing.confirmed ? 'confirmed' : 'candidate'}>
-        {crossing.confirmed ? 'Candidate · surfaces cross' : 'Candidate · only the boxes overlap'}</p>
+      // Finding only knows that the boxes overlap; whether the surfaces cross is step 2's answer.
+      body = <><p className="ifc-verdict" data-kind="candidate">Candidate · the boxes overlap</p>
         <p className="ifc-card-metric">Box overlap <strong>{overlapSize(crossing.a.bounds, crossing.b.bounds)}</strong></p>
         {probe && <p className="ifc-muted">Finding the candidates of this {labels[probe.discipline].toLowerCase()} element
-          took {probe.tests.toLocaleString()} box {probe.tests === 1 ? 'comparison' : 'comparisons'}.</p>}
-        {triangleTests !== undefined && <p className="ifc-muted">{crossing.confirmed
-          ? `Checking finds the crossing after ${triangleTests.toLocaleString()} triangle ${triangleTests === 1 ? 'test' : 'tests'}.`
-          : `Checking tests all ${triangleTests.toLocaleString()} triangles before dropping the pair.`}</p>}</>
+          took {fmt(probe.tests)} box {probe.tests === 1 ? 'comparison' : 'comparisons'}.</p>}</>
     } else if (lens === 'compare' && compareStep === 'check') {
       const tests = triangleTests ?? 0
-      body = <><p className="ifc-verdict" data-kind="confirmed">Crossing · kept after checking</p>
-        {triangleTests !== undefined && <p className="ifc-card-metric">Found after <strong>{tests.toLocaleString()}</strong> triangle {tests === 1 ? 'test' : 'tests'}</p>}
-        {contacts !== null && <p className="ifc-card-metric">{contacts ? <><strong>{contacts}</strong> contact {contacts === 1 ? 'point' : 'points'}</>
+      body = <><p className="ifc-verdict" data-kind={crossing.confirmed ? 'confirmed' : 'rejected'}>
+        {crossing.confirmed ? 'Kept · the surfaces cross' : 'Dropped · the surfaces don\u2019t cross'}</p>
+        {triangleTests !== undefined && <p className="ifc-card-metric">{crossing.confirmed ? 'Found after' : 'Dropped after'}
+          {' '}<strong>{fmt(tests)}</strong> triangle {tests === 1 ? 'test' : 'tests'}</p>}
+        {crossing.confirmed && contacts !== null && <p className="ifc-card-metric">{contacts ? <><strong>{contacts}</strong> contact {contacts === 1 ? 'point' : 'points'}</>
           : 'No contact point in this floor section'}</p>}</>
+    } else if (lens === 'compare' && compareStep === 'pierce') {
+      body = <><PairWork row={pairRow} />
+        {pairRow && <DirectionSplit counts={{ forward: pairRow[2], reverse: pairRow[4] }} cell={crossing.disciplines} unit="hits" />}
+        {rays}</>
     } else if (showsDirections(lens, compareStep)) {
       body = <DirectionSplit counts={counts} cell={crossing.disciplines} />
     } else {
@@ -335,20 +349,22 @@ export function CrossingList({ crossings, kinds, kind, activeKey, floors, lens, 
           <button aria-pressed={crossing.key === activeKey} onClick={() => onSelect(crossing)}>
             <span>{crossing.label}</span>
             <small>{crossing.floor === null ? '–' : floorLabel(floors[crossing.floor])}</small>
-            {showsDirections(lens, compareStep) && direction && <i className="ifc-badge" style={{
+            {showsDirections(lens, compareStep) && compareStep !== 'pierce' && direction && <i className="ifc-badge" style={{
               background: direction.forward + direction.reverse
                 ? `linear-gradient(to right, ${directionColor(crossing.disciplines, 'forward')} ${100 * direction.forward / (direction.forward + direction.reverse)}%, ${directionColor(crossing.disciplines, 'reverse')} 0)`
                 : lensColors.pending,
             }} />}
-            {lens === 'compare' && compareStep === 'find' && <i className="ifc-badge" style={{
-              background: crossing.confirmed ? `linear-gradient(to right, ${lensColors.candidate} 50%, ${lensColors.confirmed} 0)` : lensColors.candidate,
-            }} title={crossing.confirmed ? 'Surfaces cross' : 'Only the boxes overlap'} />}
+            {lens === 'compare' && compareStep === 'find' && <i className="ifc-badge" style={{ background: lensColors.candidate }}
+              title="Candidate: the boxes overlap" />}
+            {lens === 'compare' && compareStep === 'check' && <i className="ifc-badge"
+              style={{ background: crossing.confirmed ? lensColors.confirmed : lensColors.dropped }}
+              title={crossing.confirmed ? 'Kept: the surfaces cross' : 'Dropped: the surfaces don\u2019t cross'} />}
           </button>
         </li>
       })}
     </ul>
     {crossings.length > limit && <button className="ifc-ghost" onClick={() => setLimit(limit + 500)}>
-      Show {Math.min(500, crossings.length - limit).toLocaleString()} more</button>}
+      Show {fmt(Math.min(500, crossings.length - limit))} more</button>}
   </>
 }
 
@@ -366,10 +382,10 @@ export function InfoPanel({ bundle, showStats, onStats }: { bundle: Bundle; show
       const triangles = bundle.chunks.filter(chunk => chunk.discipline === layer).reduce((sum, chunk) => sum + chunk.triangles, 0)
       return <details key={layer} className="ifc-audit">
         <summary><i style={{ background: layerColors[layer] }} />{labels[layer]}
-          <span>{bundle.elements[layer].length.toLocaleString()} elements · {(triangles / 1e6).toFixed(2)} M triangles · {excluded.length.toLocaleString()} excluded</span>
+          <span>{fmt(bundle.elements[layer].length)} elements · {(triangles / 1e6).toFixed(2)} M triangles · {fmt(excluded.length)} excluded</span>
         </summary>
         {excluded.length ? <ul>{excluded.slice(0, 200).map(item => <li key={item.globalId}>{item.name || item.globalId} · {item.reason}</li>)}
-          {excluded.length > 200 && <li>…and {(excluded.length - 200).toLocaleString()} more</li>}</ul>
+          {excluded.length > 200 && <li>…and {fmt(excluded.length - 200)} more</li>}</ul>
           : <p className="ifc-muted">No exclusions.</p>}
       </details>
     })}

@@ -1,7 +1,8 @@
 import { ExplorerHeader } from './ExplorerHeader'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { IfcScene } from './IfcScene'
-import type { Presentation } from './IfcScene'
+import type { Presentation, SceneRays } from './IfcScene'
 import { prepareLive, recordedRun, RunLog, runJoin, runMatrix, unloadLive, warmState } from './IfcLive'
 import { IfcLoader, megabytes } from './IfcLoader'
 import type { LoadStep } from './IfcLoader'
@@ -11,6 +12,8 @@ import type { DirectionCounts } from './ifcCrossing'
 import { CrossingList, DirectionStatus, Drawer, FloorRail, IconButton, InfoPanel, InspectCard, LayerDock, LensBar, MatrixPanel, Navigator, lensColors } from './IfcHud'
 import type { CellStats } from './IfcHud'
 import { ComparePanel, boxTests, useBaselines, useTouchWork } from './IfcCompare'
+import { usePairHits, usePairRays, usePairRows } from './ifcPairHits'
+import type { RaysState } from './ifcPairHits'
 import type { Bundle, Cell, CellId, CompareStep, Crossing, DirectionFilter, Discipline, Element, Lens, OverviewItem, Pair, Selection } from './ifcModel'
 import { cellId, directionColor, disciplines, makeCrossing, matchesDirection, showsDirections } from './ifcModel'
 import './ifc.css'
@@ -73,6 +76,43 @@ async function getAll<T>(url: string, signal: AbortSignal): Promise<T[]> {
   const rest = await Promise.all(Array.from({ length: Math.max(0, Math.ceil(first.total / pageSize) - 1) },
     (_, index) => page((index + 1) * pageSize)))
   return [first, ...rest].flatMap(result => result.pairs)
+}
+
+/** The inspect card's line about Pierce's drawn rays for the selected pair. */
+function raysLine(state: RaysState | undefined, loaded: boolean, waiting: boolean): ReactNode {
+  if (state?.rays) return <p className="ifc-muted ifc-rays-key">Lines: its rays near the crossing, grey where they miss. Dots: hits.
+    {state.rays.truncated ? ' Not every hit is drawn.' : ''}</p>
+  if (!loaded && !waiting) return <p className="ifc-muted">Run a join to load Sixty5 onto the GPU; its rays follow.</p>
+  if (state?.busy || (waiting && !state?.error)) return <p className="ifc-muted">The rays follow once the GPU is free.</p>
+  if (state?.error) return <p className="ifc-muted">Rays unavailable: {state.error}</p>
+  return <p className="ifc-muted ifc-pulse">Tracing its rays on the GPU…</p>
+}
+
+/** Whether the scrolling panel has more below, for the fade that says so. */
+function useMoreBelow() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [more, setMore] = useState(false)
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const check = () => setMore(element.scrollHeight - element.scrollTop - element.clientHeight > 4)
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(element)
+    for (const child of element.children) observer.observe(child)
+    const mutations = new MutationObserver(() => {
+      for (const child of element.children) observer.observe(child)
+      check()
+    })
+    mutations.observe(element, { childList: true, subtree: true })
+    element.addEventListener('scroll', check, { passive: true })
+    return () => {
+      observer.disconnect()
+      mutations.disconnect()
+      element.removeEventListener('scroll', check)
+    }
+  })
+  return { ref, more }
 }
 
 function byPosition(a: Crossing, b: Crossing) {
@@ -183,6 +223,11 @@ export function IfcPilot() {
   const cell = bundle?.cells.find(entry => cellId(entry.a, entry.b) === active)
   const { baselines, error: baselinesError } = useBaselines(bundle?.id)
   const { work, error: workError } = useTouchWork(bundle?.id, cell, lens === 'compare' && Boolean(baselines))
+  const pierceStep = lens === 'compare' && compareStep === 'pierce'
+  const pairHits = usePairHits(bundle?.id)
+  const pierceWork = pairHits === undefined ? undefined
+    : pairHits?.cells.find(entry => cell && entry.a === cell.a && entry.b === cell.b) ?? null
+  const pairRows = usePairRows(bundle?.id, cell, pierceStep && Boolean(pairHits))
 
   const stats = useMemo(() => {
     const result: Partial<Record<CellId, CellStats>> = {}
@@ -204,11 +249,12 @@ export function IfcPilot() {
     ? crossingsFrom(bundle, cell, cellCandidates) : [], [bundle, cell, cellCandidates])
   const triangleTests = useMemo(() => new Map(work?.candidates.map(([a, b, , tests]) =>
     [cellId(work.a, work.b) + ':' + a + ':' + b, tests])), [work])
-  // Finding shows all of TOUCH's candidates, true and false positives; checking keeps the ones that cross.
-  const checkedCrossings = useMemo(() => candidateCrossings.filter(crossing => crossing.confirmed), [candidateCrossings])
+  // Both TOUCH steps show all of its candidates: finding only knows that their boxes overlap, checking says which
+  // cross (kept) and which don't (dropped).
   const findStep = lens === 'compare' && compareStep === 'find'
-  const touchStep = lens === 'compare' && compareStep !== 'pierce'
-  const lensSet = !touchStep ? crossings : findStep ? candidateCrossings : checkedCrossings
+  const checkStep = lens === 'compare' && compareStep === 'check'
+  const touchStep = findStep || checkStep
+  const lensSet = touchStep ? candidateCrossings : crossings
   const directions = showsDirections(lens, compareStep)
   const directional = useMemo(() => directions
     ? lensSet.filter(crossing => matchesDirection(directionCounts[crossing.key], direction)) : lensSet,
@@ -229,15 +275,22 @@ export function IfcPilot() {
   const shown = useMemo(() => floorFilter === null ? kinded : kinded.filter(crossing => crossing.floor === floorFilter), [kinded, floorFilter])
   const activeIndex = shown.findIndex(crossing => crossing.key === activeKey)
   const selected = activeKey ? lensSet.find(crossing => crossing.key === activeKey) : undefined
+  // Pierce's rays for the selected pair: a live pair-hits query once the matrix is on the GPU and nothing else holds
+  // it. The query never loads the matrix itself, so unloading keeps the next live run cold.
+  const loaded = warm.state === 'ready'
+  const gpuWaiting = warm.state === 'warming' || Boolean(busy) || Boolean(memory.job?.running)
+  const { state: raysState, tracing } = usePairRays(bundle?.id, selected, pierceStep && loaded && !gpuWaiting,
+    warm.state + ':' + history.length)
+  const gpuHeld = Boolean(busy) || tracing
+  const sceneRays = useMemo((): SceneRays | undefined => selected && raysState?.rays?.found
+    ? { rays: raysState.rays, cell: selected.disciplines, direction } : undefined, [selected, raysState, direction])
+  const hud = useMoreBelow()
   const overview = useMemo((): OverviewItem[] => shown.map(crossing => {
     if (directions) return directionItem(crossing, directionCounts[crossing.key], direction)
-    if (findStep) {
-      // Candidates whose surfaces also cross are half yellow, half purple.
-      return { key: crossing.key, position: crossing.center, color: lensColors.candidate,
-        split: crossing.confirmed ? lensColors.confirmed : undefined }
-    }
+    if (findStep) return { key: crossing.key, position: crossing.center, color: lensColors.candidate }
+    if (checkStep) return { key: crossing.key, position: crossing.center, color: crossing.confirmed ? lensColors.confirmed : lensColors.dropped }
     return { key: crossing.key, position: crossing.center, color: lensColors.crossing }
-  }), [shown, directions, directionCounts, direction, findStep])
+  }), [shown, directions, directionCounts, direction, findStep, checkStep])
   const presentation: Presentation = findStep ? 'candidates' : directions
     ? direction === 'both' ? 'combined' : direction : 'plain'
   const directionCell = useMemo((): [Discipline, Discipline] => cell ? [cell.a, cell.b] : ['structure', 'ventilation'], [cell])
@@ -364,6 +417,8 @@ export function IfcPilot() {
       const { runs, summary } = await runMatrix(bundle.id)
       setHistory(previous => [...previous, summary])
       setLiveRuns(runs)
+      // A run warms up over the whole matrix, so it is on the GPU again (also after an unload).
+      setWarm({ state: 'ready', error: null })
     } catch (error) {
       setLiveError((error as Error).message)
     } finally {
@@ -382,6 +437,7 @@ export function IfcPilot() {
       setHistory(previous => [...previous, summary])
       setLiveRuns(previous => ({ ...previous, [cellId(run.a, run.b)]: run }))
       setDrawer('log')
+      setWarm({ state: 'ready', error: null })
     } catch (error) {
       setLiveError((error as Error).message)
     } finally {
@@ -409,6 +465,8 @@ export function IfcPilot() {
   const card = bundle && selected ? <InspectCard
     crossing={selected} lens={lens} compareStep={compareStep} triangleTests={triangleTests.get(selected.key)}
     probe={work && findStep ? { discipline: work.probeSide, tests: boxTests(work, (work.probeSide === work.a ? selected.a : selected.b).id) } : undefined}
+    pairRow={pierceStep ? pairRows === undefined ? undefined : pairRows?.get(selected.key) ?? null : undefined}
+    rays={pierceStep ? raysLine(raysState, loaded, gpuWaiting) : undefined}
     counts={selected ? directionCounts[selected.key] : undefined} contacts={contacts} floors={bundle.floors}
     contactFloors={contactFloors} zoomed={zoomed} onZoom={zoomed ? zoomOut : zoomIn} onClose={clear} /> : null
 
@@ -420,7 +478,7 @@ export function IfcPilot() {
     </div> : <div className="ifc-stage">
       <IfcScene bundleId={bundle.id} dataSteps={dataSteps} chunks={chunks} floors={bundle.floors} floor={floorFilter} opacity={opacity} visible={visible}
         selection={selection} presentation={presentation} directionCell={directionCell} directionPairs={directionPairs}
-        loadDisciplines={loadDisciplines} overview={overview}
+        loadDisciplines={loadDisciplines} overview={overview} rays={pierceStep ? sceneRays : undefined}
         activeKey={activeKey} reset={reset} restore={restore} card={card} showStats={showStats}
         onContactFloors={setContactFloors}
         onDirectionCounts={counts => setDirectionCounts(previous => ({ ...previous, ...counts }))}
@@ -428,8 +486,8 @@ export function IfcPilot() {
         onContacts={setContacts}
         onBackgroundClick={clear}
         onOverviewPick={key => { const crossing = shown.find(item => item.key === key); if (crossing) select(crossing) }} />
-      <div className="ifc-hud-column">
-        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy} runningJoin={runningJoin}
+      <div className="ifc-hud-column" ref={hud.ref} data-more={hud.more || undefined}>
+        <MatrixPanel bundle={bundle} stats={stats} live={liveRuns} recorded={recordedTiming} active={active} busy={busy} runningJoin={runningJoin} tracing={tracing}
           warming={warm.state === 'warming'} error={liveError || (warm.state === 'error' ? 'GPU warm-up failed: ' + warm.error : '')} lastRun={lastRun}
           memory={memory.measurement} memoryJob={memory.job} memoryOpen={drawer === 'memory'}
           onSelect={changeCell} onRun={() => void run()} onRunJoin={() => void runOne()} onLog={() => setDrawer(drawer === 'log' ? null : 'log')}
@@ -437,17 +495,17 @@ export function IfcPilot() {
         <LensBar lens={lens} cell={[cell.a, cell.b]} onLens={changeLens}
           direction={direction} onDirection={setDirection} directionStatus={directionStatus}
           compare={<ComparePanel bundle={bundle} cell={cell} baselines={baselines} baselinesError={baselinesError}
-            work={work} workError={workError} step={compareStep} onStep={setCompareStep}
+            work={work} workError={workError} step={compareStep} onStep={setCompareStep} pierceWork={pierceWork}
             direction={direction} onDirection={setDirection} directionStatus={directionStatus} />} />
       </div>
       {!drawer && <FloorRail floors={bundle.floors} counts={floorCounts} filter={floorFilter}
         contacts={contactFloors} onChoose={chooseFloor} />}
       {drawer && <Drawer title={drawer === 'log' ? 'Run log' : drawer === 'info' ? 'About this data' : drawer === 'memory' ? 'GPU memory' : 'Results'}
         onClose={() => setDrawer(null)}>
-        {drawer === 'log' && <RunLog history={history} recorded={recordedTiming} busy={Boolean(busy)} active={active} onSelect={changeCell}
+        {drawer === 'log' && <RunLog history={history} recorded={recordedTiming} busy={gpuHeld} active={active} onSelect={changeCell}
           onUnload={() => void unload()} />}
         {drawer === 'memory' && <MemoryPanel measurement={memory.measurement} source={memory.source} bundleId={bundle.id}
-          job={memory.job} error={memory.error} busy={Boolean(busy)}
+          job={memory.job} error={memory.error} busy={gpuHeld}
           onMeasure={() => void memory.measure()} />}
         {drawer === 'info' && <InfoPanel bundle={bundle} showStats={showStats} onStats={setShowStats} />}
         {drawer === 'list' && <CrossingList crossings={shown} kinds={kinds} kind={kind} activeKey={activeKey} floors={bundle.floors}

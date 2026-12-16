@@ -33,7 +33,7 @@ from .demo_directions import flags_for, load_flags, recording as direction_recor
 from .paths import demo_dir
 from .prepare_ifc import ATTRIBUTION
 from .ifc_api import WarmJob
-from .runner import ROOT, DemoError
+from .runner import ROOT, DemoError, traced_hits as _traced
 
 IFC_ROOT = demo_dir() / "ifc"
 # The paper's nuclei x vessel blocks (plan F2: <block>/a.pre vessels, b.pre nuclei, blocks.json) and the recorded race
@@ -734,31 +734,6 @@ def _pair_hits_run(runner, job, object_a, object_b, offset=None, limit=None):
         if error.status_code == 409 and not error.code:
             error.code = "busy"
         raise
-
-
-def _traced(found, shift=(0.0, 0.0, 0.0)):
-    """A worker's pair hits, shifted by `shift`: each side's edge rays ("a", "b": the job's order) and every hit with
-    the point where the edge crosses the other side's triangle (Pierce's t along the ray)."""
-    import math
-
-    def moved(x, y, z):
-        return [x + shift[0], y + shift[1], z + shift[2]]
-
-    rays = {name: [[int(row[0]), *moved(*row[1:4]), *moved(*row[4:7])] for row in found[key]]
-            for name, key in (("a", "raysA"), ("b", "raysB"))}
-    by_edge = {name: {row[0]: row for row in rows} for name, rows in rays.items()}
-    hits = []
-    for direction, edge, triangle, t, *vertices in found["hits"]:
-        side = "a" if direction == 0 else "b"
-        ray = by_edge[side].get(int(edge))
-        point = None
-        if ray is not None:
-            start, end = ray[1:4], ray[4:7]
-            length = math.dist(start, end)
-            point = [s0 + t * (e0 - s0) / length for s0, e0 in zip(start, end)] if length else list(start)
-        hits.append({"from": side, "edge": int(edge), "triangle": int(triangle), "t": t, "point": point,
-                     "vertices": [moved(*vertices[i:i + 3]) for i in (0, 3, 6)]})
-    return rays, hits
 
 
 class PassageRequest(BaseModel):

@@ -2,17 +2,20 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { Chunk, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
+import type { Chunk, DirectionFilter, Discipline, Element, Floor, OverviewItem, Selection } from './ifcModel'
 import { directionColor, disciplines, inSection, labels, layerColors, sectionBias, signalColors } from './ifcModel'
 import { IfcLoader, megabytes } from './IfcLoader'
 import type { LoadStep } from './IfcLoader'
 import { countDirections, findDirectionalContacts } from './ifcCrossing'
 import type { Contact, Direction, DirectionCounts } from './ifcCrossing'
+import type { PairRays } from './ifcPairHits'
 
 type ChunkMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>
 type LoadedChunk = { descriptor: Chunk; mesh: ChunkMesh }
 type ElementSource = { mesh: LoadedChunk['mesh']; range: Chunk['ranges'][number] }
 export type Presentation = 'plain' | 'combined' | Direction | 'candidates'
+/** Pierce's own rays for the inspected pair (a live pair-hits query), shown instead of the browser's contact points. */
+export type SceneRays = { rays: PairRays; cell: [Discipline, Discipline]; direction: DirectionFilter }
 type PartProgress = { done: number; total: number }
 /** Geometry loading: bytes per discipline, then a short step that builds the view once everything has arrived. */
 type Loading = { initial: boolean; since: number; stage: 'geometry' | 'view'; parts: Partial<Record<Discipline, PartProgress>> }
@@ -36,6 +39,8 @@ type Props = {
   /** Disciplines whose geometry should be loaded; others stay unloaded until requested. */
   loadDisciplines: Discipline[]
   overview: OverviewItem[]
+  /** Pierce's rays for the selected pair, if they have arrived. */
+  rays?: SceneRays
   activeKey: string
   reset: number
   restore: number
@@ -112,6 +117,49 @@ function directionMarkers(contacts: Contact[], direction: Direction | undefined,
   }))
   markers.renderOrder = 4
   return markers
+}
+
+/** Pierce's rays for one pair: rays that hit in their side's colour, misses faint, a dot per hit. */
+function pierceRays({ rays, cell, direction }: SceneRays, pixelRatio: number) {
+  const sides = (['a', 'b'] as const).filter(side => direction === 'both' || (side === 'a') === (direction === 'forward'))
+  const color = new THREE.Color()
+  const hitting: number[] = []
+  const colors: number[] = []
+  const missing: number[] = []
+  for (const side of sides) {
+    color.setHex(edgeColor(cell, side === 'a' ? 'forward' : 'reverse'))
+    for (const [, x0, y0, z0, x1, y1, z1, hits] of rays.rays[side]) {
+      if (hits) {
+        hitting.push(x0, y0, z0, x1, y1, z1)
+        colors.push(color.r, color.g, color.b, color.r, color.g, color.b)
+      } else missing.push(x0, y0, z0, x1, y1, z1)
+    }
+  }
+  const objects: THREE.Object3D[] = []
+  if (missing.length) {
+    const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(missing, 3))
+    const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+      color: 0x8a9aa2, transparent: true, opacity: 0.3, depthTest: false, depthWrite: false,
+    }))
+    lines.renderOrder = 2
+    objects.push(lines)
+  }
+  if (hitting.length) {
+    const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(hitting, 3))
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+    const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
+    }))
+    lines.renderOrder = 3
+    objects.push(lines)
+  }
+  const hits: Contact[] = rays.hits.flatMap((hit): Contact[] => {
+    if (!hit.point || !sides.includes(hit.from)) return []
+    const point = new THREE.Vector3(...hit.point)
+    return [hit.from === 'a' ? { point, forward: new Set() } : { point, reverse: new Set() }]
+  })
+  if (hits.length) objects.push(directionMarkers(hits, undefined, cell, pixelRatio))
+  return { objects, points: hits.map(hit => hit.point) }
 }
 
 function directionEdgeLines(contacts: Contact[], direction: Direction, cell: [Discipline, Discipline]) {
@@ -618,7 +666,8 @@ export function IfcScene(props: Props) {
       let contacts: Contact[] = []
       const activeFloor = next.floor
       const showMarkers = next.selection.elements.every(([discipline]) => next.visible[discipline])
-      if (crossingSelected && selectedSources.length === 2 && overlapBounds) {
+      const rays = pairSelected && showMarkers ? next.rays : undefined
+      if (crossingSelected && selectedSources.length === 2 && overlapBounds && !rays) {
         const [[firstDiscipline, first], [secondDiscipline, second]] = next.selection.elements
         const key = firstDiscipline + '-' + secondDiscipline + ':' + first.id + ':' + second.id
         const cached = contactCache.get(key)
@@ -657,6 +706,12 @@ export function IfcScene(props: Props) {
       }
       viewBounds.min.z = Math.max(zMin, viewBounds.min.z)
       viewBounds.max.z = Math.min(zMax, viewBounds.max.z)
+      let rayPoints: THREE.Vector3[] = []
+      if (rays) {
+        const drawn = pierceRays(rays, renderer.getPixelRatio())
+        overlay.add(...drawn.objects)
+        rayPoints = drawn.points.filter(point => point.z >= zMin && point.z <= zMax)
+      }
       const visibleContacts = contacts.filter(({ point }) => point.z >= zMin && point.z <= zMax)
       const markers = direction ? visibleContacts.filter(contact => contact[direction]) : visibleContacts
       const visiblePoints = visibleContacts.map(({ point }) => point)
@@ -668,7 +723,7 @@ export function IfcScene(props: Props) {
           overlay.add(directionEdgeLines(markers, side, cell))
         }
       }
-      next.onContacts(crossingSelected && showMarkers && selectedSources.length === 2 ? markers.length : null)
+      next.onContacts(crossingSelected && showMarkers && selectedSources.length === 2 && !rays ? markers.length : null)
 
       const items = next.overview.filter(item => item.key !== next.activeKey &&
         item.position[2] >= zMin - 0.05 && item.position[2] <= zMax + 0.05)
@@ -683,8 +738,9 @@ export function IfcScene(props: Props) {
       }
       pickable = items.map(item => ({ key: item.key, point: new THREE.Vector3(...item.position) }))
 
-      const contactBox = new THREE.Box3().setFromPoints(visiblePoints)
-      const hasContacts = visiblePoints.length > 0
+      const focusPoints = rays ? rayPoints : visiblePoints
+      const contactBox = new THREE.Box3().setFromPoints(focusPoints)
+      const hasContacts = focusPoints.length > 0
       anchorPoint = null
       focusOutline = []
       if (next.selection.elements.length) {
@@ -697,7 +753,8 @@ export function IfcScene(props: Props) {
             i & 1 ? focus.max.x : focus.min.x, i & 2 ? focus.max.y : focus.min.y, i & 4 ? focus.max.z : focus.min.z))
         }
       }
-      activePoints = [...(markers.length && showMarkers ? markers.map(({ point }) => point) : []), ...(anchorPoint ? [anchorPoint] : [])]
+      activePoints = [...(rays ? rayPoints : markers.length && showMarkers ? markers.map(({ point }) => point) : []),
+        ...(anchorPoint ? [anchorPoint] : [])]
       if (fit) {
         const focused = hasContacts ? contactBox.expandByScalar(0.18) : crossingSelected ? selectionBounds : overlapBounds && !overlapBounds.isEmpty()
           ? overlapBounds.expandByScalar(0.5) : selectionBounds
@@ -885,7 +942,7 @@ export function IfcScene(props: Props) {
     sceneTools.current?.update((selection.fit && changed) || previousFloor.current !== floor, changed)
     previousSelection.current = selection
     previousFloor.current = floor
-  }, [visible, selection, floor, opacity, props.presentation, overview, activeKey, showStats])
+  }, [visible, selection, floor, opacity, props.presentation, overview, activeKey, showStats, props.rays])
   useEffect(() => { sceneTools.current?.measureDirections() }, [props.directionPairs])
   useEffect(() => { sceneTools.current?.request(props.loadDisciplines) }, [props.loadDisciplines])
   useEffect(() => { sceneTools.current?.update(true) }, [reset])

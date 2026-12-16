@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import type { Bundle, Cell, CellId, CompareStep, DirectionFilter, Discipline } from './ifcModel'
 import { cellId, directionColor, labels, signalColors } from './ifcModel'
 import { ms } from './IfcLive'
+import type { PairHitsCell, PairRow } from './ifcPairHits'
+import { rowHits, rowRays } from './ifcPairHits'
 
 type Runs = { medianMs: number; runsMs: number[] }
 /** One cell of the recorded comparison (backend/ifc_baselines.py). All counts are exact; times are measured medians. */
@@ -39,9 +41,26 @@ export type TouchWork = {
 /** TOUCH finding candidates: an orange away from every discipline and signal colour. */
 const findColor = '#f28a2e'
 const systemColors = { pierce: signalColors.crossing, find: findColor, check: signalColors.candidate, face: '#93a7b0' }
+/** Checked candidates: kept ones are crossings; dropped ones a neutral grey, as are Pierce's duplicate hits. */
+export const droppedColor = '#7d8d96'
+/** Pierce's hits that only find a pair again: a ray crossing the same element again, or a further ray. */
+const duplicateColors = { repeat: '#b8c5cb', further: '#5f707a' }
 
 const count = (value: number) => value.toLocaleString('en-US')
 const share = (part: number, whole: number) => Math.round(100 * part / Math.max(whole, 1)) + '%'
+
+/** One row of TOUCH's check: what is kept (crossing purple) against what is dropped (grey). */
+function FunnelRow({ label, kept, dropped, legend }: { label: string; kept: number; dropped: number; legend: ReactNode }) {
+  return <div className="ifc-funnel-row">
+    <span className="ifc-funnel-label">{label}</span>
+    <div className="ifc-funnel-bar" role="img" aria-label={label + ': ' + count(kept) + ' kept, ' + count(dropped) + ' dropped'}>
+      {kept > 0 && <span style={{ flex: kept, background: signalColors.crossing }} />}
+      {dropped > 0 && <span style={{ flex: dropped, background: droppedColor }} />}
+    </div>
+    <p className="ifc-funnel-legend">{legend}</p>
+  </div>
+}
+
 export const boxTests = (work: TouchWork, id: number) =>
   work.probe.descentTests[id] + work.probe.leafTests[id] + work.probe.objectTests[id]
 
@@ -132,10 +151,71 @@ function PierceSteps({ cell, direction, onDirection }: {
   </>
 }
 
-export function ComparePanel({ bundle, cell, baselines, baselinesError, work, workError, step, onStep, direction, onDirection,
-  directionStatus }: {
+/** A pair's or a join's hits: the first hit of each pair adds it, the rest find it again. */
+export function HitsBar({ pairs, hits, rays, label }: { pairs: number; hits: number; rays: number; label: string }) {
+  const parts = [
+    { key: 'new', value: pairs, color: signalColors.crossing, name: pairs === 1 ? 'adds the pair' : 'add a pair',
+      title: 'The first hit of each pair inserts it into the hash table' },
+    { key: 'repeat', value: hits - rays, color: duplicateColors.repeat, name: 'same ray again',
+      title: 'A ray that crosses the same element again: one ray reports every surface it passes' },
+    { key: 'further', value: rays - pairs, color: duplicateColors.further, name: 'another ray',
+      title: 'Another ray that finds a pair already in the hash table' },
+  ]
+  return <div className="ifc-hits">
+    <div className="ifc-hits-bar" role="img" aria-label={label + ': ' + parts.map(part => count(part.value) + ' ' + part.name).join(', ')}>
+      {parts.map(part => part.value > 0 && <span key={part.key} style={{ flex: part.value, background: part.color }} title={part.title} />)}
+    </div>
+    <ul className="ifc-hits-legend">{parts.map(part => <li key={part.key} title={part.title}>
+      <i style={{ background: part.color }} /><strong>{count(part.value)}</strong> {part.name}</li>)}</ul>
+  </div>
+}
+
+/** Pierce's work on one join, counted exactly (backend/ifc_pair_hits.py): rays, the rays that hit, their hits and the
+ * pairs those hits find. */
+function PierceWork({ work }: { work: PairHitsCell }) {
+  return <section className="ifc-pierce-work" aria-label="Pierce's rays, hits and pairs">
+    <ol className="ifc-flow">
+      <li title="One ray per edge of both meshes"><strong>{count(work.raysTraced)}</strong><span>rays</span></li>
+      <li title={count(work.raysHit) + ' rays cross at least one surface of the other side; ' + count(work.multiHitRays)
+        + ' of them cross 2 or more (one ray reports every surface it passes, it is not traced again)'}>
+        <strong>{count(work.raysHit)}</strong><span>hit</span><small>{count(work.multiHitRays)} hit 2+ times</small></li>
+      <li><strong>{count(work.hits)}</strong><span>hits</span></li>
+      <li><strong>{count(work.pairs)}</strong><span>pairs</span></li>
+    </ol>
+    <HitsBar pairs={work.pairs} hits={work.hits} rays={work.pairs + work.furtherRays} label="Pierce's hits on this join" />
+    <p className="ifc-compare-note"><strong>{count(work.duplicates)}</strong> duplicates ({share(work.duplicates, work.hits)} of
+      the hits): work that finds no new pair.</p>
+  </section>
+}
+
+/** How the pair's rays hit it: one ray reports every surface it passes, so a ray can hit the same element again. */
+function raysLine(rays: number, hits: number, multi: number, most: number) {
+  const subject = rays === 1 ? '1 ray hits it' : count(rays) + ' rays hit it'
+  if (!multi) return subject + (rays === 1 ? ' once.' : ', each once.')
+  if (multi === rays && hits === 2 * rays) return subject + (rays === 1 ? ' twice.' : ', each twice.')
+  if (multi === rays) return subject + ', each more than once (up to ' + most + ').'
+  return subject + '; ' + count(multi) + ' of them more than once (up to ' + most + ').'
+}
+
+/** One pair in the inspect card, from Pierce's recorded hits: how many hits found it, and from how many rays. */
+export function PairWork({ row }: { row: PairRow | null | undefined }) {
+  if (row === undefined) return <p className="ifc-muted">Loading Pierce's hits…</p>
+  if (row === null) return <p className="ifc-muted">Pierce's hits per pair are not recorded for this building.</p>
+  const hits = rowHits(row)
+  const rays = rowRays(row)
+  return <>
+    <p className="ifc-card-metric"><strong>{count(hits)}</strong> {hits === 1 ? 'hit' : 'hits'} → 1 pair</p>
+    <HitsBar pairs={1} hits={hits} rays={rays} label="Pierce's hits on this pair" />
+    <p className="ifc-muted">{raysLine(rays, hits, row[6], row[7])}</p>
+  </>
+}
+
+export function ComparePanel({ bundle, cell, baselines, baselinesError, work, workError, step, onStep, pierceWork, direction,
+  onDirection, directionStatus }: {
   bundle: Bundle; cell: Cell; baselines: Baselines | null | undefined; baselinesError: string
   work?: TouchWork; workError: string; step: CompareStep; onStep: (step: CompareStep) => void
+  /** Pierce's recorded hits on this cell: undefined while loading, null if not recorded. */
+  pierceWork: PairHitsCell | null | undefined
   /** Pierce's side shows directions like the Directions lens, with the same filter and measuring status. */
   direction: DirectionFilter; onDirection: (direction: DirectionFilter) => void; directionStatus: ReactNode
 }) {
@@ -157,21 +237,28 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
       <button aria-pressed={step === 'pierce'} onClick={() => onStep('pierce')}>Pierce <small>GPU</small></button>
     </div>
     {workError && <p className="ifc-error" role="alert">{workError}</p>}
-    {step === 'pierce' ? <><PierceSteps cell={entry} direction={direction} onDirection={onDirection} />{directionStatus}</> : <>
+    {step === 'pierce' ? <>
+      <PierceSteps cell={entry} direction={direction} onDirection={onDirection} />
+      {pierceWork ? <PierceWork work={pierceWork} /> : pierceWork === null && <p className="ifc-muted">Pierce's hits per pair are not
+        recorded for this building yet. Run <code>python -m backend.ifc_pair_hits</code>.</p>}
+      {directionStatus}
+    </> : <>
       <ol className="ifc-steps ifc-compare-steps">
         <li><button aria-pressed={step === 'find'} onClick={() => onStep('find')}>
           <small>1 · Find candidates</small><strong>{ms(touch.filterMs)}</strong>
-          <span>{count(boxes)} box comparisons → {count(touch.candidates)} pairs</span></button></li>
+          <span>{count(boxes)} box comparisons → {count(touch.candidates)} candidates</span></button></li>
         <li><button aria-pressed={step === 'check'} onClick={() => onStep('check')}>
           <small>2 · Check them</small><strong>{ms(touch.refineMs)}</strong>
-          <span>{count(triangles)} triangle tests</span></button></li>
+          <span>{count(triangles)} triangle tests → {count(touch.accepted)} pairs</span></button></li>
       </ol>
-      {step === 'find' && <div className="ifc-funnel">
-        <div className="ifc-funnel-bar" aria-hidden="true"><span style={{ width: 100 * touch.accepted / Math.max(touch.candidates, 1) + '%' }} /></div>
-        <div className="ifc-funnel-legend">
-          <span data-kind="confirmed">{count(touch.accepted)} cross</span>
-          <span data-kind="rejected">{count(rejected)} don't ({share(rejected, touch.candidates)})</span>
-        </div>
+      {step === 'find' ? <p className="ifc-funnel-legend ifc-funnel-only">
+        <span><i style={{ background: signalColors.candidate }} /><strong>{count(touch.candidates)}</strong> candidates: their bounding boxes overlap</span>
+      </p> : <div className="ifc-funnel">
+        <FunnelRow label="Candidates" kept={touch.accepted} dropped={rejected}
+          legend={<><span><i style={{ background: signalColors.crossing }} /><strong>{count(touch.accepted)}</strong> cross</span>
+            <span><i style={{ background: droppedColor }} /><strong>{count(rejected)}</strong> dropped ({share(rejected, touch.candidates)})</span></>} />
+        <FunnelRow label="Triangle tests" kept={touch.acceptedTriangleTests} dropped={touch.rejectedTriangleTests}
+          legend={<span><strong>{share(touch.rejectedTriangleTests, triangles)}</strong> spent on dropped candidates</span>} />
       </div>}
     </>}
     <details className="ifc-explain">
@@ -187,9 +274,11 @@ export function ComparePanel({ bundle, cell, baselines, baselinesError, work, wo
         as it fits inside one box and is compared with every small box below the point where it stops. Checking then
         tests each candidate pair one triangle at a time; a pair that never crosses costs every triangle
         ({share(touch.rejectedTriangleTests, triangles)} of them here).</p>
-      <p className="ifc-lens-copy">Pierce has no candidate step: it traces {count(pierce.edgesTraced)} rays, one per
-        edge of both meshes, on the graphics card's ray-tracing hardware. Its {count(pierce.rawHitCount)} hits reduce to
-        the {count(entry.pairCount)} crossing pairs.</p>
+      <p className="ifc-lens-copy">Pierce has no candidate step: it traces each edge of both meshes once, as one of
+        {' '}{count(pierce.edgesTraced)} rays on the graphics card's ray-tracing hardware. A ray reports every surface it
+        crosses, so one ray can hit several times; it is not traced again. Each hit inserts its pair into a hash table:
+        only a pair's first hit adds it, and the other {count(pierce.rawHitCount - entry.pairCount)} of
+        the {count(pierce.rawHitCount)} hits are duplicates.</p>
       <p className="ifc-compare-note">Measured {baselines.measuredAt.slice(0, 10)}: TOUCH and Face on {baselines.hardware.threads} threads
         of the {baselines.hardware.cpu}, Pierce on the {baselines.hardware.gpu}. All three return the same {count(entry.pairCount)} pairs.
         TOUCH boxes up the {tree} elements, its faster choice here. Building those boxes
