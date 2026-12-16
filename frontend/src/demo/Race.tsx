@@ -157,15 +157,13 @@ function spaced(ticks: number[], y: (v: number) => number, gap = 14) {
  * The race. Bars follow `systems`' order; the finish tiles follow `tileOrder`. `tileDetail` adds a system's own
  * lines to its tile (its source tag, a pair count as reported, ...).
  */
-export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail, info, extra, logRace = false }: {
+export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail, info, extra }: {
   systems: RaceSystem[]; points: RacePoint[]; selected: number; onSelect: (index: number) => void; run: string; onReplay: () => void
   tileOrder: string[]; tileDetail: (system: string, point: RacePoint) => ReactNode
   /** Details behind the title's (i): method, sources, footnotes. */
   info?: ReactNode
   /** Shown in place of the chart and the tiles while set (e.g. the values as a table). */
   extra?: ReactNode
-  /** Race on the log axis too (no linear race, no morph): the fastest bar stays readable throughout. */
-  logRace?: boolean
 }) {
   const values = points.flatMap(p => systems.map(s => p.systems[s.key]?.medianMs).filter((v): v is number => v !== undefined))
   const slowest = values.length ? Math.max(...values) : 0
@@ -177,10 +175,6 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const wasRunning = useRef(false)
   // The race runs on a linear axis; half a second after it ends, the axis morphs into log on its own.
   useEffect(() => {
-    if (logRace) {
-      wasRunning.current = running
-      return
-    }
     if (running) {
       cancelMorph()
       setLambda(1)
@@ -190,7 +184,7 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
       animateTo(0, MORPH_DELAY_MS)
     }
     wasRunning.current = running
-  }, [running, cancelMorph, setLambda, animateTo, logRace])
+  }, [running, cancelMorph, setLambda, animateTo])
 
   const width = 760, height = 320, left = 64, right = 16, top = 30, bottom = 44
   const plotWidth = width - left - right, base = height - bottom
@@ -199,13 +193,13 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const lo = values.length ? 10 ** Math.floor(Math.log10(Math.min(...values))) : 1
   const hi = Math.max(slowest * 1.12, lo * 10)
   const position = (v: number) => {
-    if (running && !logRace) return v / linearMax
+    if (running) return v / linearMax
     const ratio = Math.max(v, lo) / lo, range = hi / lo
     return lambda < 1e-3 ? Math.log(ratio) / Math.log(range) : (ratio ** lambda - 1) / (range ** lambda - 1)
   }
   const y = (v: number) => base - (base - top) * position(v)
   const morphing = !running && lambda > 1e-3 && lambda < 1 - 1e-3
-  const gridSets = running && !logRace ? [{ key: 'linear', ticks: linearTicks(linearMax), opacity: 1 }] : [
+  const gridSets = running ? [{ key: 'linear', ticks: linearTicks(linearMax), opacity: 1 }] : [
     { key: 'linear', ticks: linearTicks(hi), opacity: clamp01((lambda - .3) / .5) },
     { key: 'log', ticks: decades([lo, hi]), opacity: clamp01((.8 - lambda) / .5) },
   ]
@@ -224,7 +218,7 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const start = startSpeed(slowest)
   const loop = point.pierceLoop
   const changeScale = (next: Scale) => {
-    if (running && !logRace) skip()
+    if (running) skip()
     setTarget(next)
     animateTo(next === 'linear' ? 1 : 0)
   }
@@ -235,7 +229,8 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
     <div className="demo-race-head">
       <div>
         <h2 id="race-title">Query time {info && <InfoTip label="About the race">{info}
-          <p>All systems start together; a bar stops growing when that system has its answer.{' '}
+          <p>Each bar grows for its system’s recorded median query time, from a common start. The systems ran one after
+            another, not at the same time.{' '}
             {target === 'log' ? 'Log time axis: every gridline is 10× the one below. Linear shows the true proportions.'
               : 'Linear time axis: a bar twice as tall took twice as long.'}{' '}
             The race {start < 1 ? `starts in slow motion (1/${Math.round(1 / start)} speed), because it takes only ${raceMs(slowest)} in total`

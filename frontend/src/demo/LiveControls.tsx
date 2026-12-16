@@ -57,7 +57,7 @@ function useLiveGate(wanted: boolean): LiveGate {
   return gate
 }
 
-/** Replay serves the recorded, verified pair files and needs no GPU; it is the default. */
+/** Replay serves recorded answers (the verified pair files, and recorded live answers) and needs no GPU; it is the default. */
 export function useSourceChoice(data: DemoData): SourceChoice {
   const [chosen, setSource] = useState<Source>('replay')
   // /state answers 'replay' when the backend serves recordings only, even if /building did not say so.
@@ -83,7 +83,7 @@ export function SourceToggle({ choice, liveTitle, compact = false }: {
       {!compact && <span className="demo-param-label">Pierce runs</span>}
       <div className="demo-segmented" role="group" aria-label="Pierce runs">
         <button type="button" aria-pressed={!liveWanted} onClick={() => setSource('replay')}
-          title={(compact ? 'Pierce runs: recorded pairs. ' : '') + 'Serves the recorded, verified pairs. No GPU.'}>{compact ? 'Recorded' : 'Recorded pairs'}</button>
+          title={(compact ? 'Pierce runs: recorded pairs. ' : '') + 'Serves recorded answers, checked where a check exists. No GPU.'}>{compact ? 'Recorded' : 'Recorded pairs'}</button>
         <button type="button" aria-pressed={liveWanted} onClick={() => setSource('live')} disabled={replayOnly}
           title={replayOnly ? 'This backend answers from recordings only.' : (compact ? 'Pierce runs: live on the GPU. ' : '') + liveTitle + ' Loads the joins onto the GPU first.'}>{compact ? 'Live' : 'Live on the GPU'}</button>
       </div>

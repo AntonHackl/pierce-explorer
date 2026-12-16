@@ -12,7 +12,11 @@ export const ratings: Rating[] = [20, 30, 60, 120]
 export const serviceDisciplines: Service[] = ['ventilation', 'plumbing', 'electrical']
 export type SkinGroup = 'wall' | 'slab' | 'board/cladding'
 
-export type DrawerKind = 'results' | 'explain'
+export type DrawerKind = 'results' | 'explain' | 'memory'
+
+/** Findings per floor for the floor rail: `counts[i]` on floor i, the whole building's `total` (a finding outside
+ *  the storeys counts only there), what is counted, and how a finding's floor is decided. */
+export type FloorCounts = { counts: number[]; total: number; what: string; by: string }
 
 /** What a building tab hands the shell: its scene, its HUD, and its drawer contents. */
 export type TabOutput = {
@@ -26,6 +30,8 @@ export type TabOutput = {
   onPick: (key: string) => void
   onBackground: () => void
   step: (delta: number) => void
+  /** The floor rail's bars; null while unknown. */
+  floorCounts?: FloorCounts | null
   /** The tab flies the camera itself when it opens (its scene's focus); the shell then does not fit the building. */
   ownsEntryCamera?: boolean
 }

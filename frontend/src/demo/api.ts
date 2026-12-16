@@ -225,44 +225,41 @@ export type QueryResponse = {
   source: Source
 }
 
-// --- inside pierce -------------------------------------------------------------------------------------------
+// --- how a passage is found ----------------------------------------------------------------------------------
 
-/** POST /api/demo/pair-hits: how the join finds one pair. Live only (replay: 422 not_recorded). One diagnostic run
- *  of a query restricted to the two elements, plus writing every hit: never show its time as a join time.
- *  `limit` (default 10000) caps the hits returned; hitCount counts them all. */
-export type PairHitsRequest = { bundleId?: string; a: ElementRef; b: ElementRef; offset?: Move; limit?: number; source?: Source
-  /** Live only, without a move: the backend also writes the answer to <bundle>/pair-hits/, which replay then serves
-   *  (replay without such a recording is 422 not_recorded). */
-  record?: boolean }
-/** A traced edge: [edge index, x0, y0, z0, x1, y1, z1], scene frame (the moved side moved, the other fixed). */
+/** POST /api/demo/passage-hits: the rays that find one Fire check passage. The service against each face (skin) of
+ *  its host, as the Fire check's first join sees them; one diagnostic run per face: never show a time as a join time.
+ *  Replay serves a recording (422 not_recorded without one); live with `record` also writes that recording. */
+export type PassageHitsRequest = { bundleId?: string; service: ElementRef; host: ElementRef; source?: Source; record?: boolean }
+/** A traced edge: [edge index, x0, y0, z0, x1, y1, z1], scene frame. */
 export type Ray = [number, number, number, number, number, number, number]
-export type PairHit = {
-  /** Whose edge crossed the other's triangle, in request order. */
-  from: 'a' | 'b'
-  edge: number; triangle: number
-  /** Distance from the edge's start to the crossing; `point` = start + t · direction (from Pierce's t). */
-  t: number; point: Point | null
-  /** The crossed triangle's corners, scene frame. */
-  vertices: [Point, Point, Point]
-}
-export type PairHitsResponse = {
-  bundleId: string
-  cell: { a: Discipline; b: Discipline; swapped: boolean }
-  a: ElementRef; b: ElementRef; move: Move | null
-  /** Whether the join finds this pair; without it there are no hits. */
+export type FaceHits = {
+  /** The skin's id in the fire datasets, and which face of the host it is ('+n' or '-n'). */
+  face: number; side: string | null
+  /** Whether the join finds this face with the service. */
   found: boolean
-  /** Every traced edge of each element, in request order; empty for a direction not traced. A ventilation element
-   *  can have about 15k edges (replies up to about 1.2 MB). */
-  rays: { a: Ray[]; b: Ray[] }
-  hits: PairHit[]
-  /** Hits in `hits` by side; hitCount counts every hit, truncated when more than `limit` were found. */
-  counts: { fromA: number; fromB: number }
+  /** Every traced edge of the face and of the service. */
+  rays: { face: Ray[]; service: Ray[] }
+  /** Each hit: whose edge crossed the other's triangle, and where (start + t along the edge). */
+  hits: { from: 'face' | 'service'; edge: number; point: Point | null }[]
+  counts: { fromFace: number; fromService: number }
   hitCount: number; truncated: boolean; limit: number
-  metrics: { source: 'live' | 'replay'; queryMs: number | null; rawHits: number | null; activeEdges: [number, number] | null
-    program: 'plain' | 'extended' | null; diagnostic: string; backendMs: number }
+}
+export type PassageHitsResponse = {
+  bundleId: string; service: ElementRef; host: ElementRef
+  faces: FaceHits[]
+  metrics: { source: 'live' | 'replay'; diagnostic: string; backendMs: number }
   source: 'live' | 'replay'
   /** Replay only: when the recorded live run was made. */
   recordedAt?: string
+}
+/** GET /api/demo/touch/{discipline}/{id}/{service}: TOUCH's recorded work against one element, from the IFC pilot's
+ *  TOUCH runs on the element join of the two disciplines. A candidate is a service whose bounding box overlaps the
+ *  element's: [service id, crossings accepted (0: the surfaces don't cross), triangle tests]. */
+export type TouchCandidates = {
+  bundleId: string; host: ElementRef; service: Service; treeSide: Discipline; measuredAt: string
+  candidates: [number, number, number][]
+  counts: { candidates: number; cross: number }
 }
 
 // --- what if -------------------------------------------------------------------------------------------------
@@ -340,12 +337,16 @@ export type RuleStep = {
 }
 export type ElementInfo = ElementRef & { name: string; class: string; storey: number | null }
 /** R1 row: a service that crosses both outer skins of a rated host, with no modelled opening of that host. */
-export type PassageRow = { service: ElementInfo; host: ElementInfo; rating: number; group: string }
+export type PassageRow = { service: ElementInfo; host: ElementInfo; rating: number; group: string
+  /** The host's IFC storey (floors.json): the floor a `floors` filter selects it by. */
+  floor?: number | null }
 /** R2 row: a service that lies inside a closed rated host (all three sample points inside); the same shape as
  *  PassageRow. */
 export type EmbeddedRow = PassageRow
 /** R3 row: an opening in a rated host and the services that cross its surface. */
-export type OpeningRow = { opening: number; host: ElementRef; hostRating: number; hostClass: string; services: ElementRef[]; used: boolean }
+export type OpeningRow = { opening: number; host: ElementRef; hostRating: number; hostClass: string; services: ElementRef[]; used: boolean
+  /** Its host's IFC storey (floors.json): the floor a `floors` filter selects it by. */
+  floor?: number | null }
 /** R1: agreement of the rows with the CPU check's passages without an opening. */
 export type Verifier = {
   source: 'fire-check.json'; kind: 'passages'; matched: number
@@ -384,6 +385,8 @@ export type RuleResponse<Row = PassageRow | OpeningRow, V = DefaultVerifier<Row>
   warmup: Warmup | null
   /** Replay: when Pierce ran and verified the fire joins (the fire datasets' preparation); null live. */
   recordedAt: string | null
+  /** Replay of a saved live answer (backend/demo_recordings.py): its times, backendMs included, are from that run. */
+  recordedLive?: boolean
 }
 /** R2 (POST /api/demo/rule with rule 'embedded-in-rated'): services inside rated elements, from one containment join
  *  (B inside A) per host discipline and service. Steps: one per host discipline (structure, architecture). */
@@ -534,6 +537,8 @@ export const demoApi = {
   embedded: (request: EmbeddedRequest, signal?: AbortSignal) =>
     post<EmbeddedResponse>('/rule', { ...request, rule: 'embedded-in-rated' satisfies EmbeddedRuleId }, signal),
   sweep: (request: SweepRequest, signal?: AbortSignal) => post<SweepResponse>('/sweep', request, signal),
-  pairHits: (request: PairHitsRequest, signal?: AbortSignal) => post<PairHitsResponse>('/pair-hits', request, signal),
+  passageHits: (request: PassageHitsRequest, signal?: AbortSignal) => post<PassageHitsResponse>('/passage-hits', request, signal),
+  touch: (host: ElementRef, service: Service, signal?: AbortSignal) =>
+    get<TouchCandidates>(`/touch/${host.discipline}/${host.id}/${service}`, signal),
   whatIfBaselines: (signal?: AbortSignal) => get<WhatIfBaselines>('/what-if/baselines', signal),
 }

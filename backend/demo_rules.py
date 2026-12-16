@@ -23,7 +23,6 @@ R2  services that lie inside an element with a recorded fire rating (plan A5)
     2 pierce   containment(architecture ⊇ services)  masks: architecture elements rated >= R (group, floors)
     Only closed, consistently wound hosts can contain; the others are skipped and counted.
 """
-import collections
 import json
 from pathlib import Path
 
@@ -34,6 +33,7 @@ FIRE_DIR = "fire"
 R1_SQL = """SELECT s.id AS service, k.host, k.rating
 FROM services s JOIN skins k ON OVERLAPS(s.geom, k.geom)            -- Pierce
 WHERE k.rating >= :min_rating
+  AND s.id NOT IN (SELECT id FROM fire_dampers)                     -- mask
 GROUP BY s.id, k.host HAVING COUNT(DISTINCT k.side) = 2             -- backend
    AND NOT EXISTS (SELECT 1 FROM openings o                         -- backend
                    WHERE o.host = k.host
@@ -67,6 +67,62 @@ def _step(label, kind, pairs, **extra):
     return {"label": label, "kind": kind, "pairs": int(pairs), **extra}
 
 
+# (service, service id, host discipline, host id) packed into one int64, so the set operations run in NumPy:
+# bits 0-23 host id, 24-27 host discipline, 28-53 service id, 54-57 service. Codes follow the names' sort order,
+# so sorted keys are sorted (service, id, host discipline, id) tuples.
+_HOST_BITS, _CODE_BITS, _SERVICE_ID_BITS = 24, 4, 26
+_arrays = {}
+
+
+def _host_keys(codes, ids):
+    import numpy as np
+
+    if len(ids) and int(np.max(ids)) >= 1 << _HOST_BITS:
+        raise ValueError("A host id does not fit the packed key.")
+    return (np.asarray(codes, dtype=np.int64) << _HOST_BITS) | np.asarray(ids, dtype=np.int64)
+
+
+def _pair_keys(service_code, service_ids, host_keys):
+    import numpy as np
+
+    if len(service_ids) and int(np.max(service_ids)) >= 1 << _SERVICE_ID_BITS:
+        raise ValueError("A service id does not fit the packed key.")
+    return ((np.int64(service_code) << (_HOST_BITS + _CODE_BITS + _SERVICE_ID_BITS))
+            | (service_ids.astype(np.int64) << (_HOST_BITS + _CODE_BITS)) | host_keys)
+
+
+def fire_arrays(fire):
+    """Per-object arrays of the fire datasets. Built once per parsed manifest (demo_api caches the parsed file)."""
+    import numpy as np
+
+    cached = _arrays.get(id(fire))
+    if cached is not None and cached[0] is fire:
+        return cached[1]
+    skins = fire["datasets"]["skins"]["elements"]
+    openings = fire["datasets"]["openings"]["elements"]
+    hosts = sorted({s["host"]["discipline"] for s in skins} | {o["host"]["discipline"] for o in openings if o["host"]})
+    code = {name: index for index, name in enumerate(hosts)}
+    sides = sorted({s["side"] for s in skins})
+    skin_host = _host_keys([code[s["host"]["discipline"]] for s in skins], [s["host"]["id"] for s in skins])
+    hosted = [o["host"] is not None for o in openings]
+    arrays = {
+        "hosts": hosts,
+        "skinRating": np.array([s["rating"] for s in skins], dtype=float),
+        "skinGroup": np.array([s["group"] for s in skins], dtype=str),
+        "skinSide": np.array([sides.index(s["side"]) for s in skins], dtype=np.int64),
+        "skinHost": skin_host,
+        "openingRating": np.array([o["hostRating"] if h else -np.inf for o, h in zip(openings, hosted)], dtype=float),
+        "openingHost": _host_keys([code[o["host"]["discipline"]] if h else 0 for o, h in zip(openings, hosted)],
+                                  [o["host"]["id"] if h else 0 for o, h in zip(openings, hosted)]),
+        # A host's rating and group, from its skins (the last skin wins, as both carry the host's values).
+        "hostRating": {int(key): (s["rating"], s["group"]) for key, s in zip(skin_host, skins)},
+    }
+    if len(_arrays) > 4:
+        _arrays.clear()
+    _arrays[id(fire)] = (fire, arrays)
+    return arrays
+
+
 def fire_damper_ids(fire):
     return set(fire["fireDampers"])
 
@@ -84,18 +140,17 @@ def skin_mask(fire, *, min_rating, groups=None, floors=None, floor_index=None):
     """Skins of plates rated >= min_rating, in the groups and on the floors (all when None)."""
     import numpy as np
 
-    skins = fire["datasets"]["skins"]["elements"]
-    ok = np.array([s["rating"] >= min_rating and (groups is None or s["group"] in groups) for s in skins], dtype=bool)
-    return ok & on_floors(floor_index, "skins", floors, len(skins))
+    arrays = fire_arrays(fire)
+    ok = arrays["skinRating"] >= min_rating
+    if groups is not None:
+        ok &= np.isin(arrays["skinGroup"], sorted(groups))
+    return ok & on_floors(floor_index, "skins", floors, len(ok))
 
 
 def opening_mask(fire, *, min_rating, floors=None, floor_index=None):
     """Openings whose host is rated >= min_rating, on the floors (all when None)."""
-    import numpy as np
-
-    openings = fire["datasets"]["openings"]["elements"]
-    ok = np.array([o["host"] is not None and o["hostRating"] >= min_rating for o in openings], dtype=bool)
-    return ok & on_floors(floor_index, "openings", floors, len(openings))
+    ok = fire_arrays(fire)["openingRating"] >= min_rating  # openings without a host rate -inf
+    return ok & on_floors(floor_index, "openings", floors, len(ok))
 
 
 def service_mask(fire, service, count, exclude_dampers=True):
@@ -143,66 +198,82 @@ def r1(fire, joins, *, min_rating=20, services=SERVICES, groups=None, floors=Non
     """
     import numpy as np
 
-    skins = fire["datasets"]["skins"]["elements"]
-    openings = fire["datasets"]["openings"]["elements"]
+    arrays = fire_arrays(fire)
     skin_ok = skin_mask(fire, min_rating=min_rating, groups=groups, floors=floors, floor_index=floor_index)
     opening_ok = opening_mask(fire, min_rating=min_rating)
     dampers = fire_damper_ids(fire) if exclude_dampers else set()
+    names = sorted(services)  # service codes in name order: sorted keys are sorted tuples
+    empty = np.zeros(0, dtype=np.int64)
 
-    steps, crossed = [], collections.defaultdict(set)
-    total = 0
+    steps, crossed, total = [], [empty], 0
     for service in services:
         pairs = joins[("skins", service)]
         pairs = pairs[skin_ok[pairs[:, 0]]]
         if service == "ventilation" and dampers:
             pairs = pairs[~np.isin(pairs[:, 1], sorted(dampers))]
         total += len(pairs)
-        for skin_id, service_id in pairs.tolist():
-            skin = skins[skin_id]
-            crossed[(service, service_id, skin["host"]["discipline"], skin["host"]["id"])].add(skin["side"])
+        keys = _pair_keys(names.index(service), pairs[:, 1], arrays["skinHost"][pairs[:, 0]])
+        crossed.append((keys << 2) | arrays["skinSide"][pairs[:, 0]])  # a plate has two sides
     # fireDampersExcluded counts elements: the dampers are masked out of the ventilation side before the join.
     left_out = {"fireDampersExcluded": len(dampers)} if "ventilation" in services and dampers else {}
     steps.append(_step("overlap(services, skins of rated plates)", "pierce", total,
                        masks={"skins": int(skin_ok.sum())}, **left_out))
-    through = {key for key, sides in crossed.items() if len(sides) == 2}
+    # (service, host) pairs that cross both sides: two distinct sides per pair key.
+    keys, sides = np.unique(np.unique(np.concatenate(crossed)) >> 2, return_counts=True)
+    through = keys[sides == 2]
     steps.append(_step("keep services that cross both skins of a plate", "backend", len(through)))
 
-    in_opening, total = set(), 0
+    in_opening, total = [empty], 0
     for service in services:
         pairs = joins[("openings", service)]
         pairs = pairs[opening_ok[pairs[:, 0]]]
         total += len(pairs)
-        for opening_id, service_id in pairs.tolist():
-            host = openings[opening_id]["host"]
-            in_opening.add((service, service_id, host["discipline"], host["id"]))
+        in_opening.append(_pair_keys(names.index(service), pairs[:, 1], arrays["openingHost"][pairs[:, 0]]))
+    in_opening = np.unique(np.concatenate(in_opening))
     steps.append(_step("overlap(services, openings of rated hosts)", "pierce", total,
                        masks={"openings": int(opening_ok.sum())}))
-    rows = sorted(through - in_opening)
+    rows = np.setdiff1d(through, in_opening, assume_unique=True)  # sorted
     steps.append(_step("drop services that also cross an opening of the same host", "backend", len(rows),
-                       dropped=len(through & in_opening)))
-    rating = {(s["host"]["discipline"], s["host"]["id"]): (s["rating"], s["group"]) for s in skins}
-    return {"rows": [{"service": {"discipline": s, "id": i}, "host": {"discipline": hd, "id": hi},
-                      "rating": rating[(hd, hi)][0], "group": rating[(hd, hi)][1]} for s, i, hd, hi in rows],
-            "steps": steps, "query": {"sql": R1_SQL}}
+                       dropped=len(through) - len(rows)))
+
+    host_bits, id_bits = _HOST_BITS + _CODE_BITS, _HOST_BITS + _CODE_BITS + _SERVICE_ID_BITS
+    hosts, rating = arrays["hosts"], arrays["hostRating"]
+    listed = []
+    for key in rows.tolist():
+        host = key & ((1 << host_bits) - 1)
+        listed.append({"service": {"discipline": names[key >> id_bits], "id": (key >> host_bits) & ((1 << _SERVICE_ID_BITS) - 1)},
+                       "host": {"discipline": hosts[host >> _HOST_BITS], "id": host & ((1 << _HOST_BITS) - 1)},
+                       "rating": rating[host][0], "group": rating[host][1]})
+    return {"rows": listed, "steps": steps, "query": {"sql": R1_SQL}}
 
 
 def r3(fire, joins, *, min_rating=20, services=SERVICES, floors=None, floor_index=None):
     """Every opening of a rated structural element, with the services that cross its surface."""
+    import numpy as np
+
     openings = fire["datasets"]["openings"]["elements"]
     ok = opening_mask(fire, min_rating=min_rating, floors=floors, floor_index=floor_index)
-    users, total = collections.defaultdict(list), 0
-    for service in services:
-        pairs = joins[("openings", service)]
-        pairs = pairs[ok[pairs[:, 0]]]
-        total += len(pairs)
-        for opening_id, service_id in pairs.tolist():
-            users[opening_id].append({"discipline": service, "id": service_id})
+    found = [joins[("openings", service)] for service in services]
+    found = [pairs[ok[pairs[:, 0]]] for pairs in found]
+    total = sum(len(pairs) for pairs in found)
+    # Group the crossings by opening, keeping the services' order and each join's pair order.
+    opening_ids = np.concatenate([pairs[:, 0] for pairs in found] + [np.zeros(0, dtype=np.int64)])
+    service_of = np.concatenate([np.full(len(pairs), index) for index, pairs in enumerate(found)] + [np.zeros(0, dtype=int)])
+    service_ids = np.concatenate([pairs[:, 1] for pairs in found] + [np.zeros(0, dtype=np.int64)])
+    order = np.argsort(opening_ids, kind="stable")
+    grouped, starts = np.unique(opening_ids[order], return_index=True)
+    ends = np.append(starts[1:], len(order))
+    users = {}
+    for opening_id, start, end in zip(grouped.tolist(), starts.tolist(), ends.tolist()):
+        picked = order[start:end]
+        users[opening_id] = [{"discipline": services[s], "id": i}
+                             for s, i in zip(service_of[picked].tolist(), service_ids[picked].tolist())]
     rows = [{"opening": o["id"], "host": o["host"], "hostRating": o["hostRating"], "hostClass": o["hostClass"],
              "services": users.get(o["id"], []), "used": o["id"] in users}
             for o in openings if ok[o["id"]]]
+    used = sum(row["used"] for row in rows)
     steps = [_step("overlap(openings of rated hosts, services)", "pierce", total, masks={"openings": int(ok.sum())}),
-             _step("group by opening; no crossing = unused", "backend", sum(not r["used"] for r in rows),
-                   used=sum(r["used"] for r in rows))]
+             _step("group by opening; no crossing = unused", "backend", len(rows) - used, used=used)]
     return {"rows": rows, "steps": steps, "query": {"sql": R3_SQL}}
 
 
@@ -222,6 +293,36 @@ def host_mask(manifest, fire, discipline, *, min_rating, groups=None, floors=Non
     return mask
 
 
+def host_arrays(manifest, fire, discipline):
+    """A host discipline's recorded rating (None when unrated) and group per element. Built once per parsed manifest
+    and fire manifest (demo_api caches both)."""
+    from .ifc_fire_check import group
+
+    key = ("hosts", id(manifest), id(fire), discipline)
+    cached = _arrays.get(key)
+    if cached is not None and cached[0] is manifest and cached[1] is fire:
+        return cached[2]
+    elements, ratings = manifest["elements"][discipline], fire["ratings"].get(discipline, {})
+    arrays = {"rating": [ratings.get(str(index)) for index in range(len(elements))],
+              "group": [group(element) for element in elements]}
+    if len(_arrays) > 16:
+        _arrays.clear()
+    _arrays[key] = (manifest, fire, arrays)
+    return arrays
+
+
+def prepare(manifest, fire):
+    """Build every per-dataset index the rules use, before a request times its set operations: like the prepared
+    datasets themselves, they are built once per bundle."""
+    # isin's integer path imports numpy.ma on first use (about 20 ms, once per process): not a request's work.
+    import numpy.ma  # noqa: F401
+
+    fire_arrays(fire)
+    for host in HOSTS:
+        if host in manifest["elements"]:
+            host_arrays(manifest, fire, host)
+
+
 def r2_masks(manifest, fire, *, min_rating=20, services=SERVICES, groups=None, floors=None, floor_index=None):
     """{(host discipline, service): (mask over the hosts, None)} for R2's containment joins."""
     return {(host, service): (host_mask(manifest, fire, host, min_rating=min_rating, groups=groups, floors=floors,
@@ -236,16 +337,28 @@ def r2(manifest, fire, joins, masks, skipped, *, services=SERVICES, ambiguous=No
     `skipped[host]` counts the selected hosts that are open and so contain nothing (the worker's containersSkipped);
     `ambiguous[(host, service)]` holds the pairs whose sample points disagreed (neither inside nor outside).
     A host discipline with no cell in the bundle gets no step."""
-    from .ifc_fire_check import group
+    import numpy as np
 
     ambiguous = ambiguous or {}
+    hosts, names = sorted(HOSTS), sorted(services)  # codes in name order: sorting codes sorts the names
+    looked_up = {host: host_arrays(manifest, fire, host) for host in HOSTS}
 
-    def listed(host, service, pairs):
-        elements, ratings = manifest["elements"][host], fire["ratings"].get(host, {})
-        return [{"service": {"discipline": service, "id": s}, "host": {"discipline": host, "id": h},
-                 "rating": ratings[str(h)], "group": group(elements[h])} for h, s in pairs.tolist()]
+    def listed(parts):
+        """Rows from (host, service, pairs) parts, sorted by (host, host id, service, service id)."""
+        if not parts:
+            return []
+        column = lambda values: np.concatenate(values + [np.zeros(0, dtype=np.int64)])
+        host_code = column([np.full(len(p), hosts.index(h)) for h, _, p in parts])
+        host_id = column([p[:, 0] for _, _, p in parts])
+        service_code = column([np.full(len(p), names.index(s)) for _, s, p in parts])
+        service_id = column([p[:, 1] for _, _, p in parts])
+        order = np.lexsort((service_id, service_code, host_id, host_code))
+        return [{"service": {"discipline": names[s], "id": i}, "host": {"discipline": hosts[h], "id": e},
+                 "rating": looked_up[hosts[h]]["rating"][e], "group": looked_up[hosts[h]]["group"][e]}
+                for h, e, s, i in zip(host_code[order].tolist(), host_id[order].tolist(),
+                                      service_code[order].tolist(), service_id[order].tolist())]
 
-    rows, unsure, steps = [], [], []
+    inside, doubtful_parts, steps = [], [], []
     for host in HOSTS:
         used = [service for service in services if (host, service) in joins]
         if not used:
@@ -254,17 +367,15 @@ def r2(manifest, fire, joins, masks, skipped, *, services=SERVICES, ambiguous=No
         for service in used:
             pairs = keep(joins[(host, service)], masks[(host, service)])
             total += len(pairs)
-            rows += listed(host, service, pairs)
+            inside.append((host, service, pairs))
             if (host, service) in ambiguous:
                 pairs = keep(ambiguous[(host, service)], masks[(host, service)])
                 doubtful += len(pairs)
-                unsure += listed(host, service, pairs)
+                doubtful_parts.append((host, service, pairs))
         steps.append(_step(f"containment({host} elements with a recorded rating, services)", "pierce", total,
                            host=host, masks={host: int(masks[(host, used[0])][0].sum())},
                            hostsNotClosed=skipped.get(host, 0), ambiguous=doubtful))
-    order = lambda r: (r["host"]["discipline"], r["host"]["id"], r["service"]["discipline"], r["service"]["id"])
-    rows.sort(key=order)
-    unsure.sort(key=order)
+    rows, unsure = listed(inside), listed(doubtful_parts)
     return {"rows": rows, "ambiguous": unsure, "steps": steps, "query": {"sql": R2_SQL},
             "skipped": {"hostsNotClosed": sum(skipped.get(host, 0) for host in HOSTS),
                         "byDiscipline": {host: skipped.get(host, 0) for host in HOSTS}}}

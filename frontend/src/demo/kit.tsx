@@ -70,29 +70,39 @@ export function Answer({ value, words, source, sub, info, pending, children }: {
 
 /** One step of a plan: a Pierce join (GPU) or a backend set operation on the pairs Pierce returned. */
 export type PlanItem = {
-  key: string; kind: 'pierce' | 'backend' | 'outside-pierce'; label: string; value?: ReactNode
+  /** 'browser': a filter the page applies to the answer (the rating key), after Pierce and the server. */
+  key: string; kind: 'pierce' | 'backend' | 'outside-pierce' | 'browser'
+  /** Replaces the kind's mark, e.g. the rating's colour dot. */
+  mark?: ReactNode
+  /** The number the step produced, shown first. */
+  value?: ReactNode
+  /** What that number counts, in plain words. */
+  label: ReactNode
   /** Hover text, e.g. the step's full label. */
   title?: string
   /** False when the response doesn't carry what this step produced: then it can't light anything up. */
   pickable?: boolean
 }
 
-/** The plan as one compact strip of numbered steps, shown once per tab. A step can be picked to light up what it
- *  produced in the scene. */
-export function PlanStrip({ items, active, onPick, label = 'Plan', numbered = true }: {
+const planKind = { pierce: 'Pierce', backend: '', 'outside-pierce': 'CPU', browser: '' } as const
+const planKindTitle = {
+  pierce: 'Pierce runs this join on the GPU', backend: 'The server filters the pairs Pierce returned',
+  'outside-pierce': 'Computed outside Pierce', browser: 'The page filters the answer: Pierce does not run again',
+} as const
+
+/** The plan, one short line per step, read top to bottom: Pierce's joins carry a mark, the server's filters don't.
+ *  A step can be picked to light up what it produced in the scene. */
+export function PlanStrip({ items, active, onPick, label = 'Plan' }: {
   items: PlanItem[]; active?: string | null; onPick?: (key: string | null) => void; label?: string
-  /** False drops the step numbers; the arrows between steps already show the order. */
-  numbered?: boolean
 }) {
   return <ol className="demo-plan" aria-label={label}>
-    {items.map((item, index) => {
+    {items.map(item => {
       const body = <>
-        {numbered && <span className="demo-plan-number">{index + 1}</span>}
-        <span className="demo-plan-kind" data-kind={item.kind}>{item.kind === 'pierce' ? 'GPU' : item.kind === 'backend' ? 'set op' : 'CPU'}</span>
-        <span className="demo-plan-label">{item.label}</span>
+        <span className="demo-plan-kind" data-kind={item.kind} title={planKindTitle[item.kind]}>{item.mark ?? planKind[item.kind]}</span>
         {item.value != null && <strong className="demo-plan-value">{item.value}</strong>}
+        <span className="demo-plan-label">{item.label}</span>
       </>
-      return <li key={item.key} data-active={active === item.key || undefined} title={item.title}>
+      return <li key={item.key} data-kind={item.kind} data-active={active === item.key || undefined} title={item.title}>
         {onPick && item.pickable !== false ? <button type="button" aria-pressed={active === item.key} onClick={() => onPick(active === item.key ? null : item.key)}>{body}</button>
           : <span className="demo-plan-step">{body}</span>}
       </li>
@@ -105,10 +115,10 @@ export function Caption({ children, info, infoLabel }: { children: ReactNode; in
   return <p className="demo-caption">{children}{info && <> <InfoTip label={infoLabel}>{info}</InfoTip></>}</p>
 }
 
-/** Stands where a number will appear once its recording exists (the overhaul records everything in one batch at
- *  the end). Never shows a value. */
+/** Stands where a number has no recording for the current choice (the recordings cover the default questions
+ *  and the slider presets). Never shows a value. */
 export function Placeholder({ what, children }: { what: string; children?: ReactNode }) {
-  return <span className="demo-placeholder" title={'Not recorded yet: ' + what}>
-    <span>Not recorded yet</span>{children ?? <small>{what}</small>}
+  return <span className="demo-placeholder" title={'No recording for this choice: ' + what + '. Live runs it.'}>
+    <span>Not recorded</span>{children ?? <small>{what}</small>}
   </span>
 }

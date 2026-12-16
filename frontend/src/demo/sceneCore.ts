@@ -9,8 +9,21 @@ export type SceneChunk = Omit<Chunk, 'discipline'> & { discipline: string }
 export type LoadedChunk = { descriptor: SceneChunk; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]> }
 export const chunkBytes = (chunk: SceneChunk) => (chunk.vertices + chunk.triangles) * 12
 
+/** fetch with a few retries: with many chunks in flight the browser sometimes drops a connection
+ *  (ERR_CONNECTION_REFUSED, ERR_NO_BUFFER_SPACE), which used to blank the whole scene. */
+async function fetchRetrying(url: string, signal: AbortSignal, attempts = 4): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, { signal })
+    } catch (failure) {
+      if (signal.aborted || attempt >= attempts) throw failure
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt))
+    }
+  }
+}
+
 export async function loadChunk(url: string, descriptor: SceneChunk, material: THREE.Material, signal: AbortSignal): Promise<LoadedChunk> {
-  const response = await fetch(url, { signal })
+  const response = await fetchRetrying(url, signal)
   if (!response.ok) throw new Error('Unable to load scene geometry.')
   const buffer = await response.arrayBuffer()
   const positionBytes = descriptor.vertices * 12
@@ -109,7 +122,20 @@ export const toBox = (bounds: [Point, Point]) => new THREE.Box3(new THREE.Vector
 
 const boxEdges = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
 
-export type Outline = { key: string; box: [Point, Point]; color: string; opacity?: number }
+/** A box drawn as its edges; with `fill`, also as translucent faces of that opacity (e.g. two boxes' overlap). */
+export type Outline = { key: string; box: [Point, Point]; color: string; opacity?: number; fill?: number }
+
+/** The translucent faces of an outline with `fill`, drawn over the meshes like the edges. */
+export function filledBox(item: Outline) {
+  const [low, high] = item.box
+  const size = [0, 1, 2].map(axis => Math.max(high[axis] - low[axis], 0.002))
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), new THREE.MeshBasicMaterial({
+    color: item.color, transparent: true, opacity: item.fill ?? 0.3, side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+  }))
+  mesh.position.set((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2)
+  mesh.renderOrder = 1
+  return mesh
+}
 
 /** Box outlines in one draw call per opacity level; drawn over the meshes so they stay readable. */
 export function outlineBoxes(items: Outline[], opacity: number) {
@@ -193,9 +219,10 @@ export function markerDots(items: Marker[], pixelRatio: number, dim: number, siz
   return dots
 }
 
-export type Ray = { from: Point; to: Point; color: string }
+/** A line segment; rays of one `opacity` (default 1) share a draw call. */
+export type Ray = { from: Point; to: Point; color: string; opacity?: number }
 
-export function rayLines(rays: Ray[]) {
+export function rayLines(rays: Ray[], opacity = 1) {
   const points: THREE.Vector3[] = []
   const colors: number[] = []
   const color = new THREE.Color()
@@ -207,7 +234,7 @@ export function rayLines(rays: Ray[]) {
   const geometry = new THREE.BufferGeometry().setFromPoints(points)
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
   const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
-    vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
+    vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false,
   }))
   lines.renderOrder = 2
   return lines
@@ -229,8 +256,10 @@ export function updateDepthRange(camera: THREE.PerspectiveCamera, viewBounds: TH
   }
 }
 
-/** Fit a box into view; the first call places the camera at a fixed overview angle, later ones fly there. */
-export function createCameraRig(camera: THREE.PerspectiveCamera, controls: OrbitControls, isDisposed: () => boolean) {
+/** Fit a box into view; the first call places the camera at a fixed overview angle, later ones fly there.
+ *  `freeAspect`: the aspect of the part of the canvas the HUD leaves free (the camera's view offset centres there). */
+export function createCameraRig(camera: THREE.PerspectiveCamera, controls: OrbitControls, isDisposed: () => boolean,
+  freeAspect: () => number = () => camera.aspect) {
   let placed = false
   let flight = 0
   const fly = (center: THREE.Vector3, direction: THREE.Vector3, distance: number) => {
@@ -263,7 +292,7 @@ export function createCameraRig(camera: THREE.PerspectiveCamera, controls: Orbit
     const center = bounds.getCenter(new THREE.Vector3())
     const radius = Math.max(bounds.getSize(new THREE.Vector3()).length() / 2, 0.2)
     const vertical = THREE.MathUtils.degToRad(camera.fov) / 2
-    const halfFov = Math.min(vertical, Math.atan(Math.tan(vertical) * camera.aspect))
+    const halfFov = Math.min(vertical, Math.atan(Math.tan(vertical) * freeAspect()))
     const distance = radius / Math.sin(halfFov) * 1.15
     if (!placed) {
       placed = true

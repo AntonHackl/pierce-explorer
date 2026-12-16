@@ -115,14 +115,14 @@ export function PaperScaleTab({ data, live, hidden }: { data: DemoData; live: So
 
   return <div className="demo-page demo-scale" hidden={hidden}>
     <RaceChart systems={systems} points={racePoints} selected={selected} onSelect={setSelected} run={String(replays)}
-      onReplay={() => setReplays(value => value + 1)} tileOrder={tileOrder} logRace info={raceInfo}
+      onReplay={() => setReplays(value => value + 1)} tileOrder={tileOrder} info={raceInfo}
       tileDetail={key => <SourceDot source={baselineTag(key as SystemKey)} />}
       extra={table ? <ValuesTable /> : undefined} />
 
     <div className="demo-scale-side">
       <section className="demo-panel" aria-label="The block">
         <p className="demo-eyebrow">{blockLabel(point.id)} <InfoTip label="The block" side="left">
-          <p>{blockFacts}, {count(point.triangles)} triangles, {count(point.pairs)} overlapping pairs (Pierce, recorded {date}).</p>
+          <p>{blockFacts}, {count(point.triangles)} triangles, {count(point.pairs)} pairs whose surfaces meet (Pierce, recorded {date}).</p>
           <p><strong>Outside the query time</strong>, Pierce on this block: reading and uploading both .pre files
             {' '}{raceMs(point.pierceLoadMs)}; building both BVHs {raceMs(point.pierceBvhMs)}; peak GPU memory while
             querying {gib(point.peakGpuBytes)}. Loading and building come from one untimed run of Pierce’s command-line
