@@ -19,14 +19,19 @@ type Point = PaperScale['points'][number]
 type SystemKey = 'pierce' | 'tdbase' | 'face' | 'touch'
 type LiveBlock = PaperScaleLive['block']
 
-/** Categorical slots 1–4 in bar order, validated in dark mode on #111d27 (adjacent pairs: worst CVD ΔE 11.1, normal 21.1). */
+/** Bars and tiles in order of runtime, fastest first, over all three blocks: the medians recorded 2026-12-11 add up to 29 ms
+ * (Pierce), 832 ms (Face), 2.5 s (TDBase) and 8.9 s (TOUCH), and the two larger blocks rank them the same way. One
+ * order for every block, so a system keeps its place: on the smallest block TOUCH is the fastest baseline.
+ * Categorical slots 1–4 in bar order, validated in dark mode on #111d27 (adjacent pairs: worst CVD ΔE 11.1, normal
+ * 21.1); the old Scale experiment page uses the same hue per system. */
 const systems: (RaceSystem & { key: SystemKey })[] = [
   { key: 'pierce', name: 'Pierce', where: 'GPU ray tracing', color: '#338ced' },
-  { key: 'tdbase', name: 'TDBase', where: 'CPU filter, GPU refine', color: '#e76624' },
-  { key: 'face', name: 'Face', where: 'CPU, triangle BVH', color: '#00a888' },
+  { key: 'face', name: 'Face', where: 'CPU, triangle BVH', color: '#e76624' },
+  { key: 'tdbase', name: 'TDBase', where: 'CPU filter, GPU refine', color: '#00a888' },
   { key: 'touch', name: 'TOUCH', where: 'CPU, R-tree join', color: '#d28e05' },
 ]
-const tileOrder: SystemKey[] = ['pierce', 'tdbase', 'face', 'touch']
+const baselines = ['face', 'tdbase', 'touch'] as const
+const tileOrder: SystemKey[] = ['pierce', ...baselines]
 const windows = [1000, 3000]
 
 const count = (value: number) => value.toLocaleString('en-US')
@@ -105,7 +110,7 @@ export function PaperScaleTab({ data, live, hidden }: { data: DemoData; live: So
   const blockFacts = contents(point)
   const here = `On the block of ${blockName(point.id)}`
   // The loop runs until its query times pass the slowest baseline's median: that baseline is the one Pierce's count names.
-  const slowestKey = (['tdbase', 'face', 'touch'] as const).find(key => point.systems[key].medianMs === point.pierceLoop.windowMs)
+  const slowestKey = baselines.find(key => point.systems[key].medianMs === point.pierceLoop.windowMs)
 
   const raceInfo = <>
     <p>The paper’s join of vessels and nuclei, cut into blocks of 1, 27 and 125 vessels and named by their triangles.
@@ -115,7 +120,7 @@ export function PaperScaleTab({ data, live, hidden }: { data: DemoData; live: So
     <ul>
       <li><strong>Pierce:</strong> the median query of its back-to-back loop. {recorded.method.loop}
         {' '}{here}: {count(point.pierceLoop.completedMs.length)} queries.</li>
-      {(['tdbase', 'face', 'touch'] as const).map(key => <li key={key}>
+      {baselines.map(key => <li key={key}>
         <strong>{systems.find(item => item.key === key)!.name}:</strong> {recorded.method[key]}
         {pairsText(key, point) && <> {here}: {pairsText(key, point)}.</>}</li>)}
     </ul>
