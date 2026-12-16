@@ -72,9 +72,10 @@ footer span:last-child { max-width: 480px; }
 .memory-table-scroll tbody tr:last-child > * { border-bottom: 0; }
 .memory-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-/* Scale experiment. Series colours: validated categorical slots 1-4 on #fbfcf7 (adjacent pairs);
-   three sit below 3:1 contrast, so lines carry direct labels and a table view exists. */
-.scale-root { --series-pierce: #257de0; --series-face: #f47230; --series-touch: #00b894; --series-tdbase: #f2a600; }
+/* Scale experiment. Series colours: validated categorical slots 1-4 on #fbfcf7 (adjacent pairs), in bar order
+   Pierce, Face, TDBase, TOUCH. Orange next to amber fails the check, so Face and TDBase do not take the At scale
+   tab's hues. Three sit below 3:1 contrast, so the tiles name every system and a table view exists. */
+.scale-root { --series-pierce: #257de0; --series-face: #f47230; --series-tdbase: #00b894; --series-touch: #f2a600; }
 .series-pierce { --series: var(--series-pierce); } .series-face { --series: var(--series-face); }
 .series-touch { --series: var(--series-touch); } .series-tdbase { --series: var(--series-tdbase); }
 .scale-root h1 { font-family: 'Space Grotesk', sans-serif; font-weight: 500; font-size: 32px; margin: 0; letter-spacing: -.8px; }
@@ -83,20 +84,13 @@ footer span:last-child { max-width: 480px; }
 .axis-toggle button[aria-pressed="true"] { background: #d9ee9b; color: #152d24; border-color: #d9ee9b; }
 .axis-toggle button:hover:enabled:not([aria-pressed="true"]) { background: #28493e; }
 .workload > p.axis-caption { font-size: 13px; margin: 12px 0 0; }
-.scale-slider { display: grid; gap: 10px; margin-top: 24px; font-size: 12px; color: #aebfb2; }
-.scale-slider input { width: 100%; accent-color: #d9ee9b; }
-.slider-ticks { display: flex; justify-content: space-between; font-size: 12px; }
-.slider-ticks .current { color: #edf2e6; font-weight: 600; }
 .actions p { margin: 0; font-size: 13px; color: #b6c5b8; line-height: 1.5; }
 .scale-panel { margin-top: 24px; }
 .scale-panel h2 { font-size: 22px; }
-.scale-note { font-size: 12px; color: #738076; line-height: 1.6; }
-.scale-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; padding: 0; margin: 14px 0 0; font-size: 13px; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--series); margin-right: 7px; vertical-align: -1px; }
 .scale-table summary { cursor: pointer; font-weight: 600; }
-.scale-legend li { display: flex; align-items: center; gap: 0; } .scale-legend small { color: #738076; font-size: 12px; margin-left: 6px; }
-.race-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
-.race-head h2 { margin-bottom: 4px; } .race-head .scale-note { margin: 0; }
+.scale-method { margin: 14px 0 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13px; line-height: 1.6; color: #52685b; }
+.race-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .secondary-light { background: transparent; border: 1px solid #b9c4b5; color: #192d29; padding: 9px 16px; white-space: nowrap; }
 .secondary-light:hover:enabled { background: #eef1e9; }
 .race-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: end; }
@@ -123,17 +117,26 @@ footer span:last-child { max-width: 480px; }
 .race-chart .bar-missing { fill: #9aa59c; }
 .race-chart .clock line { stroke: #192d29; stroke-width: 1; opacity: .55; }
 .race-chart .clock text { fill: #192d29; font-weight: 600; }
-.race-chart .x-label.current { fill: #192d29; font-weight: 600; }
-.race-chart .hit, .race-chart .group-hit { fill: transparent; cursor: pointer; }
+.race-chart .axis-title { fill: #52685b; font-weight: 500; }
+.race-chart .hit { fill: transparent; cursor: pointer; }
+.race-chart .x-tick { cursor: pointer; outline: none; }
+.race-chart .x-tick-hit { fill: transparent; }
+.race-chart .x-tick-pill { fill: #fbfcf7; stroke: #c9d1c4; }
+.race-chart .x-tick text { fill: #52685b; }
+.race-chart .x-tick:hover .x-tick-pill { fill: #eef1e9; stroke: #8da899; }
+.race-chart .x-tick[aria-pressed="true"] .x-tick-pill { fill: #192d29; stroke: #192d29; }
+.race-chart .x-tick[aria-pressed="true"] text { fill: #f4f6ef; font-weight: 600; }
+.race-chart .x-tick:focus-visible .x-tick-pill { stroke: #65a995; stroke-width: 3; }
 .race-tooltip { position: absolute; transform: translate(-50%, calc(-100% - 12px)); background: #122d27; color: #edf2e6; border-radius: 8px; padding: 10px 12px; font-size: 12px; display: grid; gap: 4px; pointer-events: none; min-width: 190px; z-index: 2; }
-.race-tooltip span { display: flex; gap: 4px; } .race-tooltip b { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.race-tooltip span { display: flex; gap: 4px; white-space: nowrap; } .race-tooltip b { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
 .finish { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .finish li { border: 1px solid #e3e8de; border-radius: 10px; padding: 12px 14px; display: grid; gap: 3px; align-content: start; transition: border-color .3s ease; }
 .finish li.done { border-color: #c9d1c4; }
 .finish-name { display: flex; align-items: center; font-size: 13px; font-weight: 600; color: #192d29; }
+.finish-name small { margin-left: 6px; font-size: 12px; font-weight: 400; color: #738076; }
 .finish-time { font-size: 22px; font-weight: 600; color: #192d29; } .finish-time.muted { font-size: 13px; font-weight: 400; color: #738076; padding-top: 7px; }
 .finish-ratio { font-size: 13px; color: #52685b; }
-@media (max-width: 650px) { .finish { grid-template-columns: repeat(2, minmax(0, 1fr)); } .slider-ticks { font-size: 10px; } .race-head { flex-direction: column; } }
+@media (max-width: 650px) { .finish { grid-template-columns: repeat(2, minmax(0, 1fr)); } .race-head { flex-direction: column; align-items: start; } }
 @media (prefers-reduced-motion: reduce) { .finish li { transition: none; } }
 .earlier-pages { display: inline-flex; align-items: baseline; gap: 8px 14px; padding-left: 20px; border-left: 1px solid #d4dacf; color: #738076; font-size: 13px; }
 .earlier-pages small { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }

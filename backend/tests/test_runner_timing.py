@@ -209,6 +209,13 @@ class TimingTests(unittest.TestCase):
         self.assertTrue(found["found"])
         with self.assertRaises(DemoError):
             runner.pair_hits(("k", (), (3, 6), 99), 3, 5)  # no object 3 in A
+        # load=False never loads a join or starts a worker: an unloaded join is refused before any GPU work.
+        runner._start = lambda: self.fail("started the worker")
+        runner._run_ifc_cell = lambda *job: self.fail("loaded the join")
+        with self.assertRaises(DemoError) as refused:
+            runner.pair_hits(("other", (), (3, 6), 99), 2, 5, load=False)
+        self.assertEqual(refused.exception.status_code, 409)
+        self.assertEqual(len(sent), 1)
         for broken in ({**hits, "hits": [[2, 0, 3, 0.5] + [0] * 9]}, {**hits, "raysA": [[0, 1]]},
                        {**hits, "objectB": 4}, {**hits, "truncated": None}):
             with self.assertRaises(DemoError):

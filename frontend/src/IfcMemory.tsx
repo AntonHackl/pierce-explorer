@@ -52,13 +52,14 @@ const components = [
     detail: (d: DatasetMemory) => `OptiX output ${bytes(d.bvhBytes)} · build scratch ${bytes(d.bvhBuildScratchBytes)}, freed after the build` },
 ] as const
 
+/** Sizes in English format, like the demo's other numbers. */
 export function bytes(value: number) {
   if (value >= 2 ** 30) return (value / 2 ** 30).toFixed(2) + ' GiB'
-  if (value >= 2 ** 20) return (value / 2 ** 20).toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + ' MiB'
-  if (value >= 1024) return (value / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' KiB'
-  return value.toLocaleString() + ' B'
+  if (value >= 2 ** 20) return (value / 2 ** 20).toLocaleString('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + ' MiB'
+  if (value >= 1024) return (value / 1024).toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' KiB'
+  return value.toLocaleString('en-US') + ' B'
 }
-const exact = (value: number) => value.toLocaleString() + ' bytes'
+const exact = (value: number) => value.toLocaleString('en-US') + ' bytes'
 const spread = (value: Spread) => value.min === value.max ? bytes(value.median) : `${bytes(value.median)} (${bytes(value.min)}–${bytes(value.max)})`
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -131,10 +132,10 @@ export function MemorySection({ measurement, job, highlight, onOpen, open, onHov
   let summary: ReactNode
   if (job?.running) summary = <span className="ifc-pulse">Measuring · {job.step} / {job.total || '…'}</span>
   else if (used && highlight) summary = <span><strong>{bytes(used.reduce((sum, d) => sum + d.allocatedBytes, 0))}</strong> for {labels[highlight[0]].toLowerCase()} × {labels[highlight[1]].toLowerCase()}</span>
-  else summary = <span><strong>{bytes(shared.residentBytes)}</strong> resident</span>
+  else summary = <span><strong>{bytes(shared.residentBytes)}</strong> building data</span>
   return <section className="ifc-memory-section" aria-label="GPU memory">
     <button className="ifc-memory-header" onClick={onOpen} aria-pressed={open} title="Open the GPU memory details">
-      <span className="ifc-memory-label">GPU memory</span>{summary}<span className="ifc-memory-more" aria-hidden="true">›</span>
+      <span className="ifc-memory-label"><GpuIcon />GPU memory</span>{summary}<span className="ifc-memory-more" aria-hidden="true">›</span>
     </button>
     <ul className="ifc-dataset-sizes">
       {datasets.map(d => <li key={d.discipline} data-dim={highlight && !highlight.includes(d.discipline) ? 'true' : undefined}
@@ -145,9 +146,17 @@ export function MemorySection({ measurement, job, highlight, onOpen, open, onHov
         <span className="ifc-memory-value">{bytes(d.allocatedBytes)}</span>
       </li>)}
     </ul>
-    <p className="ifc-memory-sharing">Shared by {shared.cells.length} joins
+    <p className="ifc-memory-sharing">Loaded once, used by all {shared.cells.length} joins
       {separate && <> · one copy per join would need {bytes(separate.residentBytes)} ({(separate.residentBytes / shared.residentBytes).toFixed(1)}×)</>}</p>
   </section>
+}
+
+/** A small graphics card, so the section reads as GPU memory at a glance. */
+export function GpuIcon() {
+  return <svg className="ifc-gpu-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 7h18v10H2zM20 10h2M20 14h2M5 17v3M9 17v3M13 17v3" /><circle cx="11" cy="12" r="2.5" />
+  </svg>
 }
 
 function ComponentBar({ dataset, scale }: { dataset: DatasetMemory; scale: number }) {
@@ -157,7 +166,7 @@ function ComponentBar({ dataset, scale }: { dataset: DatasetMemory; scale: numbe
   </div>
 }
 
-/** Drawer content: when it was measured, what is on the graphics card, and what each dataset holds. */
+/** Drawer content: when it was measured, the graphics card's memory, and the parts of each dataset. */
 export function MemoryPanel({ measurement, source, bundleId, job, error, busy, onMeasure }: {
   measurement: Measurement; source: MemorySource; bundleId: string; job?: MemoryJob; error: string; busy: boolean; onMeasure: () => void
 }) {
@@ -165,7 +174,7 @@ export function MemoryPanel({ measurement, source, bundleId, job, error, busy, o
   const shared = { ...measurement.shared, datasets: inMatrixOrder(measurement.shared.datasets) }
   const scale = Math.max(...shared.datasets.map(d => d.allocatedBytes))
   const totals = components.map(component => ({ ...component, total: shared.datasets.reduce((sum, d) => sum + component.size(d), 0) }))
-  const when = new Date(measurement.measuredAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const when = new Date(measurement.measuredAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
   const card = measurement.deviceTotalBytes
   const data = shared.residentBytes
   const engine = shared.runtimeDeviceBytes.median
@@ -183,7 +192,7 @@ export function MemoryPanel({ measurement, source, bundleId, job, error, busy, o
     {error && <p className="ifc-error" role="alert">{error}</p>}
     {measurement.bundleId !== bundleId && <p className="ifc-muted">Measured on an earlier preparation of Sixty5; measure again for this one.</p>}
 
-    <h3>On the graphics card</h3>
+    <h3>Graphics card</h3>
     <div className="ifc-card-bar" aria-hidden="true">
       <span data-part="engine" style={{ flex: engine }} />
       <span data-part="data" style={{ flex: data }} />
@@ -201,7 +210,7 @@ export function MemoryPanel({ measurement, source, bundleId, job, error, busy, o
         <p>Of {bytes(card)} on this card.</p></div>
     </dl>
 
-    <h3>What each dataset holds</h3>
+    <h3>Dataset breakdown</h3>
     <ul className="ifc-memory-legend-explained">{totals.map(component => <li key={component.key}>
       <i style={{ background: component.color }} /><span><strong>{component.label}</strong> {component.explain}</span>
       <span className="ifc-memory-value">{bytes(component.total)}</span></li>)}</ul>

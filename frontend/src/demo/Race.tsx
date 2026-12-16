@@ -8,7 +8,8 @@ import { InfoTip } from './kit'
 export type RaceSystem = { key: string; name: string; where: string; color: string }
 export type RaceResult = { medianMs?: number; status: string; threads?: number; byThreads?: Record<string, { medianMs?: number }> }
 export type RacePoint = {
-  id: string; label: string; systems: Record<string, RaceResult>
+  /** `label` is the point's tick under the chart; `name` (default: the label) names it in the tooltip and tiles. */
+  id: string; label: string; name?: string; systems: Record<string, RaceResult>
   /** Pierce queried back to back until its query times passed the slowest baseline's median; the running sum at each answer. */
   pierceLoop?: { windowMs: number; completedMs: number[]; queryMedianMs?: number | null }
 }
@@ -156,10 +157,15 @@ function spaced(ticks: number[], y: (v: number) => number, gap = 14) {
 /**
  * The race. Bars follow `systems`' order; the finish tiles follow `tileOrder`. `tileDetail` adds a system's own
  * lines to its tile (its source tag, a pair count as reported, ...).
+ *
+ * Pierce's answer count appears once, on its own tile: how many answers its back-to-back loop gave while the slowest
+ * baseline answered once. It is a count, not a speed factor, so no tile or tooltip puts it next to a ratio.
  */
-export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail, info, extra }: {
+export function RaceChart({ systems, points, selected, onSelect, run, onReplay, tileOrder, tileDetail, info, extra, xTitle }: {
   systems: RaceSystem[]; points: RacePoint[]; selected: number; onSelect: (index: number) => void; run: string; onReplay: () => void
   tileOrder: string[]; tileDetail: (system: string, point: RacePoint) => ReactNode
+  /** The x axis's title, e.g. what the points grow in. */
+  xTitle: string
   /** Details behind the title's (i): method, sources, footnotes. */
   info?: ReactNode
   /** Shown in place of the chart and the tiles while set (e.g. the values as a table). */
@@ -186,7 +192,7 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
     wasRunning.current = running
   }, [running, cancelMorph, setLambda, animateTo])
 
-  const width = 760, height = 320, left = 64, right = 16, top = 30, bottom = 44
+  const width = 760, height = 340, left = 80, right = 16, top = 30, bottom = 64
   const plotWidth = width - left - right, base = height - bottom
   // During the race the linear axis zooms out with the stopwatch, so the clock sits at the same height near the top.
   const linearMax = Math.max(fastest * 3, Math.min(clock, slowest) * 1.12)
@@ -217,6 +223,11 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
   const hovered = hover && points[hover.point]
   const start = startSpeed(slowest)
   const loop = point.pierceLoop
+  // The loop's window is the slowest baseline's median on this point; Pierce's tile names that baseline.
+  const windowSystem = loop && tileOrder.find(key => key !== 'pierce' && point.systems[key]?.medianMs === loop.windowMs)
+  const answered = loop ? answersBy(loop, Math.min(clock, loop.windowMs)) : undefined
+  const pointName = (p: RacePoint) => p.name ?? p.label
+  const yTitle = `Median query time (${running || target === 'linear' ? 'linear' : 'log'} scale)`
   const changeScale = (next: Scale) => {
     if (running) skip()
     setTarget(next)
@@ -253,8 +264,8 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
     </div>
     {extra ?? <><div className="demo-race-chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img"
-        aria-label={`Median query time per system for each block, ${target === 'linear' ? 'linear' : 'logarithmic'} scale. ${points.map(p =>
-          `${p.label}: ${systems.map(s => `${s.name} ${p.systems[s.key]?.medianMs !== undefined ? raceMs(p.systems[s.key].medianMs!) : 'not measured'}`).join(', ')}`).join('. ')}`}>
+        aria-label={`${yTitle} per system, by ${xTitle.toLowerCase()}. ${points.map(p =>
+          `${pointName(p)}: ${systems.map(s => `${s.name} ${p.systems[s.key]?.medianMs !== undefined ? raceMs(p.systems[s.key].medianMs!) : 'not measured'}`).join(', ')}`).join('. ')}`}>
         <rect className="demo-race-band" x={left + band * selected + 4} y={top - 22} width={band - 8} height={base - top + 22 + 36} rx={10} />
         {gridSets.map(set => set.opacity > 0 && <g key={set.key} style={{ opacity: set.opacity }}>
           {spaced(set.ticks, y).map(tick => <g key={tick} className="demo-race-grid">
@@ -276,22 +287,22 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
         <line className="demo-race-baseline" x1={left} x2={width - right} y1={base} y2={base} />
         {points.map((p, i) => <text key={p.id} className="demo-race-x" data-current={i === selected || undefined}
           x={left + band * (i + .5)} y={base + 24} textAnchor="middle">{p.label}</text>)}
+        <text className="demo-race-axis-title" transform={`translate(16 ${(top + base) / 2}) rotate(-90)`} textAnchor="middle">{yTitle}</text>
+        <text className="demo-race-axis-title" x={left + plotWidth / 2} y={height - 8} textAnchor="middle">{xTitle}</text>
         {points.map((p, i) => systems.map((s, k) => <rect key={`hit-${p.id}-${s.key}`} className="demo-race-hit"
           x={barX(i, k) - gap / 2} y={top} width={barWidth + gap} height={base - top}
           onMouseEnter={() => setHover({ point: i, system: s.key, x: barX(i, k) + barWidth / 2,
             y: Math.min(y(Math.min(p.systems[s.key]?.medianMs ?? 0, clock)), base - 2) })}
           onMouseLeave={() => setHover(null)} onClick={() => onSelect(i)} />))}
-        {points.map((p, i) => <rect key={`group-${p.id}`} className="demo-race-hit" x={left + band * i} y={base} width={band} height={bottom}
-          onClick={() => onSelect(i)}><title>Select {p.label}</title></rect>)}
+        {points.map((p, i) => <rect key={`group-${p.id}`} className="demo-race-hit" x={left + band * i} y={base} width={band} height={36}
+          onClick={() => onSelect(i)}><title>Select {pointName(p)}</title></rect>)}
       </svg>
       {hover && hovered && <div className="demo-race-tooltip" role="status"
         style={{ left: `${100 * hover.x / width}%`, top: `${100 * hover.y / height}%` }}>
-        <strong><i style={{ background: color(hover.system) }} />{name(hover.system)} · {hovered.label}</strong>
+        <strong><i style={{ background: color(hover.system) }} />{name(hover.system)} · {pointName(hovered)}</strong>
         {hovered.systems[hover.system]?.medianMs !== undefined
           ? <><span>Median query time<b>{raceMs(hovered.systems[hover.system].medianMs!)}</b></span>
             {hover.system !== 'pierce' && <span>Compared with Pierce<b>{versusPierce(hovered, hover.system)}</b></span>}
-            {hover.system !== 'pierce' && answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!) !== undefined &&
-              <span>Pierce answered meanwhile<b>{answersBy(hovered.pierceLoop, hovered.systems[hover.system].medianMs!)!.toLocaleString('en-US')}×</b></span>}
             {hovered.systems[hover.system].threads !== undefined &&
               <span>CPU threads<b>{hovered.systems[hover.system].threads}
                 {Object.entries(hovered.systems[hover.system].byThreads ?? {})
@@ -300,22 +311,21 @@ export function RaceChart({ systems, points, selected, onSelect, run, onReplay, 
           : <span>{statusText(hovered.systems[hover.system])}</span>}
       </div>}
     </div>
-    <ol className="demo-finish" aria-label={`Results for ${point.label}`}>
+    <ol className="demo-finish" aria-label={`Results for ${pointName(point)}`}>
       {tileOrder.map(key => {
         const result = point.systems[key], value = result?.medianMs
         const done = value !== undefined && clock >= value
-        const meanwhile = key !== 'pierce' && done ? answersBy(loop, value!) : undefined
-        const pierceSoFar = key === 'pierce' && loop ? answersBy(loop, Math.min(clock, loop.windowMs)) : undefined
-        const where = systems.find(s => s.key === key)?.where
-        const titleText = [where, meanwhile !== undefined ? `Meanwhile Pierce answered ${meanwhile.toLocaleString('en-US')}× back to back (same session, query time only)` : '',
-          pierceSoFar !== undefined ? `${pierceSoFar.toLocaleString('en-US')} answers back to back ${clock < loop!.windowMs ? 'so far' : 'in ' + raceMs(loop!.windowMs)}` : ''].filter(Boolean).join('. ')
-        return <li key={key} data-done={done || undefined} title={titleText}>
+        return <li key={key} data-done={done || undefined} title={systems.find(s => s.key === key)?.where}>
           <span className="demo-finish-name"><i style={{ background: color(key) }} />{name(key)}</span>
           {value === undefined ? <span className="demo-muted">{statusText(result)}</span>
             : done ? <>
               <span className="demo-finish-time">{raceMs(value)}</span>
-              <span className="demo-finish-ratio">{key === 'pierce' ? '' : versusPierce(point, key)}</span>
+              {key !== 'pierce' && <span className="demo-finish-ratio">{versusPierce(point, key)}</span>}
             </> : <span className="demo-muted">running…</span>}
+          {key === 'pierce' && answered !== undefined && <span className="demo-finish-count"
+            title="Measured: Pierce ran this query back to back until its query times added up to the slowest baseline's median">
+            <strong>{answered.toLocaleString('en-US')}</strong> {clock < loop!.windowMs ? 'answers so far, back to back'
+              : windowSystem ? `answers while ${name(windowSystem)} answered once` : `answers in ${raceMs(loop!.windowMs)}`}</span>}
           {tileDetail(key, point)}
         </li>
       })}

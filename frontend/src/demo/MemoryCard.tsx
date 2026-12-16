@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { disciplines, labels, layerColors } from '../ifcModel'
 import type { Measurement } from '../IfcMemory'
-import { bytes } from '../IfcMemory'
+import { GpuIcon, bytes } from '../IfcMemory'
 import { InfoTip, Placeholder, SourceDot } from './kit'
 import type { Provenance } from './SourceTag'
 import { dateOf } from './SourceTag'
@@ -38,7 +38,7 @@ const separateFailed = (measurement: Measurement) => !('datasets' in measurement
 export function MemoryCard({ memory, open, onOpen }: { memory: MemoryState; open: boolean; onOpen: () => void }) {
   if (memory === null) return null
   if (memory === 'missing') return <section className="demo-panel demo-memory" aria-label="GPU memory">
-    <p className="demo-memory-title">GPU memory</p>
+    <p className="demo-memory-title"><GpuIcon />GPU memory</p>
     <p className="demo-muted"><Placeholder what="the GPU memory of this building" /></p>
   </section>
   const shared = memory.shared
@@ -47,7 +47,7 @@ export function MemoryCard({ memory, open, onOpen }: { memory: MemoryState; open
   const separate = 'datasets' in memory.separate ? memory.separate : null
   return <section className="demo-panel demo-memory" aria-label="GPU memory">
     <button type="button" className="demo-memory-head" aria-pressed={open} onClick={onOpen} title="Open the GPU memory details">
-      <span className="demo-memory-title">GPU memory</span>
+      <span className="demo-memory-title"><GpuIcon />GPU memory</span>
       <span><strong>{bytes(shared.residentBytes)}</strong> building data</span>
       <span aria-hidden="true">›</span>
     </button>
@@ -59,7 +59,7 @@ export function MemoryCard({ memory, open, onOpen }: { memory: MemoryState; open
       </li>)}
     </ul>
     <p className="demo-memory-line">
-      <span>Loaded once, shared by all {shared.cells.length} joins of the building
+      <span>Loaded once, used by all {shared.cells.length} joins of the building
         {separate ? <> · one copy per join: {bytes(separate.residentBytes)}</>
           : separateFailed(memory) ? <> · one copy per join did not fit on this {cardSize(memory)} card</> : null}</span>
       <SourceDot source={source(memory)} />
@@ -85,7 +85,7 @@ const parts = [
     explain: 'nested boxes around the triangles, so a ray tests only the few it can hit' },
 ] as const
 
-/** The drawer: the graphics card as measured, and what each dataset holds. */
+/** The drawer: the graphics card as measured, and the parts of each dataset. */
 export function MemoryDetails({ memory }: { memory: MemoryState }) {
   if (memory === null) return <p className="demo-muted">…</p>
   if (memory === 'missing') return <p><Placeholder what="the GPU memory of this building" /></p>
@@ -110,7 +110,7 @@ export function MemoryDetails({ memory }: { memory: MemoryState }) {
   return <div className="demo-memory-details">
     <p className="demo-muted">{cardName(memory)}, {bytes(card)} · measured {dateOf(memory.measuredAt)}, median of {memory.runs} fresh
       worker processes; every run reproduced all recorded pairs. <SourceDot source={source(memory)} /></p>
-    <h3>On the graphics card</h3>
+    <h3>Graphics card</h3>
     <div className="demo-memory-card" aria-hidden="true">
       {pieces.map(piece => <span key={piece.key} data-part={piece.key} style={{ flex: piece.value }} />)}
     </div>
@@ -124,7 +124,7 @@ export function MemoryDetails({ memory }: { memory: MemoryState }) {
       {' '}{bytes(d.deviceBytes.median)} on the device for {bytes(d.allocatedBytes)} of buffers, in every run; not yet explained.</p>)}
     {separateFailed(memory) && <p>With one copy of both datasets per join instead, the card ran out of memory before all
       {' '}{shared.cells.length} joins were loaded.</p>}
-    <h3>What each dataset holds</h3>
+    <h3>Dataset breakdown</h3>
     <ul className="demo-memory-legend">{totals.map(part => <li key={part.key}>
       <i style={{ background: part.color }} /><span><strong>{part.label}</strong> {part.explain}</span><span>{bytes(part.total)}</span>
     </li>)}</ul>

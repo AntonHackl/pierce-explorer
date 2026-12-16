@@ -274,6 +274,47 @@ class ApiTests(unittest.TestCase):
             with runner.lock:
                 self.assertEqual(client.post(endpoint + "/measure").status_code, 409)
 
+    def test_pair_hits_are_served_once_recorded(self):
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path)
+            bundle_id = "f" * 32
+            elements = {"structure": [element(0, (0, 0, 0), (1, 1, 1))], "ventilation": [element(0, (0, 0, 0), (1, 1, 1))]}
+            directory = self.bundle(path, bundle_id, elements, [("structure", "ventilation", [(0, 0)])])
+            endpoint = f"/api/ifc/{bundle_id}/pair-hits"
+            self.assertIsNone(client.get(endpoint).json())
+            self.assertEqual(client.get(endpoint + "/structure/ventilation").status_code, 404)
+            (directory / "pair-hits.json").write_text(json.dumps({"cells": []}))
+            (directory / "pair-hits").mkdir()
+            (directory / "pair-hits" / "structure-ventilation.json").write_text(json.dumps({"rows": [[0, 0]]}))
+            self.assertEqual(client.get(endpoint).json(), {"cells": []})
+            self.assertEqual(client.get(endpoint + "/structure/ventilation").json(), {"rows": [[0, 0]]})
+            self.assertEqual(client.get(endpoint + "/ventilation/structure").status_code, 404)
+
+    def test_rays_of_one_pair_keep_hits_and_misses_near_the_crossing(self):
+        found = {"found": True, "hitCount": 3, "truncated": False, "limit": 10000,
+                 # Two rays of a (one hits twice, one misses near the crossing), one far miss, one ray of b that hits.
+                 "raysA": [[4, 0, 0.5, 0.5, 2, 0.5, 0.5], [5, 0, 0.6, 0.5, 2, 0.6, 0.5], [6, 0, 9, 9, 1, 9, 9]],
+                 "raysB": [[7, 0.5, 0.5, -1, 0.5, 0.5, 2]],
+                 "hits": [[0, 4, 1, 0.5] + [0] * 9, [0, 4, 2, 1.0] + [0] * 9, [1, 7, 3, 1.5] + [0] * 9]}
+        runner = Mock()
+        runner.pair_hits.return_value = found
+        with tempfile.TemporaryDirectory() as path:
+            client = self.client(path, runner)
+            bundle_id = "c" * 32
+            elements = {"structure": [element(0, (0, 0, 0), (1, 1, 1))],
+                        "ventilation": [element(0, (0.2, 0.2, 0.2), (2, 1, 1))]}
+            self.bundle(path, bundle_id, elements, [("structure", "ventilation", [(0, 0)])])
+            answer = client.post(f"/api/ifc/{bundle_id}/rays/structure/ventilation/0/0").json()
+            self.assertEqual(runner.pair_hits.call_args.args[1:], (0, 0))
+            self.assertIs(runner.pair_hits.call_args.kwargs["load"], False)  # rays never load the join
+            self.assertEqual(answer["traced"], {"a": 3, "b": 1})
+            self.assertEqual([(ray[0], ray[-1]) for ray in answer["rays"]["a"]], [(4, 2), (5, 0)])
+            self.assertEqual([(ray[0], ray[-1]) for ray in answer["rays"]["b"]], [(7, 1)])
+            self.assertEqual(answer["hits"][2], {"from": "b", "edge": 7, "point": [0.5, 0.5, 0.5]})
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/rays/structure/ventilation/1/0").status_code, 422)
+            runner.pair_hits.side_effect = ifc_api.DemoError("Pierce is busy.", 409)
+            self.assertEqual(client.post(f"/api/ifc/{bundle_id}/rays/structure/ventilation/0/0").status_code, 409)
+
     def test_live_joins_require_the_matrix_bundle(self):
         with tempfile.TemporaryDirectory() as path:
             client = self.client(path, Mock())
@@ -288,6 +329,73 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(client.get(f"/api/ifc/{bundle_id}/pairs/structure/ventilation").status_code, 404)
             self.assertEqual(client.get("/api/ifc/current").status_code, 404)
 
+
+
+class PairHitsRecordingTests(unittest.TestCase):
+    """backend.ifc_pair_hits: exact duplicates and multi-hit rays from every pair's hits."""
+
+    def hits(self, *rays):
+        return [[direction, edge, 0, 0.5] + [0] * 9 for direction, edge, count in rays for _ in range(count)]
+
+    def test_rows_and_totals_split_the_duplicates(self):
+        from backend.ifc_pair_hits import cell_totals, pair_row
+
+        # Pair (0, 0): a's ray 1 hits twice, a's ray 2 once, b's ray 9 once. Pair (0, 1): a's ray 1 again, once.
+        first, rays_first = pair_row(0, 0, self.hits((0, 1, 2), (0, 2, 1), (1, 9, 1)))
+        second, rays_second = pair_row(0, 1, self.hits((0, 1, 1)))
+        self.assertEqual(first, [0, 0, 3, 2, 1, 1, 1, 2])
+        self.assertEqual(second, [0, 1, 1, 1, 0, 0, 0, 1])
+        rays = {}
+        for per_ray in (rays_first, rays_second):
+            for ray, count in per_ray.items():
+                value = rays.setdefault(ray, [0, 0])
+                value[0] += count
+                value[1] += 1
+        totals = cell_totals([first, second], rays, (10, 20))
+        self.assertEqual((totals["hits"], totals["pairs"], totals["duplicates"]), (5, 2, 3))
+        # 5 hits from 4 ray-pair combinations: 1 repeat hit along one ray, 2 further rays on the same pair.
+        self.assertEqual((totals["repeatHitsOneRay"], totals["furtherRays"]), (1, 2))
+        self.assertEqual((totals["raysTraced"], totals["raysHit"], totals["multiHitRays"], totals["raysOnSeveralPairs"]),
+                         (30, 3, 1, 1))
+        self.assertEqual(totals["hitsPerRay"], [[1, 2], [3, 1]])
+        self.assertEqual([d["raysHit"] for d in totals["directions"]], [2, 1])
+        self.assertEqual([d["hits"] for d in totals["directions"]], [4, 1])
+
+    def test_recording_checks_pairs_and_raw_hits(self):
+        from backend.ifc_pair_hits import RecordingError, record_cell
+
+        hits = {(0, 0): self.hits((0, 1, 2), (1, 9, 1)), (1, 0): self.hits((0, 3, 1))}
+
+        def pair_hits(job, a, b, limit=None):
+            rows = hits[(a, b)]
+            return {"found": True, "truncated": False, "hitCount": len(rows), "hits": rows}
+
+        runner = Mock()
+        runner.pair_hits.side_effect = pair_hits
+        runner.run_ifc_matrix.return_value = [{"pairs": [[0, 0], [1, 0]], "rawHitCount": 4}]
+        cell = {"a": "structure", "b": "ventilation"}
+        totals, rows = record_cell(runner, ("job",), cell, {(0, 0), (1, 0)}, (5, 5), 4, progress=lambda line: None)
+        self.assertEqual((totals["hits"], totals["duplicates"], totals["rawHitCount"]), (4, 2, 4))
+        self.assertEqual(rows[0], [0, 0, 2, 1, 1, 1, 1, 2])
+        with self.assertRaisesRegex(RecordingError, "baselines.json"):
+            record_cell(runner, ("job",), cell, {(0, 0), (1, 0)}, (5, 5), 5, progress=lambda line: None)
+        with self.assertRaisesRegex(RecordingError, "recorded pairs"):
+            record_cell(runner, ("job",), cell, {(0, 0)}, (5, 5), progress=lambda line: None)
+        runner.run_ifc_matrix.return_value = [{"pairs": [[0, 0], [1, 0]], "rawHitCount": 6}]
+        with self.assertRaisesRegex(RecordingError, "add up"):
+            record_cell(runner, ("job",), cell, {(0, 0), (1, 0)}, (5, 5), progress=lambda line: None)
+
+    def test_a_cut_off_pair_is_asked_again_with_the_largest_limit(self):
+        from backend.ifc_pair_hits import MAX_LIMIT, RecordingError, pair_hits_complete
+
+        runner = Mock()
+        runner.pair_hits.side_effect = [{"found": True, "truncated": True, "hitCount": 3, "hits": [[0] * 13] * 2},
+                                        {"found": True, "truncated": False, "hitCount": 3, "hits": [[0] * 13] * 3}]
+        self.assertEqual(len(pair_hits_complete(runner, ("job",), 0, 0)["hits"]), 3)
+        self.assertEqual(runner.pair_hits.call_args.kwargs["limit"], MAX_LIMIT)
+        runner.pair_hits.side_effect = [{"found": False, "truncated": False, "hitCount": 0, "hits": []}]
+        with self.assertRaisesRegex(RecordingError, "did not find"):
+            pair_hits_complete(runner, ("job",), 0, 0)
 
 class MemorySummaryTests(unittest.TestCase):
     def run_record(self, bvh, device):

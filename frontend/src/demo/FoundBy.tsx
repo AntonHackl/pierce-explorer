@@ -134,6 +134,23 @@ export function raysScene(response: PassageHitsResponse, directions: { face: boo
   return { rays, markers }
 }
 
+/** How the passage's hits become pairs. Each face the service crosses is one pair of the Fire check's first join:
+ * its first hit adds the pair, every other hit finds it again (a duplicate), from another ray or from a ray that
+ * crosses the face again. Counted from the listed hits, so only when no face's list is cut off. */
+function hitWork(response: PassageHitsResponse) {
+  if (response.faces.some(face => face.truncated || face.hits.length !== face.hitCount)) return null
+  let hits = 0, pairs = 0, multi = 0
+  for (const face of response.faces) {
+    if (!face.hitCount) continue
+    pairs++
+    hits += face.hitCount
+    const perRay = new Map<string, number>()
+    for (const hit of face.hits) perRay.set(hit.from + ':' + hit.edge, (perRay.get(hit.from + ':' + hit.edge) ?? 0) + 1)
+    multi += [...perRay.values()].filter(times => times > 1).length
+  }
+  return { hits, pairs, multi, duplicates: hits - pairs }
+}
+
 function grow([low, high]: [Point, Point], by: number): [Point, Point] {
   return [low.map(value => value - by) as Point, high.map(value => value + by) as Point]
 }
@@ -216,7 +233,8 @@ function PierceView({ passage, live, hits, directions, onDirection }: {
   const onlyOne = serviceSide.hits > 0 !== faceSide.hits > 0
   const facesHit = response.faces.filter(face => face.hitCount > 0).length
   const truncated = response.faces.some(face => face.truncated)
-  return <div className="fire-how-line">
+  const work = hitWork(response)
+  return <><div className="fire-how-line">
     <div className="demo-split-legend fire-how-sides" role="group" aria-label="Show the rays from">
       {sides.map(item => <button key={item.side} type="button" aria-pressed={directions[item.side]} onClick={() => onDirection(item.side)}
         title={`Rays from the edges of ${item.of}: ${count(item.traced)} traced`}>
@@ -226,9 +244,10 @@ function PierceView({ passage, live, hits, directions, onDirection }: {
     </div>
     <SourceDot source={source} />
     <InfoTip label="Pierce" side="left">
-      <p>Pierce traces every triangle edge of the {serviceWord} and of the {hostWord}’s faces as a ray on the GPU. An edge
-        that crosses a triangle on the other side is a hit; one hit is enough for the pair. The rays search a tree of boxes (the BVH) for triangles,
-        but Pierce forms no candidate pairs.</p>
+      <p>Pierce traces every triangle edge of the {serviceWord} and of the {hostWord}’s faces once, as a ray on the GPU.
+        A ray reports every triangle of the other side it crosses: each is a hit. The first hit on a face adds the pair;
+        every other hit finds it again, a duplicate. The rays search a tree of boxes (the BVH) for triangles, but Pierce
+        forms no candidate pairs.</p>
       <p>{onlyOne
         ? serviceSide.hits > 0 ? `Here only the ${serviceWord}’s edges hit: tracing only the ${hostWord} faces’ edges would miss it.`
           : `Here only the ${hostWord} faces’ edges hit: tracing only the ${serviceWord}’s edges would miss it.`
@@ -239,4 +258,11 @@ function PierceView({ passage, live, hits, directions, onDirection }: {
       <p>This run traces only these elements and writes every hit: it shows how, but is not timed as a join.</p>
     </InfoTip>
   </div>
+  {work && work.pairs > 0 && <p className="fire-how-line fire-how-dups"
+    title="Each face the service crosses is one pair. Its first hit adds the pair; the others find it again.">
+    <span><strong>{count(work.hits)}</strong>{work.hits === 1 ? 'hit' : 'hits'} → <strong>{work.pairs}</strong>{work.pairs === 1 ? 'pair' : 'pairs'}</span>
+    <span>· <strong>{count(work.duplicates)}</strong>{work.duplicates === 1 ? 'duplicate' : 'duplicates'}</span>
+    {work.multi > 0 && <span>· <strong>{count(work.multi)}</strong>{work.multi === 1 ? 'ray hits' : 'rays hit'} a face more than once</span>}
+  </p>}
+  </>
 }
