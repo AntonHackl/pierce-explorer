@@ -1,0 +1,301 @@
+/* The shared benchmark view (Benchmark.tsx) for At scale and the Scale experiment: title strip, comparison panel and
+   side cards (DESIGN "Shared benchmark view"). Everything is scoped to .bench-page, so the demo's element rules
+   (.demo h3, .demo i, :where(.demo) button) never reach it and nothing here reaches another page. */
+.bench-page {
+  --bench-gutter: 32px; --bench-side: 336px; --bench-gap: 20px; --bench-pad: 22px; --bench-strip: 112px; --bench-bottom: 24px;
+  --bench-card-pad: 20px; --bench-cards-gap: 16px;
+  --bench-panel-h: calc(100dvh - var(--header-height) - var(--bench-strip) - var(--bench-bottom));
+  --bench-grid: #354658; --bench-axis: #8497ab; --bench-band: #222c41;
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--bench-side); column-gap: var(--bench-gap); align-items: start;
+  width: 100%; max-width: 1680px; margin: 0 auto; padding: 0 var(--bench-gutter) var(--bench-bottom);
+  color: var(--ink);
+}
+@media (max-width: 1359px) { .bench-page { --bench-gutter: 20px; --bench-side: 300px; --bench-gap: 14px; } }
+@media (max-height: 820px) {
+  .bench-page { --bench-strip: 86px; --bench-pad: 14px; --bench-bottom: 16px; --bench-card-pad: 14px; --bench-cards-gap: 12px; }
+}
+
+/* Title strip: h1 and what varies on the left; the session date or the series choice on the right. */
+.bench-page .bench-strip {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px;
+  min-height: var(--bench-strip); padding: 12px 0;
+}
+.bench-page .bench-h1 { margin: 0; font-size: 28px; line-height: 34px; letter-spacing: -.04em; font-weight: 660; color: var(--ink); }
+.bench-page .bench-subtitle { margin: 6px 0 0; font-size: 15px; line-height: 22px; color: var(--muted); text-wrap: pretty; }
+.bench-page .bench-aside { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+@media (max-height: 820px) {
+  .bench-page .bench-h1 { font-size: 24px; line-height: 29px; }
+  .bench-page .bench-subtitle { margin-top: 3px; font-size: 14px; line-height: 20px; }
+}
+.bench-page .bench-main { min-width: 0; }
+.bench-page .bench-side { display: grid; gap: var(--bench-cards-gap); align-content: start; min-width: 0; }
+/* Cards kept mounted under Methods: they lay out as the side's own children, and are gone while hidden. */
+.bench-page .bench-side-cards { display: contents; }
+.bench-page .bench-side-cards[hidden] { display: none; }
+
+/* The comparison panel: toolbar, plot (stretches), selected point, four values, footer. */
+.bench-page .bench-panel {
+  display: flex; flex-direction: column; min-width: 0; height: var(--bench-panel-h); min-height: 520px; padding: var(--bench-pad);
+  border: 1px solid var(--line); border-radius: var(--radius-frame); background: var(--panel);
+}
+.bench-page .bench-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.bench-page .bench-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; line-height: 24px; letter-spacing: -.025em; font-weight: 630; color: var(--ink); }
+.bench-page .bench-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bench-page .bench-sep { align-self: stretch; width: 1px; margin: 4px 2px; background: var(--line); }
+
+/* Segmented choice (radios): inset group, padding 3, gap 3. The IFC pilot's lens and direction use it too. */
+:is(.bench-page, .ifc-pilot) .bench-seg { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--bg); }
+:is(.bench-page, .ifc-pilot) .bench-seg-option {
+  flex: 1 1 0; min-height: 32px; padding: 0 12px; border: 1px solid transparent; border-radius: 7px; background: none;
+  color: #becada; font: 600 13px/18px var(--font); letter-spacing: -.012em; white-space: nowrap; cursor: pointer;
+}
+:is(.bench-page, .ifc-pilot) .bench-seg-option:hover:enabled { background: var(--sub); color: var(--ink); }
+:is(.bench-page, .ifc-pilot) .bench-seg-option[aria-checked="true"] { background: var(--wash); border-color: var(--selected-border); color: var(--selected-text); }
+:is(.bench-page, .ifc-pilot) .bench-seg-option:disabled { color: var(--faint); cursor: default; }
+:is(.bench-page, .ifc-pilot) .bench-seg-option[aria-checked="true"]:disabled { color: var(--muted); border-color: var(--edge); }
+:is(.bench-page, .ifc-pilot) .bench-seg-option:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.bench-page .bench-tools .pe-btn { min-height: 38px; }
+
+/* Plot: the chart and its x caption. */
+.bench-page .bench-plot { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; margin-top: 14px; }
+.bench-page .bench-scroll { position: relative; flex: 1 1 auto; min-height: 0; outline: none; }
+.bench-page .bench-chart { position: relative; height: 100%; }
+.bench-page .bench-band { position: absolute; top: 6px; bottom: 0; border-radius: 9px; background: var(--bench-band); pointer-events: none; transition: left .18s var(--ease-out); }
+.bench-page .bench-svg { position: absolute; left: 0; right: 0; top: 0; bottom: 52px; }
+.bench-page .bench-svg svg { display: block; overflow: visible; }
+.bench-page .bench-grid line { stroke: var(--bench-grid); }
+.bench-page .bench-grid text { fill: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.bench-page .bench-baseline { stroke: var(--bench-axis); }
+.bench-page .bench-missing { fill: var(--muted); font-size: 15px; font-weight: 650; }
+.bench-page .bench-clock-line line { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 4 4; opacity: .6; }
+.bench-page .bench-hit, .bench-page .bench-hit-group { fill: transparent; cursor: pointer; }
+/* Narrow: the axis labels stay at the left edge while the chart scrolls under them. */
+.bench-page .bench-yaxis { position: sticky; left: 0; z-index: 2; display: block; pointer-events: none; }
+.bench-page .bench-yaxis rect { fill: var(--panel); }
+@media (max-height: 820px) { .bench-page .bench-grid text, .bench-page .bench-missing { font-size: 13px; } }
+
+/* Workload buttons under each group, lined up with the chart; wrapped in Values and on narrow screens. */
+.bench-page .bench-groups-placed { position: absolute; left: 0; right: 0; bottom: 8px; height: 32px; }
+.bench-page .bench-group {
+  min-width: 72px; min-height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 7px; background: none;
+  color: #b4c3d2; font: 640 15px/20px var(--font); letter-spacing: -.012em; white-space: nowrap; cursor: pointer;
+}
+.bench-page .bench-groups-placed .bench-group { position: absolute; top: 0; transform: translateX(-50%); }
+.bench-page .bench-group:hover { background: var(--sub); color: var(--ink); }
+.bench-page .bench-group[aria-pressed="true"], .bench-page .bench-group[data-selected] {
+  min-width: 108px; background: var(--wash); border-color: var(--selected-border); color: var(--selected-text);
+}
+.bench-page .bench-group:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.bench-page span.bench-group { display: inline-grid; place-items: center; cursor: default; }
+.bench-page .bench-groups-wrapped { display: flex; flex-wrap: wrap; gap: 6px; }
+.bench-page .bench-groups-wrapped .bench-group { min-width: 0; min-height: 36px; border-color: var(--control); background: var(--sub); font-size: 14px; }
+.bench-page .bench-groups-wrapped .bench-group[aria-pressed="true"] { border-color: var(--selected-border); background: var(--wash); }
+.bench-page .bench-plot > .bench-groups-wrapped { margin-bottom: 10px; }
+@media (max-height: 820px) { .bench-page .bench-group { font-size: 14px; } }
+
+.bench-page .bench-x-title { margin: 4px 0 0; padding-left: 68px; text-align: center; font-size: 14px; line-height: 20px; color: var(--muted); }
+
+/* Replay clock: only while racing, over the plot's empty top-left corner so the chart never moves. */
+.bench-page .bench-clock {
+  position: absolute; z-index: 2; top: -4px; left: 88px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0;
+  padding: 4px 10px; border-radius: 8px; background: color-mix(in srgb, var(--panel) 90%, transparent);
+}
+.bench-page .bench-clock-label { font-size: 12px; line-height: 16px; font-weight: 680; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.bench-page .bench-clock-time { min-width: 6.5ch; font-size: 20px; line-height: 24px; font-weight: 630; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.bench-page .bench-speed { padding: 2px 9px; border-radius: 999px; background: var(--sub); color: var(--muted); font-size: 12px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.bench-page .bench-speed[data-speed="slow"], .bench-page .bench-speed[data-speed="fast"] { color: var(--ink); box-shadow: inset 0 0 0 1px var(--control); }
+/* With the workload buttons wrapped above a narrow chart, the clock takes its own row under them, never over a button
+   (Astra Y2). */
+.bench-page .bench-plot > .bench-groups-wrapped ~ .bench-clock { position: static; align-self: flex-start; margin: 0 0 8px; }
+
+/* Tooltip: hover on a bar (one system) or keyboard focus on a workload (all four). */
+.bench-page .bench-tip {
+  position: absolute; z-index: 3; display: grid; gap: 4px; min-width: 210px; max-width: 300px; padding: 10px 12px; pointer-events: none;
+  transform: translate(-50%, calc(-100% - 10px)); background: var(--floating); border: 1px solid var(--control);
+  border-radius: var(--radius-pop); box-shadow: var(--shadow-pop); color: var(--ink); font-size: 13px; line-height: 18px;
+}
+.bench-page .bench-tip[data-anchor="top"] { transform: translate(-50%, 0); }
+.bench-page .bench-tip strong { font-weight: 650; }
+.bench-page .bench-tip-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 8px; color: var(--muted); }
+.bench-page .bench-tip-row b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
+.bench-page .bench-tip-row small { grid-column: 2 / -1; font-size: 12px; line-height: 16px; color: var(--muted); }
+.bench-page .bench-swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--swatch); }
+
+/* The selected point: its name, the scale in words, four equal cells. */
+.bench-page .bench-selected { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin: 18px 0 12px; }
+.bench-page .bench-selected h3 { margin: 0; font: 650 16px/22px var(--font); letter-spacing: -.02em; text-transform: none; color: var(--ink); }
+.bench-page .bench-scale-note { margin: 0; font-size: 13px; line-height: 18px; color: var(--muted); }
+.bench-page .bench-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.bench-page .bench-tile { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 14px; border-radius: 9px; background: var(--bg); }
+.bench-page .bench-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; line-height: 20px; }
+.bench-page .bench-tile-head > span { display: inline-flex; align-items: center; gap: 8px; font-weight: 640; }
+.bench-page .bench-tile-head small { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.bench-page .bench-tile-value { margin: 6px 0 0; font-size: 25px; line-height: 32px; font-weight: 630; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.bench-page .bench-tile-value.bench-running { color: var(--faint); }
+.bench-page .bench-tile-caption { font-size: 13px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.bench-page .bench-tile-caption b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.bench-page .bench-tile-note { margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--faint); }
+.bench-page .bench-tile-note .pe-source { font-size: 12px; white-space: normal; }
+@media (max-height: 820px) {
+  .bench-page .bench-selected { margin: 10px 0 8px; }
+  .bench-page .bench-tile { padding: 10px 12px; }
+  .bench-page .bench-tile-value { margin-top: 2px; font-size: 22px; line-height: 28px; }
+  .bench-page .bench-tile-caption { font-size: 12px; line-height: 16px; }
+}
+
+.bench-page .bench-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-top: 16px; }
+.bench-page .bench-footnote { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; color: var(--muted); }
+.bench-page .bench-methods {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 2px; border: 0; border-radius: 6px; background: none;
+  color: var(--violet); font: 600 14px/20px var(--font); letter-spacing: -.012em; cursor: pointer;
+}
+.bench-page .bench-methods:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
+.bench-page .bench-methods[aria-expanded="true"] { color: var(--selected-text); }
+@media (max-height: 820px) { .bench-page .bench-foot { margin-top: 10px; } }
+
+/* Values: the plot body becomes a table; the workload buttons stay above it. */
+.bench-page .bench-values { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-height: 0; margin-top: 14px; }
+.bench-page .bench-table-scroll {
+  flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px;
+  /* Edge affordance: a shade on the side that has more columns. */
+  background: linear-gradient(to left, var(--panel) 30%, transparent) right / 40px 100% no-repeat local,
+    radial-gradient(farthest-side at 100% 50%, #0008, transparent) right / 14px 100% no-repeat scroll;
+}
+.bench-page .bench-table-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.bench-page .bench-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.bench-page .bench-table caption { padding: 10px 12px; text-align: left; font-size: 13px; color: var(--muted); caption-side: bottom; }
+.bench-page .bench-table th, .bench-page .bench-table td { height: 40px; padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.bench-page .bench-table thead th {
+  position: sticky; top: 0; z-index: 1; height: auto; padding: 10px 12px; vertical-align: bottom; background: var(--sub);
+  color: var(--muted); font-size: 13px; line-height: 17px; font-weight: 620; white-space: normal; min-width: 104px; max-width: 168px;
+}
+.bench-page .bench-table thead th small { display: block; font-weight: 500; color: var(--faint); }
+.bench-page .bench-table th:first-child { position: sticky; left: 0; z-index: 1; text-align: left; background: var(--panel); }
+.bench-page .bench-table thead th:first-child { z-index: 2; background: var(--sub); min-width: 150px; max-width: none; }
+.bench-page .bench-table tbody th { font-weight: 600; }
+.bench-page .bench-table tr[data-selected] > * { background: var(--bench-band); }
+.bench-page .bench-table tr[data-selected] > th:first-child { box-shadow: inset 3px 0 0 var(--violet); }
+.bench-page .bench-table tr[data-extra] > * { color: var(--muted); font-size: 13px; }
+.bench-page .bench-table .bench-row-button {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--ink);
+  font: inherit; font-weight: 600; text-align: left; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; cursor: pointer;
+}
+.bench-page .bench-table .bench-row-button[aria-pressed="true"] { color: var(--selected-text); text-decoration: none; }
+.bench-page .bench-table .bench-tag { display: block; font-size: 12px; line-height: 15px; color: var(--faint); font-weight: 500; }
+.bench-page .bench-table td.bench-dash { color: var(--muted); }
+
+/* Side cards. */
+.bench-page .bench-card {
+  display: grid; align-content: start; gap: 12px; min-width: 0; padding: var(--bench-card-pad);
+  border: 1px solid var(--line); border-radius: var(--radius-frame); background: var(--panel);
+}
+.bench-page .bench-cap { margin: 0; font-size: 12px; line-height: 16px; font-weight: 680; letter-spacing: .085em; text-transform: uppercase; color: var(--violet); }
+.bench-page .bench-card-title { margin: 0; font-size: 26px; line-height: 32px; letter-spacing: -.04em; font-weight: 660; color: var(--ink); }
+.bench-page .bench-card-h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; line-height: 24px; letter-spacing: -.025em; font-weight: 630; color: var(--ink); }
+.bench-page .bench-intro { margin: 0; font-size: 15px; line-height: 22px; color: var(--muted); text-wrap: pretty; }
+.bench-page .bench-card-head { display: grid; gap: 4px; }
+.bench-page .bench-rule { height: 0; margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
+.bench-page .bench-data { display: grid; gap: 12px; margin: 0; }
+.bench-page .bench-data > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.bench-page .bench-data dt { color: var(--muted); }
+.bench-page .bench-data dd { margin: 0; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.bench-page .bench-data[data-compact] { gap: 8px; font-size: 13px; line-height: 18px; }
+.bench-page .bench-data[data-compact] dd { font-weight: 600; }
+.bench-page .bench-field { display: grid; gap: 6px; }
+.bench-page .bench-field-label { margin: 0; font: 600 14px/20px var(--font); letter-spacing: -.012em; text-transform: none; color: var(--ink); }
+.bench-page .bench-note { margin: 0; font-size: 13px; line-height: 18px; color: var(--muted); text-wrap: pretty; }
+.bench-page .bench-note strong { color: var(--ink); }
+.bench-page .bench-card > .pe-btn { width: 100%; }
+.bench-page .bench-link {
+  display: inline; padding: 0; border: 0; background: none; color: var(--violet); font: inherit; font-weight: 600; text-align: left;
+  text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.bench-page .bench-link:hover { background: none; color: var(--hover-accent); }
+@media (max-height: 820px) {
+  .bench-page .bench-card { gap: 10px; }
+  .bench-page .bench-card-title { font-size: 22px; line-height: 28px; }
+  .bench-page .bench-intro { font-size: 14px; line-height: 20px; }
+  .bench-page .bench-data { gap: 8px; }
+}
+
+/* A disclosure row (Load, BVHs & memory). */
+.bench-page .bench-disclose {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0; border: 0; border-radius: 6px; background: none;
+  color: var(--muted); font: 600 14px/20px var(--font); text-align: left; cursor: pointer;
+}
+.bench-page .bench-disclose b { flex: 1; color: var(--ink); font-weight: 620; }
+.bench-page .bench-disclose:hover { background: none; color: var(--ink); }
+.bench-page .bench-disclose > svg:last-child { transition: transform .12s var(--ease-out); }
+.bench-page .bench-disclose[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
+.bench-page .bench-disclosed { display: grid; gap: 10px; }
+.bench-page .bench-disclosed[hidden] { display: none; }
+
+/* Status, errors and details inside a card. */
+.bench-page .bench-status { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 13px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bench-page .bench-status strong { color: var(--ink); font-weight: 620; }
+.bench-page .bench-spinner { flex: none; width: 14px; height: 14px; border: 2px solid var(--edge); border-top-color: var(--violet); border-radius: 50%; animation: bench-spin .8s linear infinite; }
+@keyframes bench-spin { to { transform: rotate(1turn); } }
+.bench-page .bench-error { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--danger-line); border-radius: var(--radius-control); background: var(--danger-bg); }
+.bench-page .bench-error > p { margin: 0; color: var(--danger); font-size: 13px; line-height: 18px; font-weight: 600; }
+.bench-page .bench-error .pe-btn { width: auto; justify-self: start; }
+.bench-page .bench-details summary { cursor: pointer; color: var(--muted); font-size: 13px; line-height: 18px; min-height: 28px; display: flex; align-items: center; }
+.bench-page .bench-details pre, .bench-page .bench-details p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 17px; color: var(--muted); }
+.bench-page .bench-result { display: grid; gap: 4px; padding: 12px 14px; border-radius: 9px; background: var(--bg); }
+.bench-page .bench-result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; font-size: 13px; color: var(--muted); }
+.bench-page .bench-result-value { font-size: 25px; line-height: 32px; font-weight: 630; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.bench-page .bench-result-value small { font-size: 14px; font-weight: 500; letter-spacing: -.012em; color: var(--muted); }
+
+/* How this was measured: replaces the cards in the side column, scrolls on its own. */
+.bench-page .bench-methods-card { max-height: var(--bench-panel-h); min-height: 0; grid-template-rows: auto minmax(0, 1fr); padding: 0; overflow: hidden; }
+.bench-page .bench-methods-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: var(--bench-card-pad) var(--bench-card-pad) 10px; border-bottom: 1px solid var(--line); }
+.bench-page .bench-methods-head .pe-btn { flex: none; }
+.bench-page .bench-methods-head h2 { margin: 0; font-size: 18px; line-height: 24px; letter-spacing: -.025em; font-weight: 630; color: var(--ink); outline: none; }
+.bench-page .bench-methods-head h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.bench-page .bench-methods-body { overflow: auto; overscroll-behavior: contain; padding: 12px var(--bench-card-pad) var(--bench-card-pad); display: grid; gap: 14px; align-content: start; font-size: 13px; line-height: 19px; color: var(--muted); }
+.bench-page .bench-methods-body h3 { margin: 4px 0 0; font: 680 12px/16px var(--font); letter-spacing: .085em; text-transform: uppercase; color: var(--faint); }
+.bench-page .bench-methods-body p, .bench-page .bench-methods-body ul { margin: 0; }
+.bench-page .bench-methods-body ul { display: grid; gap: 6px; padding-left: 18px; }
+.bench-page .bench-methods-body strong { color: var(--ink); font-weight: 620; }
+
+/* Below 1100 wide the details stack under the comparison. */
+@media (max-width: 1099px) {
+  .bench-page { grid-template-columns: minmax(0, 1fr); row-gap: var(--bench-gap); }
+  .bench-page .bench-side { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .bench-page .bench-methods-card { grid-column: 1 / -1; max-height: none; }
+}
+/* Below 760: tools on their own row, values in a 2 × 2 grid, the panel grows with its content. */
+@media (max-width: 759px) {
+  .bench-page { --bench-gutter: 16px; --bench-pad: 16px; }
+  .bench-page .bench-strip { min-height: 0; padding: 18px 0 14px; }
+  .bench-page .bench-aside { justify-content: flex-start; }
+  .bench-page .bench-panel { height: auto; min-height: 0; }
+  .bench-page .bench-tools { flex-basis: 100%; }
+  .bench-page .bench-plot { flex: none; }
+  .bench-page .bench-scroll { flex: none; height: clamp(280px, 48dvh, 420px); }
+  .bench-page .bench-values { flex: none; max-height: 70dvh; }
+  .bench-page .bench-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bench-page .bench-side { grid-template-columns: minmax(0, 1fr); }
+}
+/* Below 600: the chart keeps 560 px and scrolls sideways inside its own labelled region; touch targets grow. */
+@media (max-width: 599px) {
+  .bench-page .bench-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+  .bench-page .bench-chart { min-width: 560px; }
+  .bench-page .bench-x-title { padding-left: 0; }
+  .bench-page .bench-groups-wrapped .bench-group, .bench-page .bench-seg-option, .bench-page .bench-tools .pe-btn,
+  .bench-page .bench-card .pe-btn, .bench-page .bench-methods, .bench-page .bench-disclose { min-height: 44px; }
+  .bench-page .bench-toolbar { gap: 10px; }
+  .bench-page .bench-tools { gap: 6px; }
+  .bench-page .bench-tile-value { font-size: 22px; line-height: 28px; }
+}
+@media (max-width: 380px) {
+  .bench-page .bench-tile-head small { display: none; }
+}
+
+@media (forced-colors: active) {
+  .bench-page .bench-swatch, .bench-page svg path { forced-color-adjust: none; }
+  .bench-page .bench-band { outline: 1px dashed CanvasText; background: Canvas; }
+  .bench-page .bench-tip, .bench-page .bench-card, .bench-page .bench-panel { border: 1px solid CanvasText; }
+}
+@media print {
+  .bench-page .bench-tools, .bench-page .bench-methods { display: none; }
+}

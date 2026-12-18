@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { Chunk, Discipline, Floor, Point } from '../ifcModel'
 import { disciplines, labels, layerColors, sectionBias } from '../ifcModel'
 import { IfcLoader, megabytes } from '../IfcLoader'
+import { sceneBackground } from '../theme'
+import { Icon } from '../icons'
 import type { LoadStep } from '../IfcLoader'
 import type { LoadedChunk, Marker, Outline, Ray, Surface } from './sceneCore'
 import {
@@ -29,8 +31,11 @@ export type SceneView = {
   offsets: Partial<Record<Discipline, Point>>
   /** The marker drawn emphasised; the others dim while one is active. */
   activeKey: string
-  /** Fly to this box whenever `at` changes. */
-  focus: { box: [Point, Point]; at: number } | null
+  /** Where the camera goes, flown to whenever `at` changes: a selection's close-up (null again returns to the pose
+   *  before), or with `view` a framing the visitor asked for (Focus on move). A selection made over a framing returns to
+   *  it as the visitor left it when the same framing (same `at`) comes back; null then returns to the pose before the
+   *  framing, even after an orbit: a framing is a mode, not a place the visitor chose. */
+  focus: { box: [Point, Point]; at: number; view?: boolean } | null
   floor: number | null
   /** Hidden in its chunk and drawn again as its own mesh, moved. */
   moved?: MovedElement | null
@@ -46,13 +51,22 @@ type Props = SceneView & {
   dataSteps: LoadStep[]
   /** Fit the whole building whenever this changes. */
   reset: number
+  /** The tab just entered (changes on a switch): the overview, or the close-up of a selection the tab kept. */
+  entry?: string
+  /** The entered tab places the camera itself (entry then does nothing). */
+  entryOwned?: boolean
   onPick: (key: string) => void
   onBackground: () => void
+  /** What the view shows, in words, for screen readers. */
+  label?: string
+  /** Whether the view can be used: its tools (Fit, the key) wait for `ready` and go away on `failed`. */
+  onState?: (state: SceneState) => void
 }
+export type SceneState = 'loading' | 'ready' | 'failed'
+type Failure = { title: string; text: string; detail: string; retry: boolean }
 
 type Loading = { since: number; parts: Partial<Record<Discipline, { done: number; total: number }>>; stage: 'geometry' | 'view' }
 
-const background = 0x111d27
 const loadOrder: Discipline[] = ['structure', 'architecture', 'ventilation', 'plumbing', 'electrical']
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve)))
 
@@ -61,9 +75,11 @@ export function DemoScene(props: Props) {
   const target = useRef<HTMLDivElement>(null)
   const current = useRef(props)
   current.current = props
-  const tools = useRef<{ update: () => void; focus: () => void; fitAll: () => void } | null>(null)
-  const [error, setError] = useState('')
+  const tools = useRef<{ update: () => void; focus: () => void; fitAll: () => void; enter: () => void } | null>(null)
+  const [failure, setFailure] = useState<Failure | null>(null)
   const [loading, setLoading] = useState<Loading | null>({ since: 0, parts: {}, stage: 'geometry' })
+  const [attempt, setAttempt] = useState(0)
+  const report = (state: SceneState) => current.current.onState?.(state)
 
   useEffect(() => {
     const host = target.current
@@ -72,13 +88,15 @@ export function DemoScene(props: Props) {
     let renderer: THREE.WebGLRenderer
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, reversedDepthBuffer: true })
-    } catch {
-      setError('WebGL 2 is unavailable, so the 3D view cannot be shown. The result lists still work.')
+    } catch (error) {
+      setFailure({ title: '3D view unavailable', text: 'This browser cannot draw WebGL 2. You can still browse results.',
+        detail: (error as Error)?.message || 'WebGL 2 context could not be created.', retry: false })
       setLoading(null)
+      report('failed')
       return
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    renderer.setClearColor(background)
+    renderer.setClearColor(sceneBackground)
     host.appendChild(renderer.domElement)
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100)
@@ -115,11 +133,63 @@ export function DemoScene(props: Props) {
     let disposed = false
     let frame = 0
     let geometryReady = false
-    // The HUD column covers the canvas's left edge: the view's centre moves into the free part right of it, so a
-    // focused pair lands in view instead of under the panels. Picking projects through the same camera.
-    let inset = 0
-    const rig = createCameraRig(camera, controls, () => disposed,
-      () => Math.max(host.clientWidth - inset, 1) / Math.max(host.clientHeight, 1))
+    // Nothing covers the canvas, but its top corners hold the scene tools and its foot the key: a fit keeps 24 px
+    // clear at the sides and top and 76 px at the foot (24 on a short canvas), with an 8% margin on the width. The
+    // view offset moves the centre into that area; picking projects through the same camera.
+    const safe = () => {
+      const width = Math.max(host.clientWidth, 1)
+      const height = Math.max(host.clientHeight, 1)
+      const bottom = height < 420 ? 24 : 76
+      return { width, height, bottom, area: { width: Math.max(width - 48, 1) / width * 0.92, height: Math.max(height - 24 - bottom, 1) / height } }
+    }
+    const rig = createCameraRig(camera, controls, () => disposed, () => safe().area)
+
+    // The view before a selection flew in: closing the selection flies back to it, unless the user has moved the
+    // camera since (then the view stays where they put it). It is only ever a fitted view: the overview is placed
+    // before a selection made during loading flies in, and a new floor scope drops the pose of the old one.
+    let savedPose: { position: THREE.Vector3; target: THREE.Vector3; fit: THREE.Box3 | null } | null = null
+    /** The floor changed while a focus held the view: when that focus goes, frame the new scope. */
+    let scopeOnRelease = false
+    let userMoved = false
+    /** The framing (focus.view) in force, by its `at`, and the pose to return to when a selection made over it closes. */
+    let heldView: number | null = null
+    let viewReturn: { position: THREE.Vector3; target: THREE.Vector3; fit: THREE.Box3 | null } | null = null
+    // The box the view was last fitted to automatically; when the canvas changes size (a dock opens or closes) the
+    // view is fitted to it again, unless the person has moved the camera since.
+    let lastFit: THREE.Box3 | null = null
+    const fitTo = (box: THREE.Box3, instant = false, toward?: THREE.Vector3) => {
+      lastFit = box.clone()
+      rig.fitBox(box, instant, toward)
+    }
+    let shownFloor: number | null | undefined
+    // What a fit frames: the whole loaded view, or on one floor the geometry inside that floor's height range (its
+    // chunks' boxes would give the whole building's footprint). Computed once per floor from the vertices.
+    const fitBounds = new THREE.Box3()
+    const sectionCache = new Map<string, THREE.Box3>()
+    const sectionBounds = (zMin: number, zMax: number) => {
+      const key = zMin + ':' + zMax
+      const cached = sectionCache.get(key)
+      if (cached) return cached
+      const box = new THREE.Box3()
+      for (const item of loaded) {
+        const bounds = item.mesh.geometry.boundingBox!
+        if (bounds.max.z < zMin || bounds.min.z > zMax) continue
+        const position = item.mesh.geometry.getAttribute('position').array as Float32Array
+        for (let i = 0; i < position.length; i += 3) {
+          const z = position[i + 2]
+          if (z < zMin || z > zMax) continue
+          const x = position[i], y = position[i + 1]
+          if (x < box.min.x) box.min.x = x
+          if (x > box.max.x) box.max.x = x
+          if (y < box.min.y) box.min.y = y
+          if (y > box.max.y) box.max.y = y
+          if (z < box.min.z) box.min.z = z
+          if (z > box.max.z) box.max.z = z
+        }
+      }
+      sectionCache.set(key, box)
+      return box
+    }
 
     const invalidate = () => {
       if (disposed || frame) return
@@ -187,6 +257,16 @@ export function DemoScene(props: Props) {
       }
       viewBounds.min.z = Math.max(zMin, viewBounds.min.z)
       viewBounds.max.z = Math.min(zMax, viewBounds.max.z)
+      const exact = section && geometryReady ? sectionBounds(zMin, zMax) : null
+      fitBounds.copy(exact && !exact.isEmpty() ? exact : viewBounds.isEmpty() ? sceneBounds : viewBounds)
+      // A new floor scope frames that scope (All floors: the whole building), unless a selection holds the view.
+      if (geometryReady && view.floor !== shownFloor) {
+        shownFloor = view.floor
+        savedPose = null
+        viewReturn = null
+        scopeOnRelease = Boolean(view.focus?.box)
+        if (!view.focus?.box) fitTo(fitBounds)
+      }
 
       clearGroup(surfaceGroup)
       for (const surface of view.surfaces ?? []) {
@@ -225,26 +305,89 @@ export function DemoScene(props: Props) {
       invalidate()
     }
 
-    const focus = () => {
-      const box = current.current.focus?.box
-      if (box) rig.fitBox(toBox(box))
+    const pose = () => ({ position: camera.position.clone(), target: controls.target.clone(), fit: userMoved ? null : lastFit })
+    const restore = (pose: NonNullable<typeof savedPose>) => {
+      const offset = pose.position.clone().sub(pose.target)
+      // An automatic fit is framed again for the canvas as it is now (it may have changed size meanwhile); a pose
+      // the user set is restored as it was.
+      if (pose.fit) fitTo(pose.fit, false, offset.normalize())
+      else { lastFit = null; rig.fly(pose.target, offset.clone().normalize(), offset.length()) }
     }
-    const fitAll = () => rig.fitBox(viewBounds.isEmpty() ? sceneBounds : viewBounds.clone())
+    const focus = () => {
+      const wanted = current.current.focus
+      if (wanted?.box) {
+        if (wanted.view && wanted.at === heldView && viewReturn) {
+          // Back from a selection to the framing it was made over, as the visitor left it (orbited, zoomed).
+          const back = viewReturn
+          viewReturn = null
+          if (!userMoved) restore(back)
+          userMoved = false
+          return
+        }
+        // The pose to return to when the focus goes: the one before the first close-up or framing.
+        if (!savedPose && !scopeOnRelease) savedPose = pose()
+        if (wanted.view) { heldView = wanted.at; viewReturn = null }
+        else if (heldView !== null && !viewReturn) viewReturn = pose()
+        userMoved = false
+        fitTo(toBox(wanted.box))
+        return
+      }
+      const framed = heldView !== null
+      heldView = null
+      viewReturn = null
+      if (scopeOnRelease) {
+        // The scope changed under the focus: frame it even after an orbit (from the direction the camera has now), or
+        // the view could be left on nothing.
+        scopeOnRelease = false
+        userMoved = false
+        fitTo(fitBounds.isEmpty() ? sceneBounds : fitBounds)
+      } else if (savedPose) {
+        const back = savedPose
+        savedPose = null
+        // A selection's close-up stays where the visitor moved it; a released framing always goes back.
+        if (!userMoved || framed) restore(back)
+        else lastFit = null
+        userMoved = false
+      }
+    }
+    const fitAll = () => {
+      savedPose = null
+      scopeOnRelease = false
+      heldView = null
+      viewReturn = null
+      userMoved = false
+      fitTo(fitBounds.isEmpty() ? sceneBounds : fitBounds)
+    }
+    // A tab entered: its overview, or (it kept a selection) the overview placed at once, to return to, and the
+    // selection's close-up.
+    const enter = () => {
+      if (!current.current.focus?.box) { fitAll(); return }
+      savedPose = null
+      scopeOnRelease = false
+      heldView = null
+      viewReturn = null
+      userMoved = false
+      fitTo(fitBounds.isEmpty() ? sceneBounds : fitBounds, true)
+      focus()
+    }
 
+    let refit = 0
     const resize = new ResizeObserver(() => {
       const { clientWidth, clientHeight } = host
       if (!clientWidth || !clientHeight) return
       renderer.setSize(clientWidth, clientHeight)
       camera.aspect = clientWidth / clientHeight
-      const hud = host.closest('.demo-stage')?.querySelector('.demo-hud-column')
-      inset = hud ? Math.min(Math.max(hud.getBoundingClientRect().right - host.getBoundingClientRect().left, 0), clientWidth / 2) : 0
-      camera.setViewOffset(clientWidth, clientHeight, -inset / 2, 0, clientWidth, clientHeight)
+      camera.setViewOffset(clientWidth, clientHeight, 0, (safe().bottom - 24) / 2, clientWidth, clientHeight)
       camera.updateProjectionMatrix()
       invalidate()
+      // Once the size has settled, an automatic fit is recomputed for the final width and height.
+      window.clearTimeout(refit)
+      refit = window.setTimeout(() => { if (geometryReady && lastFit && !userMoved && !disposed) fitTo(lastFit, true) }, 120)
     })
     resize.observe(host)
     controls.addEventListener('change', invalidate)
     controls.addEventListener('start', rig.stop)
+    controls.addEventListener('start', () => { userMoved = true; lastFit = null })
     const removePointer = installPointer(renderer.domElement, controls, event => {
       const rect = renderer.domElement.getBoundingClientRect()
       const x = event.clientX - rect.left
@@ -268,11 +411,14 @@ export function DemoScene(props: Props) {
     for (const chunk of queue) (parts[chunk.discipline] ??= { done: 0, total: 0 }).total += chunkBytes(chunk)
     const since = performance.now()
     setLoading({ since, parts: { ...parts }, stage: 'geometry' })
-    setError('')
+    setFailure(null)
+    report('loading')
     let workers = 0
+    // One missing chunk would leave a building with holes in it: the view stops and says so, the lists stay.
+    let failed = false
     const load = async () => {
       workers++
-      while (!disposed && queue.length) {
+      while (!disposed && !failed && queue.length) {
         const chunk = queue.shift()!
         try {
           const item = await loadChunk('/api/ifc/' + bundleId + '/mesh/' + chunk.file, chunk, materials[chunk.discipline], abort.signal)
@@ -281,29 +427,40 @@ export function DemoScene(props: Props) {
           groups[chunk.discipline].add(item.mesh)
           sceneBounds.union(item.mesh.geometry.boundingBox!)
         } catch (error) {
-          if (!disposed) setError((error as Error).message)
+          if (disposed || failed) return
+          failed = true
+          setFailure({ title: 'Building view unavailable', text: 'You can still browse results.', retry: true,
+            detail: `${labels[chunk.discipline]} geometry (${chunk.file}) did not load: ${(error as Error).message}` })
+          setLoading(null)
+          report('failed')
+          return
         }
         parts[chunk.discipline]!.done += chunkBytes(chunk)
         if (!disposed) setLoading({ since, parts: { ...parts }, stage: 'geometry' })
       }
-      if (--workers || disposed) return
+      if (--workers || disposed || failed) return
       setLoading({ since, parts: { ...parts }, stage: 'view' })
       await nextFrame()
       if (disposed) return
       geometryReady = true
       setLoading(null)
+      report('ready')
+      shownFloor = current.current.floor
       update()
-      if (current.current.focus) focus()
-      else fitAll()
+      // The overview first (placed at once), so a selection made while loading has a valid pose to return to.
+      fitAll()
+      if (current.current.focus?.box) focus()
     }
     for (let i = 0; i < Math.min(6, queue.length); i++) void load()
 
-    tools.current = { update: () => { if (geometryReady) update() }, focus: () => { if (geometryReady) focus() }, fitAll }
+    tools.current = { update: () => { if (geometryReady) update() }, focus: () => { if (geometryReady) focus() }, fitAll,
+      enter: () => { if (geometryReady) enter() } }
     return () => {
       disposed = true
       abort.abort()
       tools.current = null
       cancelAnimationFrame(frame)
+      window.clearTimeout(refit)
       rig.stop()
       resize.disconnect()
       removePointer()
@@ -318,17 +475,31 @@ export function DemoScene(props: Props) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [bundleId, chunks])
+  }, [bundleId, chunks, attempt])
 
-  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset, moved, surfaces } = props
+  const { layers, highlights, markers, outlines, rays, offsets, activeKey, floor, focus, reset, moved, surfaces, entry } = props
   useEffect(() => { tools.current?.update() }, [layers, highlights, markers, outlines, rays, offsets, activeKey, floor, moved, surfaces])
+  // Before the focus effect: on a tab switch the entry decides the pose; the focus that comes with it is the same.
+  const enteredOnce = useRef(false)
+  useEffect(() => {
+    if (!enteredOnce.current) { enteredOnce.current = true; return }
+    if (entry && !props.entryOwned) tools.current?.enter()
+  }, [entry])
   useEffect(() => { tools.current?.focus() }, [focus?.at])
   useEffect(() => { if (reset) tools.current?.fitAll() }, [reset])
 
-  return <div className="demo-scene">
-    <div ref={target} className="demo-canvas" aria-label="Sixty5 3D building view" />
-    {loading && !error && <IfcLoader {...loaderProps(loading, props.dataSteps)} />}
-    {error && <p className="demo-scene-error" role="alert">{error}</p>}
+  return <div className="demo-scene" data-failed={failure ? true : undefined}>
+    <div ref={target} className="demo-canvas" role="img" aria-label={props.label ?? 'Sixty5 3D building view'}
+      data-ready={(!loading && !failure) || undefined} hidden={failure !== null} />
+    {loading && !failure && <IfcLoader {...loaderProps(loading, props.dataSteps)} />}
+    {failure && <div className="demo-scene-failed" role="alert">
+      <Icon name="cube" size={28} />
+      <p className="demo-scene-failed-title">{failure.title}</p>
+      <p>{failure.text}</p>
+      {failure.retry && <button type="button" className="pe-btn" data-variant="primary" onClick={() => setAttempt(value => value + 1)}>
+        <Icon name="replay" />Retry view</button>}
+      <details><summary>Details</summary><p className="demo-scene-failed-detail">{failure.detail}</p></details>
+    </div>}
   </div>
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { DemoData } from './tab'
 import type { DemoState, Source } from './api'
 import { demoApi } from './api'
@@ -90,6 +90,26 @@ export function SourceToggle({ choice, liveTitle, compact = false }: {
     </div>
     {liveWanted && !ready && <LiveNotice gate={gate} onReplay={() => setSource('replay')} />}
   </>
+}
+
+/** The left dock's last row: "Source  Recorded | Live GPU", the reason live is unavailable, and the warm-up notice. */
+export function SourceSwitch({ choice, liveTitle }: { choice: SourceChoice; liveTitle: string }) {
+  const { liveWanted, replayOnly, ready, gate, setSource } = choice
+  const id = useId()
+  return <div className="demo-source">
+    <div className="demo-source-row">
+      <span className="demo-source-label" id={id + 'label'}>Source</span>
+      <div className="demo-segmented" role="group" aria-labelledby={id + 'label'}>
+        <button type="button" aria-pressed={!liveWanted} onClick={() => setSource('replay')}
+          title="Recorded answers, checked where a check exists. No GPU.">Recorded</button>
+        <button type="button" aria-pressed={liveWanted} onClick={() => setSource('live')} disabled={replayOnly}
+          aria-describedby={replayOnly ? id + 'reason' : undefined}
+          title={replayOnly ? undefined : liveTitle + ' Loads the joins onto the GPU first.'}>Live GPU</button>
+      </div>
+    </div>
+    {replayOnly && <p className="demo-source-reason" id={id + 'reason'}>Only recordings are available here.</p>}
+    {liveWanted && !ready && <LiveNotice gate={gate} onReplay={() => setSource('replay')} />}
+  </div>
 }
 
 /** Live mode before the GPU is ready: what the backend is doing, and the way back to recorded pairs. */

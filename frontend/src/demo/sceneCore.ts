@@ -258,8 +258,10 @@ export function updateDepthRange(camera: THREE.PerspectiveCamera, viewBounds: TH
 
 /** Fit a box into view; the first call places the camera at a fixed overview angle, later ones fly there.
  *  `freeAspect`: the aspect of the part of the canvas the HUD leaves free (the camera's view offset centres there). */
+/** `fitArea`: the share of the canvas's width and height a fitted box may fill (the rest is kept clear for the scene's
+ *  tools and key); the view's centre is moved into that area with the camera's view offset. */
 export function createCameraRig(camera: THREE.PerspectiveCamera, controls: OrbitControls, isDisposed: () => boolean,
-  freeAspect: () => number = () => camera.aspect) {
+  fitArea: () => { width: number; height: number } = () => ({ width: 1, height: 1 })) {
   let placed = false
   let flight = 0
   const fly = (center: THREE.Vector3, direction: THREE.Vector3, distance: number) => {
@@ -271,7 +273,7 @@ export function createCameraRig(camera: THREE.PerspectiveCamera, controls: Orbit
     const fromDirection = fromOffset.divideScalar(fromDistance)
     const along = new THREE.Vector3()
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const duration = reduced ? 0 : 550
+    const duration = reduced ? 0 : 320
     const started = performance.now()
     const step = (now: number) => {
       const t = duration ? Math.min(1, (now - started) / duration) : 1
@@ -287,21 +289,51 @@ export function createCameraRig(camera: THREE.PerspectiveCamera, controls: Orbit
     if (duration) flight = requestAnimationFrame(step)
     else step(started)
   }
-  const fitBox = (bounds: THREE.Box3) => {
+  // The distance at which the box's eight corners, seen along `direction`, all project inside the free area: the
+  // model's projected extent fills the area, not its bounding sphere (a long, flat building would look small).
+  const fitDistance = (bounds: THREE.Box3, center: THREE.Vector3, direction: THREE.Vector3) => {
+    const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+    const tanX = tanY * camera.aspect
+    const area = fitArea()
+    const forward = direction.clone().negate()
+    const right = new THREE.Vector3().crossVectors(forward, camera.up)
+    if (right.lengthSq() < 1e-8) right.set(1, 0, 0)
+    right.normalize()
+    const up = new THREE.Vector3().crossVectors(right, forward).normalize()
+    const corner = new THREE.Vector3()
+    let distance = 0
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y, i & 4 ? bounds.max.z : bounds.min.z).sub(center)
+      const toward = corner.dot(direction)
+      distance = Math.max(distance, toward + Math.abs(corner.dot(right)) / (tanX * area.width),
+        toward + Math.abs(corner.dot(up)) / (tanY * area.height), toward + 0.3)
+    }
+    return Math.max(distance * 1.02, 0.5)
+  }
+  /** `instant`: place the camera without a flight (a refit after the canvas changed size). */
+  /** Frames the box from the current direction, or from `toward` (a unit vector from the target to the camera). */
+  const fitBox = (bounds: THREE.Box3, instant = false, toward?: THREE.Vector3) => {
     if (bounds.isEmpty()) return
     const center = bounds.getCenter(new THREE.Vector3())
-    const radius = Math.max(bounds.getSize(new THREE.Vector3()).length() / 2, 0.2)
-    const vertical = THREE.MathUtils.degToRad(camera.fov) / 2
-    const halfFov = Math.min(vertical, Math.atan(Math.tan(vertical) * freeAspect()))
-    const distance = radius / Math.sin(halfFov) * 1.15
-    if (!placed) {
-      placed = true
+    if (instant && placed) {
+      cancelAnimationFrame(flight)
+      flight = 0
+      const direction = camera.position.clone().sub(controls.target).normalize()
       controls.target.copy(center)
-      camera.position.copy(center).add(new THREE.Vector3(1, -1.3, 0.9).normalize().multiplyScalar(distance))
+      camera.position.copy(center).addScaledVector(direction, fitDistance(bounds, center, direction))
       controls.update()
       return
     }
-    fly(center, camera.position.clone().sub(controls.target).normalize(), distance)
+    if (!placed) {
+      placed = true
+      const direction = new THREE.Vector3(1, -1.3, 0.9).normalize()
+      controls.target.copy(center)
+      camera.position.copy(center).addScaledVector(direction, fitDistance(bounds, center, direction))
+      controls.update()
+      return
+    }
+    const direction = toward?.clone() ?? camera.position.clone().sub(controls.target).normalize()
+    fly(center, direction, fitDistance(bounds, center, direction))
   }
   return { fitBox, fly, stop: () => { cancelAnimationFrame(flight); flight = 0 } }
 }
@@ -310,17 +342,23 @@ export function createCameraRig(camera: THREE.PerspectiveCamera, controls: Orbit
  * The most recently pressed mouse button drives the camera: right-drag pans, pressing left on top rotates, and
  * releasing left while right is still held pans again. Browsers report a second button only as a pointermove
  * with a new `buttons` mask, which OrbitControls ignores, so restart its drag with the button now on top.
- * Calls `onClick` for a left click that did not drag.
+ * Calls `onClick` for a left click that did not drag: the pointer never went more than 5 px from where it was pressed,
+ * so a drag that comes back to its start (an orbit) picks nothing. It answers the click itself, not the pointerup before
+ * it: a touch's click is hit-tested after pointerup, so whatever the pick opens under the finger (a sheet's Next) would
+ * take it too.
  */
-export function installPointer(canvas: HTMLCanvasElement, controls: OrbitControls, onClick: (event: PointerEvent) => void) {
+export function installPointer(canvas: HTMLCanvasElement, controls: OrbitControls, onClick: (event: MouseEvent) => void) {
   const buttonCodes: [number, number][] = [[1, 0], [2, 2], [4, 1]]
   const restartDrag = (controls as unknown as { _onMouseDown(event: Pick<MouseEvent,
     'button' | 'clientX' | 'clientY' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): void })._onMouseDown.bind(controls)
   let held: number[] = []
   let heldMask = 0
   const pointerDown = new THREE.Vector2()
+  let dragged = false
+  const away = (event: { clientX: number; clientY: number }) => pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 5
   const start = (event: PointerEvent) => {
     pointerDown.set(event.clientX, event.clientY)
+    dragged = false
     if (event.pointerType !== 'mouse') return
     held = [event.button]
     heldMask = event.buttons
@@ -341,18 +379,21 @@ export function installPointer(canvas: HTMLCanvasElement, controls: OrbitControl
   const finish = (event: PointerEvent) => {
     if (event.pointerType === 'mouse' && !event.buttons) { held = []; heldMask = 0 }
   }
-  const up = (event: PointerEvent) => {
-    if (event.button !== 0 || pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 5) return
+  const move = (event: PointerEvent) => { if (!dragged && event.buttons && away(event)) dragged = true }
+  const click = (event: MouseEvent) => {
+    if (event.button !== 0 || dragged || away(event)) return
     onClick(event)
   }
   canvas.addEventListener('pointerdown', start)
-  canvas.addEventListener('pointerup', up)
+  canvas.addEventListener('pointermove', move)
+  canvas.addEventListener('click', click)
   // On the canvas, so it runs before OrbitControls' own pointermove listener on the document.
   canvas.addEventListener('pointermove', chord)
   canvas.ownerDocument.addEventListener('pointerup', finish)
   return () => {
     canvas.removeEventListener('pointerdown', start)
-    canvas.removeEventListener('pointerup', up)
+    canvas.removeEventListener('pointermove', move)
+    canvas.removeEventListener('click', click)
     canvas.removeEventListener('pointermove', chord)
     canvas.ownerDocument.removeEventListener('pointerup', finish)
   }

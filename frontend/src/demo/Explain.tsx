@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Provenance } from './SourceTag'
 import { SourceTag } from './SourceTag'
 import type { DemoMetrics, RuleStep, Source, SourceSelection, Warmup } from './api'
+import type { ExplainSection } from './tab'
+import { Icon } from '../icons'
 
 /** One join of a step: a rule step's fire cell, or a free query's discipline pair (sides in the stored cell's order). */
 export type ExplainCell = { a: string; b: string; metrics: DemoMetrics | null }
@@ -29,18 +31,39 @@ export type Explanation = {
   verifier?: ReactNode
   livePairsEqualRecorded?: boolean
   warmup?: Warmup | null
-  /** The tab shows the plan on screen (kit.tsx: PlanStrip): Explain then lists only each step's full label and
-   *  notes (masks, skipped hosts), not the step list again. */
+  /** The tab's own step list with its actions (kit.tsx: PlanStrip): Explain shows it under Steps, followed by each
+   *  step's full label and notes (masks, skipped hosts), instead of its own step list. */
+  plan?: ReactNode
   planShown?: boolean
+  /** Replaces the Steps section's general first line, e.g. why a question takes two Pierce steps. */
+  stepsLead?: ReactNode
+  /** Said first, e.g. that this is the previous answer while a new one loads. */
+  notice?: ReactNode
+}
+
+/** One of Explain's sections: a disclosure that the dock can open directly. */
+function Section({ id, title, open, children }: { id: ExplainSection; title: string; open: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState(open)
+  const ref = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (!open) return
+    setShown(true)
+    ref.current?.scrollIntoView({ block: 'start' })
+  }, [open])
+  return <details ref={ref} className="demo-explain-section" data-section={id} open={shown}
+    onToggle={event => setShown((event.currentTarget as HTMLDetailsElement).open)}>
+    <summary><h3>{title}</h3><Icon name="chevronDown" size={16} /></summary>
+    <div className="demo-explain-body">{children}</div>
+  </details>
 }
 
 const count = (value: number) => value.toLocaleString('en-US')
-const ms = (value: number) => value < 10 ? value.toFixed(2) + ' ms' : value.toFixed(1) + ' ms'
+const ms = (value: number) => value < 10 ? value.toFixed(2) + '\u00a0ms' : value.toFixed(1) + '\u00a0ms'
 const mib = (bytes: number) => (bytes / 2 ** 20).toFixed(1) + ' MiB'
 const size = (bytes: number) => bytes < 2 ** 20 ? (bytes / 2 ** 10).toFixed(1) + ' KiB' : mib(bytes)
 const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1) + ' GiB'
-const duration = (value: number) => value < 1000 ? Math.round(value) + ' ms'
-  : value < 60_000 ? (value / 1000).toFixed(1) + ' s' : (value / 60_000).toFixed(1) + ' min'
+const duration = (value: number) => value < 1000 ? Math.round(value) + '\u00a0ms'
+  : value < 60_000 ? (value / 1000).toFixed(1) + '\u00a0s' : (value / 60_000).toFixed(1) + '\u00a0min'
 const datasetWords: Record<string, string> = {
   skins: 'skins of rated plates', openings: 'openings of rated hosts',
   structure: 'rated structure elements', architecture: 'rated architecture elements',
@@ -77,20 +100,38 @@ export function pierceMs(steps: ExplainStep[]) {
 const pairText = (pair: [number, number] | null | undefined) => pair ? count(pair[0]) + ' · ' + count(pair[1]) : '—'
 const isTimed = (cell: ExplainCell) => cell.metrics?.queryMs != null
 
-export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
-  return <button type="button" className="demo-ghost demo-small" onClick={() => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    })
-  }}>{copied ? 'Copied' : label}</button>
-}
-
+/** The query text with "Copy query" beside it. A copy the browser refuses (no clipboard, permission denied) says so
+ *  and offers to select the text instead, so it can be copied by hand. Only the code scrolls sideways. */
 export function QueryText({ sql }: { sql: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const code = useRef<HTMLPreElement>(null)
+  const timer = useRef(0)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  const copy = () => {
+    let write: Promise<void> | undefined
+    try { write = navigator.clipboard?.writeText(sql) } catch { write = undefined }
+    if (!write) { setState('failed'); return }
+    write.then(() => {
+      setState('copied')
+      window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setState('idle'), 2000)
+    }, () => setState('failed'))
+  }
+  const select = () => {
+    const pre = code.current
+    if (!pre) return
+    pre.focus()
+    window.getSelection()?.selectAllChildren(pre)
+  }
   return <div className="demo-query">
-    <div className="demo-query-head"><span className="demo-eyebrow">Query</span><CopyButton text={sql} /></div>
-    <pre><code>{sql}</code></pre>
+    <div className="demo-query-head">
+      <button type="button" className="pe-btn" data-size="compact" onClick={copy}>
+        <Icon name={state === 'copied' ? 'check' : 'copy'} />{state === 'copied' ? 'Copied' : 'Copy query'}</button>
+      <span className="pe-sr" role="status">{state === 'copied' ? 'Copied' : ''}</span>
+    </div>
+    {state === 'failed' && <p className="demo-query-failed" role="alert"><span>Couldn’t copy. Select the query and copy it manually.</span>
+      <button type="button" className="pe-btn" data-size="compact" onClick={select}>Select query</button></p>}
+    <pre ref={code} tabIndex={0} aria-label="Query text"><code>{sql}</code></pre>
   </div>
 }
 
@@ -111,9 +152,9 @@ export function StepList({ steps, provenance, compact = false }: { steps: Explai
           <SourceTag source={step.kind === 'pierce' ? provenance : { kind: 'backend' }} />
         </p>
         {!compact && step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
-        {!compact && step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
-        {!compact && step.hostsNotClosed !== undefined && <p className="demo-step-note">
-          {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is not closed and consistently wound: skipped, it cannot contain anything' : 'are not closed and consistently wound: skipped, they cannot contain anything'}.</p>}
+        {!compact && step.hostsNotClosed ? <p className="demo-step-note">{count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1
+          ? 'has an open surface (a gap or flipped faces), so nothing can lie inside it: skipped'
+          : 'have an open surface (a gap or flipped faces), so nothing can lie inside them: skipped'}.</p> : null}
         {!compact && step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
         {!compact && step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
         {!compact && step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
@@ -134,20 +175,24 @@ export function StepList({ steps, provenance, compact = false }: { steps: Explai
   </ol>
 }
 
-/** Each step's full label and what isn't on screen: masks, who applied them, skipped and dropped objects. */
+/** What the plan above doesn't say, folded away: each step's formal label, what it selected, and the objects it
+ *  skipped or dropped, in plain words. */
 function StepNotes({ steps }: { steps: ExplainStep[] }) {
-  return <ol className="demo-step-notes">
-    {steps.map((step, index) => <li key={index}>
-      <p><span className="demo-step-kind" data-kind={step.kind}>{kindLabel(step.kind)}</span>{step.label}</p>
-      {step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}</p>}
-      {step.masksAppliedBy && <p className="demo-step-note">Masks applied by: {step.masksAppliedBy}.</p>}
-      {step.hostsNotClosed !== undefined && <p className="demo-step-note">
-        {count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1 ? 'is not closed and consistently wound: skipped, it cannot contain anything' : 'are not closed and consistently wound: skipped, they cannot contain anything'}.</p>}
-      {step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither inside nor outside.</p> : null}
-      {step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
-      {step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
-    </li>)}
-  </ol>
+  return <details className="demo-step-details">
+    <summary>Step details<Icon name="chevronDown" size={15} /></summary>
+    <ol className="demo-step-notes">
+      {steps.map((step, index) => <li key={index}>
+        <p><span className="demo-step-kind" data-kind={step.kind}>{kindLabel(step.kind)}</span>{step.label}</p>
+        {step.masks && <p className="demo-step-note">{maskText(step.masks, step.fireDampersExcluded)}.</p>}
+        {step.hostsNotClosed ? <p className="demo-step-note">{count(step.hostsNotClosed)} of them {step.hostsNotClosed === 1
+          ? 'has an open surface (a gap or flipped faces), so nothing can lie inside it: skipped'
+          : 'have an open surface (a gap or flipped faces), so nothing can lie inside them: skipped'}.</p> : null}
+        {step.ambiguous ? <p className="demo-step-note">{count(step.ambiguous)} pairs neither clearly inside nor outside: not counted.</p> : null}
+        {step.dropped !== undefined && <p className="demo-step-note">{count(step.dropped)} dropped</p>}
+        {step.used !== undefined && <p className="demo-step-note">{count(step.used)} used</p>}
+      </li>)}
+    </ol>
+  </details>
 }
 
 /** The median pass's phases of one join, on a scale shared by every join in the drawer. */
@@ -223,9 +268,11 @@ function TimeBars({ cells, filtersMs }: { cells: { cell: ExplainCell; step: numb
 }
 
 /** Explain: the time and the check up front, everything else folded under "More detail". */
-export function ExplainPanel({ explanation }: { explanation: Explanation | null }) {
-  if (!explanation) return <p className="demo-muted">Run a card to see how Pierce answered it.</p>
-  const { steps, provenance, backendMs, query, verifier, source, warmup } = explanation
+/** Explain: Timing, Check, Steps, Join details and Query. `section` opens one (and scrolls to it); Timing and Check
+ *  start open. */
+export function ExplainPanel({ explanation, section }: { explanation: Explanation | null; section?: ExplainSection }) {
+  if (!explanation) return <p className="demo-muted">Ask a question to see how Pierce answered it.</p>
+  const { steps, provenance, backendMs, query, source, warmup } = explanation
   const cells = steps.flatMap((step, index) => (step.cells ?? []).filter(isTimed).map(cell => ({ cell, step: index + 1 })))
   const metrics = cells.map(item => item.cell.metrics!)
   const longestPhase = Math.max(0, ...metrics.flatMap(m => m.phasesMs ? phaseNames.map(name => m.phasesMs![name] ?? 0) : []))
@@ -240,56 +287,43 @@ export function ExplainPanel({ explanation }: { explanation: Explanation | null 
   const filtersSource = explanation.backendProvenance ?? { kind: 'backend' }
   // The filters share the joins' chart only when both come from the same run.
   const filtersOnChart = filters !== undefined && total !== null && sameProvenance(provenance, filtersSource)
-  const pairsCheck = explanation.livePairsEqualRecorded
+  const opened = (id: ExplainSection, initially = false) => section === id || (!section && initially)
   return <div className="demo-explain">
     <p className="demo-explain-title">{explanation.title}</p>
-    <section>
-      <h3>Time</h3>
+    {explanation.notice}
+    <Section id="timing" title="Timing" open={opened('timing', true)}>
       {total !== null
         ? <p>Pierce <strong>{ms(total)}</strong> on the GPU{explanation.timedWhat ? `, ${explanation.timedWhat}` : joins > 1 ? `, ${joins} joins` : ''}
           {filtersOnChart && <> · server <strong>{ms(filters!)}</strong></>} <SourceTag source={provenance} /></p>
-        : <p className="demo-muted">{source === 'live' ? 'This answer is not timed (More detail says why).'
-          : 'No Pierce timing: these pairs were recorded without one. Run it live to time it.'}</p>}
+        : <p className="demo-muted">{source === 'live' ? 'This answer is not timed (Join details says why).'
+          : 'Timing wasn’t recorded for this selection.'}</p>}
       <TimeBars cells={cells} filtersMs={filtersOnChart ? filters : undefined} />
       {filters !== undefined && !filtersOnChart && <p>Server: <strong>{ms(filters)}</strong> <SourceTag source={filtersSource} /></p>}
       {filters !== undefined && <p className="demo-muted">Server: the set operations on Pierce’s pairs and building the
         answer’s rows (NumPy).</p>}
-    </section>
-    {(verifier || pairsCheck !== undefined) && <section>
-      <h3>Check</h3>
-      {verifier}
-      {pairsCheck !== undefined && <p className="demo-muted">
-        {pairsCheck ? 'The live pairs equal the recorded, verified pairs.' : 'The live pairs differ from the recorded pairs.'}</p>}
-    </section>}
-    <details className="demo-explain-more">
-      <summary>More detail</summary>
-      <section>
-        <h3>Steps</h3>
-        <p className="demo-muted">Each step is either a join Pierce runs on the GPU or a set operation the server runs on
-          the pairs Pierce returned.</p>
-        {explanation.planShown ? <StepNotes steps={steps} /> : <StepList steps={steps} provenance={provenance} />}
-        {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
-        {warmup && <p className="demo-muted">{warmupText(warmup)}</p>}
-      </section>
-      {cells.length > 0 && <section>
-        <h3>Inside each join</h3>
+      {backendMs !== undefined && explanation.backendLabel && <p>{explanation.backendLabel}: <strong>{ms(backendMs)}</strong> <SourceTag source={filtersSource} /></p>}
+      {warmup && <p className="demo-muted">{warmupText(warmup)}</p>}
+    </Section>
+    {/* No Check section for now (18 Dec): the page states Pierce's answer only. */}
+    <Section id="steps" title="Steps" open={opened('steps')}>
+      <p className="demo-muted">{explanation.stepsLead ?? 'Each step is either a join Pierce runs on the GPU or a set operation the server runs on the pairs Pierce returned.'}</p>
+      {explanation.plan}
+      {explanation.planShown || explanation.plan ? <StepNotes steps={steps} /> : <StepList steps={steps} provenance={provenance} />}
+      {explanation.notes?.map(note => <p key={note} className="demo-muted">{note}</p>)}
+    </Section>
+    <Section id="joins" title="Join details" open={opened('joins')}>
+      {cells.length > 0 ? <>
         {masked && <p className="demo-muted">With a mask, only the selected objects’ edges trace rays; the other side’s
           triangles are still traversed and its hits filtered. The time does not shrink in proportion to the selection.</p>}
         {cells.map(({ cell, step }) => <JoinDetail key={step + cell.a + cell.b} cell={cell} step={step} longest={longestPhase} provenance={provenance} />)}
-      </section>}
-      {backendMs !== undefined && explanation.backendLabel && <section>
-        <h3>Server time</h3>
-        <p>{explanation.backendLabel}: <strong>{ms(backendMs)}</strong> <SourceTag source={filtersSource} /></p>
-      </section>}
-      {residents.length > 0 && <section>
-        <h3>GPU memory</h3>
+      </> : <p className="demo-muted">{source === 'replay' ? 'Live on the GPU, each join also reports its phases, the objects and edges it traced, its hash table, and its reads, uploads and builds.'
+        : 'This answer carries no per-join details.'}</p>}
+      {residents.length > 0 && <>
         <p>Resident datasets after the last join: <strong>{mib(Math.max(...residents))}</strong> <SourceTag source={provenance} /></p>
         {device && <p className="demo-muted">Device: {gib(device.freeBytes)} free of {gib(device.totalBytes)}, {mib(device.reservedBytes)} reserved.{' '}
           <SourceTag source={provenance} /></p>}
-      </section>}
-      {query && <section><QueryText sql={query.sql} /></section>}
-      {source === 'replay' && cells.length === 0 && <p className="demo-muted">Live on the GPU, each join also reports its
-        phases, the objects and edges it traced, its hash table, and its reads, uploads and builds.</p>}
-    </details>
+      </>}
+    </Section>
+    {query && <Section id="query" title="Query" open={opened('query')}><QueryText sql={query.sql} /></Section>}
   </div>
 }
