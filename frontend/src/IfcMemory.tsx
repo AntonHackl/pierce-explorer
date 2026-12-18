@@ -120,8 +120,10 @@ function Progress({ job }: { job: MemoryJob }) {
  * The header opens the drawer. Hovering a matrix cell (`highlight`) dims the datasets that join skips;
  * hovering a dataset row reports it through `onHoverDataset` so the matrix can mark the joins using it.
  */
-export function MemorySection({ measurement, job, highlight, onOpen, open, onHoverDataset }: {
-  measurement: Measurement; job?: MemoryJob; highlight?: [Discipline, Discipline]; onOpen: () => void; open: boolean
+export function MemorySection({ measurement, job, highlight, onOpen, open = false, onHoverDataset }: {
+  measurement: Measurement; job?: MemoryJob; highlight?: [Discipline, Discipline]
+  /** Opens the full breakdown; without it (inside the breakdown's own dock) the header is a plain line. */
+  onOpen?: () => void; open?: boolean
   onHoverDataset: (discipline?: Discipline) => void
 }) {
   const shared = measurement.shared
@@ -134,13 +136,15 @@ export function MemorySection({ measurement, job, highlight, onOpen, open, onHov
   else if (used && highlight) summary = <span><strong>{bytes(used.reduce((sum, d) => sum + d.allocatedBytes, 0))}</strong> for {labels[highlight[0]].toLowerCase()} × {labels[highlight[1]].toLowerCase()}</span>
   else summary = <span><strong>{bytes(shared.residentBytes)}</strong> building data</span>
   return <section className="ifc-memory-section" aria-label="GPU memory">
-    <button className="ifc-memory-header" onClick={onOpen} aria-pressed={open} title="Open the GPU memory details">
+    {onOpen ? <button className="ifc-memory-header" onClick={onOpen} aria-pressed={open} title="Open the GPU memory details">
       <span className="ifc-memory-label"><GpuIcon />GPU memory</span>{summary}<span className="ifc-memory-more" aria-hidden="true">›</span>
-    </button>
+    </button> : <p className="ifc-memory-header"><span className="ifc-memory-label"><GpuIcon />On the GPU now</span>{summary}</p>}
     <ul className="ifc-dataset-sizes">
       {datasets.map(d => <li key={d.discipline} data-dim={highlight && !highlight.includes(d.discipline) ? 'true' : undefined}
         title={labels[d.discipline] + ' dataset on the GPU · ' + exact(d.allocatedBytes)}
-        onMouseEnter={() => onHoverDataset(d.discipline)} onMouseLeave={() => onHoverDataset(undefined)}>
+        onMouseEnter={() => onHoverDataset(d.discipline)} onMouseLeave={() => onHoverDataset(undefined)}
+        tabIndex={0} aria-label={labels[d.discipline] + ' dataset: ' + bytes(d.allocatedBytes) + ' on the GPU. The matrix marks the joins that use it.'}
+        onFocus={() => onHoverDataset(d.discipline)} onBlur={() => onHoverDataset(undefined)}>
         <span className="ifc-memory-name"><i style={{ background: layerColors[d.discipline] }} />{labels[d.discipline]}</span>
         <span className="ifc-dataset-track"><i style={{ width: 100 * d.allocatedBytes / largest + '%', background: layerColors[d.discipline] }} /></span>
         <span className="ifc-memory-value">{bytes(d.allocatedBytes)}</span>

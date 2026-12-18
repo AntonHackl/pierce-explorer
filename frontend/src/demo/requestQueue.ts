@@ -11,7 +11,12 @@ export type QueueState = {
 }
 
 type Task<T> = { label: string; run: (signal: AbortSignal) => Promise<T> }
-type Entry = { task: Task<unknown>; resolve: (value: Outcome<unknown>) => void; reject: (error: unknown) => void; id: number }
+type Entry = {
+  task: Task<unknown>; resolve: (value: Outcome<unknown>) => void; reject: (error: unknown) => void; id: number
+  /** What the request asks, when the caller names it: the same key is the same request. */
+  key?: string
+  outcome: Promise<Outcome<unknown>>
+}
 
 /** `superseded` means a newer request was submitted before this one could deliver its result. */
 export type Outcome<T> = { superseded: true } | { superseded: false; value: T }
@@ -25,6 +30,8 @@ const busyDelayMs = 500
  * label (one kind of question, e.g. "What if: sweep") replace each other while waiting, and a finished request
  * whose result is no longer its label's newest is dropped; requests with different labels all run, in the order
  * they arrived. A 409 (another client holds the GPU) is retried while the request is still its label's newest.
+ * Submitting again, under its key, the request already in flight makes that one its label's newest again: the
+ * request waiting behind it is dropped, and the answer on its way is the one delivered (never a second copy).
  */
 export class RequestQueue {
   private current: Entry | null = null
@@ -36,16 +43,25 @@ export class RequestQueue {
   private listeners = new Set<(state: QueueState) => void>()
   private abort: AbortController | null = null
 
-  submit<T>(label: string, run: (signal: AbortSignal) => Promise<T>): Promise<Outcome<T>> {
-    return new Promise<Outcome<T>>((resolve, reject) => {
-      const entry: Entry = { task: { label, run }, resolve: resolve as Entry['resolve'], reject, id: ++this.ids }
-      this.latest.set(label, entry.id)
+  submit<T>(label: string, run: (signal: AbortSignal) => Promise<T>, key?: string): Promise<Outcome<T>> {
+    const current = this.current
+    if (key !== undefined && current && current.task.label === label && current.key === key && this.abort && !this.abort.signal.aborted) {
       this.waiting.get(label)?.resolve({ superseded: true })
       this.waiting.delete(label)
-      this.waiting.set(label, entry)
-      this.publish({ queued: Boolean(this.current) })
-      if (!this.current) void this.next()
-    })
+      this.latest.set(label, current.id)
+      this.publish({ queued: this.waiting.size > 0 })
+      return current.outcome as Promise<Outcome<T>>
+    }
+    let settle!: Pick<Entry, 'resolve' | 'reject'>
+    const outcome = new Promise<Outcome<T>>((resolve, reject) => { settle = { resolve: resolve as Entry['resolve'], reject } })
+    const entry: Entry = { task: { label, run }, ...settle, id: ++this.ids, key, outcome: outcome as Promise<Outcome<unknown>> }
+    this.latest.set(label, entry.id)
+    this.waiting.get(label)?.resolve({ superseded: true })
+    this.waiting.delete(label)
+    this.waiting.set(label, entry)
+    this.publish({ queued: Boolean(this.current) })
+    if (!this.current) void this.next()
+    return outcome
   }
 
   /** Drop the waiting request and stop retrying the running one. A request the backend already runs completes there. */

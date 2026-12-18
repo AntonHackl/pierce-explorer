@@ -107,7 +107,12 @@ export function MemoryDetails({ memory }: { memory: MemoryState }) {
   const totals = parts.map(part => ({ ...part, total: datasets.reduce((sum, d) => sum + part.size(d), 0) }))
   // Loads that take clearly more on the device than their buffers (more than rounding): shown, not explained away.
   const larger = datasets.filter(d => d.deviceBytes.median - d.allocatedBytes > 64 * 2 ** 20)
+  const exact = (value: number) => value.toLocaleString('en-US') + ' bytes'
+  const spread = (value: { median: number; min: number; max: number }) => value.min === value.max ? exact(value.median)
+    : `${exact(value.median)} (${bytes(value.min)}–${bytes(value.max)})`
   return <div className="demo-memory-details">
+    <p className="demo-memory-total"><strong>{bytes(shared.residentBytes)}</strong>
+      <span>The {bytes(shared.residentBytes)} covers the five building datasets. Fire-rated faces and openings are excluded.</span></p>
     <p className="demo-muted">{cardName(memory)}, {bytes(card)} · measured {dateOf(memory.measuredAt)}, median of {memory.runs} fresh
       worker processes; every run reproduced all recorded pairs. <SourceDot source={source(memory)} /></p>
     <h3>Graphics card</h3>
@@ -138,5 +143,22 @@ export function MemoryDetails({ memory }: { memory: MemoryState }) {
         </div>
       </li>)}
     </ul>
+    <details className="demo-memory-exact">
+      <summary>Exact sizes per dataset</summary>
+      <table>
+        <caption className="pe-sr">Each dataset’s buffers and what the device took for them, measured {dateOf(memory.measuredAt)}</caption>
+        <thead><tr><th scope="col">Dataset</th><th scope="col">Pierce’s buffers</th><th scope="col">On the device (median, range)</th></tr></thead>
+        <tbody>{datasets.map(d => <tr key={d.discipline}>
+          <th scope="row">{labels[d.discipline]}</th><td>{exact(d.allocatedBytes)}</td><td>{spread(d.deviceBytes)}</td>
+        </tr>)}</tbody>
+      </table>
+      <p className="demo-muted">Measured {dateOf(memory.measuredAt)} in {memory.runs} fresh worker processes. The IFC pilot’s
+        building is measured separately.</p>
+    </details>
   </div>
+}
+
+/** The GPU memory row's value: the building data's size, or why there is none. */
+export function memoryValue(memory: MemoryState) {
+  return memory === null ? '…' : memory === 'missing' ? 'Not recorded' : bytes(memory.shared.residentBytes)
 }

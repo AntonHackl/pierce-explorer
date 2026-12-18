@@ -40,7 +40,7 @@ export const layerColors: Record<Discipline, string> = {
   structure: '#a59696', architecture: '#a57869', ventilation: '#78c378', plumbing: '#2d78d2', electrical: '#a58700',
 }
 /** Crossing: a real surface crossing, in every lens. Candidate: bounding boxes overlap. Pending: not measured yet. */
-export const signalColors = { crossing: '#d296ff', candidate: '#f0e10f', pending: '#5a6969' }
+export const signalColors = { crossing: '#d296ff', candidate: '#f0e10f', pending: '#8293a4' }
 /** Edges of the first discipline of a cell pierce the second one going forward, and the reverse. */
 export const directionColor = (cell: readonly [Discipline, Discipline], direction: 'forward' | 'reverse') =>
   layerColors[direction === 'forward' ? cell[0] : cell[1]]
@@ -65,7 +65,8 @@ const foundation = /fundering|foundation/i
 export function floorLabel(floor: Floor) {
   if (foundation.test(floor.name)) return 'Foundation'
   const number = /^\s*(-?\d+)/.exec(floor.name)
-  return number ? 'Floor ' + Number(number[1]) : floor.name
+  // A typographic minus: “Floor −1”, never a hyphen.
+  return number ? 'Floor ' + String(Number(number[1])).replace('-', '−') : floor.name
 }
 
 export function floorShort(floor: Floor, index: number) {

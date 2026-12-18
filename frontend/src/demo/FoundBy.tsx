@@ -1,7 +1,7 @@
 // TOUCH or Pierce on a Fire check passage (merged from the former Inside Pierce tab): how TOUCH finds it (bounding
 // boxes, candidates, triangle tests; recorded TOUCH runs) against how Pierce does (every edge a ray; /passage-hits,
 // live or recorded). The scene parts are built here; AskTab places them in its scene.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Discipline, Element, Point } from '../ifcModel'
 import { kindOf, labels, overlapCenter, signalColors } from '../ifcModel'
 import { describeError } from './client'
@@ -13,7 +13,7 @@ import { dateOf } from './SourceTag'
 import type { DemoData } from './tab'
 import type { ElementRef, PassageHitsResponse, Service, TouchCandidates } from './api'
 import { ApiError, demoApi } from './api'
-import { InfoTip, Placeholder, SourceDot } from './kit'
+import { InfoTip, Placeholder, SourceLabel, useRovingList } from './kit'
 
 /** Which system's way of finding the passage is shown. */
 export type How = 'touch' | 'pierce'
@@ -107,7 +107,7 @@ export function boxesScene(passage: Passage, touch: Touch, candidate: number | n
       { key: 'touch miss', color: missColor, opacity: 0.3, elements: miss })
   }
   highlights.push({ key: 'subject', color: subjectColor, elements: [[serviceRef.discipline, subject.id]] })
-  return { outlines, highlights, markers, activeKey: touchKey(subject.id), focusBox: grow(overlapBox(host, subject), 0.8) }
+  return { outlines, highlights, markers, activeKey: touchKey(subject.id), focusBox: grow(overlapBox(host, subject), 0.5) }
 }
 
 /** The scene's parts for Pierce's view: every traced edge (grey where it hits nothing) and every hit. */
@@ -156,26 +156,48 @@ function grow([low, high]: [Point, Point], by: number): [Point, Point] {
 }
 
 /** The inspect card's TOUCH | Pierce switch and the chosen system's few numbers. */
-export function FoundBy({ how, onHow, passage, live, touch, candidate, onCandidate, hits, directions, onDirection }: {
+export function FoundBy({ how, onHow, passage, live, touch, candidate, onCandidate, hits, directions, onDirection, nameOf }: {
   how: How | null; onHow: (how: How | null) => void; passage: Passage; live: SourceChoice
   touch: Touch; candidate: number | null; onCandidate: (id: number | null) => void
   hits: Hits; directions: { face: boolean; service: boolean }; onDirection: (side: 'face' | 'service') => void
+  /** A service element's name, for TOUCH's candidate list. */
+  nameOf: (id: number) => string
 }) {
   return <div className="fire-how">
+    <h3 className="fire-how-title">How it was found</h3>
     <div className="demo-segmented fire-how-pick" role="group" aria-label="Show how it is found by">
       <button type="button" aria-pressed={how === 'touch'} title="How TOUCH finds this crossing: bounding boxes, then triangle tests"
         onClick={() => onHow(how === 'touch' ? null : 'touch')}>TOUCH</button>
       <button type="button" aria-pressed={how === 'pierce'} title="How Pierce finds this crossing: every edge is a ray"
         onClick={() => onHow(how === 'pierce' ? null : 'pierce')}>Pierce</button>
     </div>
-    {how === 'touch' && <TouchView passage={passage} touch={touch} candidate={candidate} onCandidate={onCandidate} />}
+    {how === 'touch' && <TouchView passage={passage} touch={touch} candidate={candidate} onCandidate={onCandidate} nameOf={nameOf} />}
+    {how === null && <p className="demo-muted fire-how-line">Pick TOUCH or Pierce to see, on this passage, how each finds it. An
+      illustration, not a timed run.</p>}
     {how === 'pierce' && <PierceView passage={passage} live={live} hits={hits} directions={directions} onDirection={onDirection} />}
   </div>
 }
 
-function TouchView({ passage, touch, candidate, onCandidate }: {
-  passage: Passage; touch: Touch; candidate: number | null; onCandidate: (id: number | null) => void
+/** TOUCH's candidates as a list too, so each one can be picked by keyboard as well as in the view (audit 15). */
+const candidateLimit = 60
+
+function TouchView({ passage, touch, candidate, onCandidate, nameOf }: {
+  passage: Passage; touch: Touch; candidate: number | null; onCandidate: (id: number | null) => void; nameOf: (id: number) => string
 }) {
+  const [limit, setLimit] = useState(candidateLimit)
+  const list = useRef<HTMLUListElement>(null)
+  useRovingList(list)
+  // The picked candidate stays in sight as the evidence above it changes height; after Show more, focus moves to the
+  // first new candidate; after Back, to the candidate that was shown.
+  useEffect(() => {
+    if (candidate !== null) requestAnimationFrame(() => list.current?.querySelector('button[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' }))
+  }, [candidate])
+  const focusId = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusId.current === null) return
+    list.current?.querySelector<HTMLElement>(`button[data-id="${focusId.current}"]`)?.focus()
+    focusId.current = null
+  })
   const service = passage.serviceRef.discipline as Service
   const hostWord = kindOf(passage.host).toLowerCase()
   if (touch === 'missing') return <p className="fire-how-line"><Placeholder what="TOUCH’s candidates against this element" /></p>
@@ -186,26 +208,39 @@ function TouchView({ passage, touch, candidate, onCandidate }: {
   const tests = touch.candidates.reduce((sum, row) => sum + row[2], 0)
   const row = candidate !== null && candidate !== passage.serviceRef.id ? touch.candidates.find(item => item[0] === candidate) : undefined
   return <>
-    <p className="fire-how-line fire-how-legend">
-      <span title={`${serviceWord[service]}s whose bounding box overlaps the ${hostWord}’s`}>
-        <i className="demo-swatch fire-how-box" style={{ borderColor: overlapColor }} /><strong>{count(touch.counts.candidates)}</strong> boxes overlap</span>
-      <span title="TOUCH’s triangle test accepts the pair: the surfaces cross or touch"><i className="demo-swatch" style={{ background: usedColor }} /><strong>{count(cross)}</strong> meet</span>
-      <span><i className="demo-swatch" style={{ background: missColor }} /><strong>{count(miss)}</strong> don’t</span>
-      <SourceDot source={source} />
-      <InfoTip label="TOUCH" side="left">
-        <p>TOUCH compares bounding boxes first. Every {serviceWord[service]} whose
-          box overlaps the {hostWord}’s is a candidate; TOUCH then tests their triangles ({count(tests)} triangle tests
-          against this {hostWord}). {count(cross)} of the {count(touch.counts.candidates)} meet it: their surfaces cross or touch.</p>
-        <p>Each dot is a candidate; click one to see its boxes.</p>
-        <p>Pierce forms no candidate pairs: each of its pairs comes from a ray that hits.</p>
-        <p>TOUCH’s run on the {labels[passage.hostRef.discipline].toLowerCase()} × {labels[service].toLowerCase()} join,
-          recorded {source.date}.</p>
-      </InfoTip>
-    </p>
+    <p className="fire-evidence-source"><SourceLabel source={source} /><span>Illustration · untimed</span></p>
+    <dl className="fire-evidence-rows">
+      <div title={`${serviceWord[service]}s whose bounding box overlaps the ${hostWord}’s`}>
+        <dt><i className="demo-swatch fire-how-box" style={{ borderColor: overlapColor }} />Boxes overlap</dt><dd>{count(touch.counts.candidates)}</dd></div>
+      <div title="TOUCH’s triangle test accepts the pair: the surfaces cross or touch">
+        <dt><i className="demo-swatch" style={{ background: usedColor }} />Surfaces meet</dt><dd>{count(cross)}</dd></div>
+      <div><dt><i className="demo-swatch" style={{ background: missColor }} />Don’t meet</dt><dd>{count(miss)}</dd></div>
+    </dl>
+    <p className="fire-evidence-total"><strong>{count(touch.counts.candidates)}</strong> candidates → <strong>{count(tests)}</strong> {tests === 1 ? 'test' : 'tests'}</p>
+    <p className="fire-evidence-text">Every {serviceWord[service]} whose box overlaps the {hostWord}’s is a candidate; TOUCH then
+      tests their triangles. Each dot is a candidate: pick one in the view or below.</p>
+    <InfoTip label="How TOUCH tests" side="under" link>
+      <p>TOUCH compares bounding boxes first. Every {serviceWord[service]} whose
+        box overlaps the {hostWord}’s is a candidate; TOUCH then tests their triangles ({count(tests)} triangle tests
+        against this {hostWord}). {count(cross)} of the {count(touch.counts.candidates)} meet it: their surfaces cross or touch.</p>
+      <p>Pierce forms no candidate pairs: each of its pairs comes from a ray that hits.</p>
+      <p>TOUCH’s run on the {labels[passage.hostRef.discipline].toLowerCase()} × {labels[service].toLowerCase()} join,
+        recorded {source.date}.</p>
+    </InfoTip>
     {row && <p className="fire-how-line fire-how-candidate">
       <span>This one: {row[1] > 0 ? 'meets it' : 'doesn’t meet it'} · {count(row[2])} triangle {row[2] === 1 ? 'test' : 'tests'}</span>
-      <button type="button" className="demo-link" onClick={() => onCandidate(null)}>Back</button>
+      <button type="button" className="pe-btn" data-size="compact" onClick={() => { focusId.current = row[0]; onCandidate(null) }}>Back to the passage</button>
     </p>}
+    <ul className="fire-how-candidates" aria-label="TOUCH’s candidates" ref={list} data-roving>
+      {touch.candidates.slice(0, limit).map(([id, meets, tests]) => <li key={id}>
+        <button type="button" data-id={id} aria-pressed={candidate === id} onClick={() => onCandidate(candidate === id ? null : id)}>
+          <i style={{ background: meets > 0 ? usedColor : missColor }} /><span>{nameOf(id)}</span>
+          <small>{meets > 0 ? 'meets' : 'doesn’t meet'} · {count(tests)} {tests === 1 ? 'test' : 'tests'}</small>
+        </button></li>)}
+    </ul>
+    {touch.candidates.length > limit && <button type="button" className="pe-btn" data-size="compact"
+      onClick={() => { focusId.current = touch.candidates[limit]?.[0] ?? null; setLimit(value => value + candidateLimit) }}>
+      Show {count(Math.min(candidateLimit, touch.candidates.length - limit))} more of {count(touch.candidates.length)}</button>}
   </>
 }
 
@@ -234,16 +269,32 @@ function PierceView({ passage, live, hits, directions, onDirection }: {
   const facesHit = response.faces.filter(face => face.hitCount > 0).length
   const truncated = response.faces.some(face => face.truncated)
   const work = hitWork(response)
-  return <><div className="fire-how-line">
-    <div className="demo-split-legend fire-how-sides" role="group" aria-label="Show the rays from">
+  const perFace = response.faces.map(face => face.hitCount)
+  const subject = serviceSide.hits > 0 && faceSide.hits > 0 ? 'Edges of both'
+    : serviceSide.hits > 0 ? `The ${serviceWord}’s edges` : `The ${hostWord} faces’ edges`
+  const where = perFace.length === 2 && perFace[0] === perFace[1]
+    ? `each face of the ${hostWord} ${count(perFace[0])} ${perFace[0] === 1 ? 'time' : 'times'}`
+    : `the ${hostWord}’s faces ${perFace.map(count).join(' and ')} times`
+  return <>
+    <p className="fire-evidence-source"><SourceLabel source={source} /><span>Illustration · untimed</span></p>
+    <div className="fire-evidence-rows" role="group" aria-label="Show the rays from">
       {sides.map(item => <button key={item.side} type="button" aria-pressed={directions[item.side]} onClick={() => onDirection(item.side)}
-        title={`Rays from the edges of ${item.of}: ${count(item.traced)} traced`}>
-        <i className="demo-swatch" style={{ background: item.color }} /><span>{item.name} edges</span>
+        title={`Rays from the edges of ${item.of}: ${count(item.traced)} traced. Click to ${directions[item.side] ? 'hide' : 'show'} them.`}>
+        <span><i className="demo-swatch" style={{ background: item.color }} />{item.name[0].toUpperCase() + item.name.slice(1)} edges</span>
         <strong>{count(item.hits)} {item.hits === 1 ? 'hit' : 'hits'}</strong>
+        <small>{count(item.traced)} {item.traced === 1 ? 'ray' : 'rays'} traced · {directions[item.side] ? 'shown' : 'hidden'}</small>
       </button>)}
     </div>
-    <SourceDot source={source} />
-    <InfoTip label="Pierce" side="left">
+    {!directions.service && !directions.face && <button type="button" className="pe-btn" data-size="compact"
+      onClick={() => { onDirection('service'); onDirection('face') }}>Show both directions</button>}
+    {work && work.pairs > 0 && <>
+      <p className="fire-evidence-total"><strong>{count(work.hits)}</strong> {work.hits === 1 ? 'hit' : 'hits'} → <strong>{work.pairs}</strong> {work.pairs === 1 ? 'pair' : 'pairs'}</p>
+      <p className="fire-evidence-text">{subject} hit {where}. Of the {count(work.hits)} hits, {count(work.duplicates)}
+        {work.duplicates === 1 ? ' repeats' : ' repeat'} a pair{work.multi > 0 ? `; ${count(work.multi)} ${work.multi === 1 ? 'ray hits' : 'rays hit'} a face more than once` : ''}.</p>
+    </>}
+    {!(work && work.pairs > 0) && <p className="fire-evidence-text">{serviceSide.hits + faceSide.hits > 0
+      ? `${subject} hit ${where}.` : 'Here no ray hits.'}{truncated ? ' Not every hit is drawn.' : ''}</p>}
+    <InfoTip label="How rays are counted" side="under" link>
       <p>Pierce traces every triangle edge of the {serviceWord} and of the {hostWord}’s faces once, as a ray on the GPU.
         A ray reports every triangle of the other side it crosses: each is a hit. The first hit on a face adds the pair;
         every other hit finds it again, a duplicate. The rays search a tree of boxes (the BVH) for triangles, but Pierce
@@ -257,12 +308,5 @@ function PierceView({ passage, live, hits, directions, onDirection }: {
       <p>Every traced edge is a line, grey where it hits nothing; each dot is a hit.{truncated ? ' Not every hit is drawn.' : ''}</p>
       <p>This run traces only these elements and writes every hit: it shows how, but is not timed as a join.</p>
     </InfoTip>
-  </div>
-  {work && work.pairs > 0 && <p className="fire-how-line fire-how-dups"
-    title="Each face the service crosses is one pair. Its first hit adds the pair; the others find it again.">
-    <span><strong>{count(work.hits)}</strong>{work.hits === 1 ? 'hit' : 'hits'} → <strong>{work.pairs}</strong>{work.pairs === 1 ? 'pair' : 'pairs'}</span>
-    <span>· <strong>{count(work.duplicates)}</strong>{work.duplicates === 1 ? 'duplicate' : 'duplicates'}</span>
-    {work.multi > 0 && <span>· <strong>{count(work.multi)}</strong>{work.multi === 1 ? 'ray hits' : 'rays hit'} a face more than once</span>}
-  </p>}
   </>
 }

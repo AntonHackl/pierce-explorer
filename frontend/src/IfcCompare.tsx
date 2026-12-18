@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { lensPalette } from './theme'
 import type { ReactNode } from 'react'
 import type { Bundle, Cell, CellId, CompareStep, DirectionFilter, Discipline } from './ifcModel'
 import { cellId, directionColor, labels, signalColors } from './ifcModel'
@@ -42,7 +43,7 @@ export type TouchWork = {
 const findColor = '#f28a2e'
 const systemColors = { pierce: signalColors.crossing, find: findColor, check: signalColors.candidate, face: '#93a7b0' }
 /** Checked candidates: kept ones are crossings; dropped ones a neutral grey, as are Pierce's duplicate hits. */
-export const droppedColor = '#7d8d96'
+export const droppedColor = lensPalette.dropped
 /** Pierce's hits that only find a pair again: a ray crossing the same element again, or a further ray. */
 const duplicateColors = { repeat: '#b8c5cb', further: '#5f707a' }
 

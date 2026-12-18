@@ -5,16 +5,18 @@
 // - the two directions of a join (Fire check, how a passage is found): A's edges blue, B's edges magenta, slots 1 and 5 of the reference
 //   palette; they pass all-pairs in dark mode on #111d27 (CVD ΔE 15.8, normal 28.5). The discipline colours fail as a
 //   categorical set (structure and architecture ΔE 8.5), so a direction is never shown in its discipline's colour.
-// The discipline colours and signal colours of ifcModel.ts stay as they are.
+// The discipline colours and signal colours of ifcModel.ts stay as they are. The values live in theme.ts (one palette
+// for every page).
 import type { Rating } from './tab'
+import { findingColors, ratingColors as themeRatings, rayColors } from '../theme'
 
-export const ratingColors: Record<Rating, string> = { 20: '#1b64be', 30: '#2f86e6', 60: '#6aabf1', 120: '#b6d5f8' }
-export const findingColor = '#e76624'
-export const findingSelected = '#ffb08a'
-export const usedColor = '#00a888'
+export const ratingColors: Record<Rating, string> = themeRatings
+export const findingColor = findingColors.finding
+export const findingSelected = findingColors.selected
+export const usedColor = findingColors.opening
 
 export function ratingColor(rating: number) {
   return rating >= 120 ? ratingColors[120] : rating >= 60 ? ratingColors[60] : rating >= 30 ? ratingColors[30] : ratingColors[20]
 }
 
-export const directionColors = { a: '#338ced', b: '#e24d8b' } as const
+export const directionColors = rayColors
